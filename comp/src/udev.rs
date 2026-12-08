@@ -1667,11 +1667,19 @@ impl BuntState {
         }
     }
 
-    /// 덮개로 끈 화면이 Space에 있어야 하는지 다시 맞춘다. 켜진 다른 화면이 있으면 화면을 뺀 것처럼 Space에서 빼고
-    /// (창은 refit_windows가 옮긴다), 없으면 어두운 채로 Space에 둔다: 메뉴 막대, Dock, 창이 갈 곳이 있어야 한다.
-    /// 켠 화면은 wl_output을 다시 알린다. 바뀐 것이 있으면 true
+    /// 덮개로 끈 화면이 Space에 있어야 하는지 다시 맞춘다. 클램쉘로 쓰는 중이면 화면을 뺀 것처럼 Space에서 빼
+    /// (메뉴 막대, Dock, 창이 바깥 화면으로 간다), 아니면 어두운 채로 Space에 둔다. 켠 화면은 wl_output을 다시 알린다.
+    /// 바뀐 것이 있으면 true
+    ///
+    /// 잠그는 경우(바깥 입력 장치가 없거나 클램쉘을 껐다)에도 처음에는 빼서 막대와 Dock을 바깥 화면으로 옮겼다. 덮개를
+    /// 열면 다시 옮겨 와, 몇 초 사이에 셸의 레이어가 배율이 다른 화면을 오가며 GTK가 배치를 되풀이하다 그만두었고 그
+    /// 뒤 Dock이 눌리지 않았다(TB375FC, 2026-12-08). 잠긴 동안에는 쓸 수 없으므로 옮기지 않는다
     fn settle_dark_outputs(&mut self) -> bool {
         let mut changed = false;
+        let clamshell = self
+            .lid
+            .applied
+            .is_some_and(|outcome| outcome.is_clamshell());
         let crtcs: Vec<crtc::Handle> = self.backend.outputs.keys().copied().collect();
         for crtc in crtcs {
             let others =
@@ -1681,7 +1689,7 @@ impl BuntState {
             let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
                 continue;
             };
-            let wanted = !surface.off || !others;
+            let wanted = !surface.off || !others || !clamshell;
             match (surface.global.is_some(), wanted) {
                 (false, true) if surface.mirror_of.is_none() => {
                     surface.global = Some(
