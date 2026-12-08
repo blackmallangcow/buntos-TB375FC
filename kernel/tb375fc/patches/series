@@ -365,3 +365,4 @@
 0263-drm-mediatek-mtk_dp-add-MT6897-behind-a-USB-C-port.patch
 0264-drm-mediatek-write-the-layers-of-one-pipe-at-commit-time-too.patch
 0265-soc-mediatek-mmsys-keep-the-shared-values-of-MT6897-while-a-path-uses-them.patch
+0266-drm-mediatek-mtk_dp-train-before-telling-DRM-of-a-plug.patch
