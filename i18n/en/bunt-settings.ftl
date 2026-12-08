@@ -364,7 +364,7 @@ display-stop-mirroring = Stop Mirroring
 display-mirror-size = While mirroring, the display size follows { $name }.
 display-mirror-description = Shows the screen of { $name } centered in its own proportions, with black bars in the space left over.
 display-clamshell = Clamshell Mode
-display-clamshell-description = Coming in a future update
+display-clamshell-description = Keep using the external display with the lid closed. Needs an external keyboard or mouse.
 display-size = Display Size
 
 keyboard-description = Change key repeat and input sources (Korean, English, and more).

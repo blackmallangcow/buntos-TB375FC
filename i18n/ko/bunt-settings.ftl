@@ -373,7 +373,7 @@ display-mirror-size =
     } 따릅니다.
 display-mirror-description = { $name }의 화면을 비율을 지켜 가운데에 보이고, 남는 곳은 검게 둡니다.
 display-clamshell = 클램쉘 모드
-display-clamshell-description = 다음 업데이트에서 지원
+display-clamshell-description = 덮개를 닫아도 바깥 디스플레이로 계속 씁니다. 바깥 키보드나 마우스가 있어야 합니다.
 display-size = 화면 크기
 
 keyboard-description = 키 반복과 입력 소스(한글, 영문 등)를 바꿉니다.

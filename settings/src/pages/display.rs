@@ -335,6 +335,17 @@ struct DisplayPage {
     selected: RefCell<Option<String>>,
     /// 열린 정렬 시트의 판
     sheet: RefCell<Option<std::rc::Weak<Canvas>>>,
+    /// 클램쉘 모드 (GetClamshell). 예전 컴포지터는 없다
+    clamshell: RefCell<Option<Clamshell>>,
+    clamshell_subscription: RefCell<Option<gio::SignalSubscription>>,
+}
+
+/// 컴포지터의 클램쉘 모드 (GetClamshell: 켬, 덮개 스위치 있음, 덮개 닫힘, 클램쉘 중)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Clamshell {
+    enabled: bool,
+    /// 덮개 스위치가 있다. 없으면(가상 머신, 데스크톱) 스위치를 숨긴다
+    available: bool,
 }
 
 pub fn build(context: &Rc<Context>) -> gtk::Widget {
@@ -353,6 +364,8 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         subscription: RefCell::new(None),
         selected: RefCell::new(None),
         sheet: RefCell::new(None),
+        clamshell: RefCell::new(None),
+        clamshell_subscription: RefCell::new(None),
     });
     // 컴포지터가 나중에 API를 열 수도 있으니 보일 때마다 다시 읽는다
     let weak = Rc::downgrade(&page);
@@ -390,6 +403,21 @@ impl DisplayPage {
             },
         );
         self.subscription.replace(Some(subscription));
+        // 덮개를 여닫거나 다른 곳에서 클램쉘을 바꾸면 다시 읽는다
+        let weak = Rc::downgrade(&self);
+        let clamshell = dbus::subscribe(
+            &bus,
+            Some(COMPOSITOR),
+            Some(COMPOSITOR_INTERFACE),
+            Some("ClamshellChanged"),
+            None,
+            move |_| {
+                if let Some(page) = weak.upgrade() {
+                    page.schedule_refresh();
+                }
+            },
+        );
+        self.clamshell_subscription.replace(Some(clamshell));
         self.compositor
             .replace(Some(Remote::new(&bus, COMPOSITOR, COMPOSITOR_PATH)));
         self.refresh().await;
@@ -418,10 +446,21 @@ impl DisplayPage {
                     .iter()
                     .map(|dict| Output::from_props(&Props::new(dict)))
                     .collect();
-                if *self.outputs.borrow() == outputs && self.content.first_child().is_some() {
+                // 예전 컴포지터에는 GetClamshell이 없다: 스위치를 숨긴다
+                let clamshell = compositor
+                    .call(COMPOSITOR_INTERFACE, "GetClamshell", None)
+                    .await
+                    .ok()
+                    .and_then(|reply| reply.get::<(bool, bool, bool, bool)>())
+                    .map(|(enabled, available, _, _)| Clamshell { enabled, available });
+                if *self.outputs.borrow() == outputs
+                    && *self.clamshell.borrow() == clamshell
+                    && self.content.first_child().is_some()
+                {
                     return;
                 }
                 self.outputs.replace(outputs);
+                self.clamshell.replace(clamshell);
                 self.update_sheet();
                 self.render();
             }
@@ -606,15 +645,25 @@ impl DisplayPage {
         }
     }
 
-    /// 클램쉘 모드(덮개를 닫고 바깥 화면만 쓰기)의 자리. 2차에서 동작을 넣는다
-    fn clamshell_group(&self, tr: &Translations) {
+    /// 클램쉘 모드: 덮개를 닫아도 바깥 화면과 바깥 키보드·마우스로 계속 쓴다(컴포지터의 lid.rs). 덮개 스위치가 없는
+    /// 기기와 예전 컴포지터에서는 보이지 않는다. 바꾸면 곧바로 쓰이고 다음 로그인에도 남는다
+    fn clamshell_group(self: &Rc<Self>, tr: &Translations) {
+        let Some(clamshell) = *self.clamshell.borrow() else {
+            return;
+        };
+        if !clamshell.available {
+            return;
+        }
         let list = widgets::group(&self.content, None, None);
         let (row, switch) = widgets::switch_row(
             &tr.get("display-clamshell"),
             Some(&tr.get("display-clamshell-description")),
         );
-        switch.set_active(false);
-        switch.set_sensitive(false);
+        switch.set_active(clamshell.enabled);
+        let page = self.clone();
+        switch.connect_active_notify(move |switch| {
+            page.call_compositor("SetClamshell", (switch.is_active(),).to_variant());
+        });
         list.append(&row);
     }
 
