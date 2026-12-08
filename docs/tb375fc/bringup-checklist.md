@@ -765,7 +765,12 @@ mtu3·xsphy, 보드 `dr_mode = "peripheral"`, configfs ACM + NCM이다. 2026-11-
 
 ### 7.4 홀 센서
 
-1. [ ] 덮개를 닫고 열 때 `SW_LID`를 본다(`evtest`). GPIO1이 0이면 덮개 닫힘이다. 보드 노드는 `gpio-keys`의 `switch-lid`다(active low, 100 ms, `wakeup-source`).
+1. [x] 덮개를 닫고 열 때 `SW_LID`를 본다(`evtest`). GPIO1이 0이면 덮개 닫힘이다. 보드 노드는 `gpio-keys`의 `switch-lid`다(active low, 100 ms, `wakeup-source`). **확인했다(2026-12-08, 사용자 조작과 `EVIOCGSW`·이벤트 기록):**
+    - 키보드 커버를 노트북처럼 덮을 때만 `SW_LID`=1이다. 덮으면 "Pogo Keyboard Mode Switch"의 `SW_TABLET_MODE`가 먼저 1이 되고 약 0.5초 뒤 `SW_LID`=1, 열면 반대 차례다.
+    - 키보드를 뒤로 완전히 접으면 `SW_TABLET_MODE`만 1이 되고, 펴면 0이다. 덮개는 바뀌지 않는다.
+    - 키보드를 떼면 `SW_TABLET_MODE`=1이 되고 키보드·트랙패드 입력 장치가 사라진다. 다시 붙이면 0이 되고 장치가 돌아온다.
+    - 키보드를 뗀 채 손으로 화면을 덮어도 아무 신호가 없다(자석에만 반응한다).
+    - 그래서 덮개 스위치를 믿을 만하다고 libinput에 알린다(BSP `50-buntos-tb375fc.quirks`). 컴포지터는 덮개가 닫히면 내장 화면을 끈다(클램쉘, buntOS의 `comp/src/lid.rs`).
 2. [ ] 펌웨어의 `hall_2`(GPIO26)는 키보드의 붙음·뗌 줄이다. `gpio-keys`에 없고 키보드 드라이버가 가진다. 7.5절 2번에서 본다.
 
 ### 7.5 포고 키보드
