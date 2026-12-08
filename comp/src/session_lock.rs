@@ -545,12 +545,15 @@ impl BuntState {
     }
 
     fn confirm_lock_if_blanked(&mut self) {
-        // 미러 복제본(mirror.rs)도 센다. Space만 세면 복제본에 잠그기 전 화면이 남은 채 잠겼다고 알리고 잠들 수 있다
+        // 미러 복제본(mirror.rs)도 센다. Space만 세면 복제본에 잠그기 전 화면이 남은 채 잠겼다고 알리고 잠들 수 있다.
+        // 덮개로 끈 화면(lid.rs)은 세지 않는다: 그리지 않고 아무것도 보이지 않는다
+        let dark = self.dark_output_names();
         let outputs: Vec<String> = self
             .space
             .outputs()
             .map(Output::name)
             .chain(self.mirror_replica_names())
+            .filter(|name| !dark.contains(name))
             .collect();
         let Some(locked) = self.session_lock.locked.as_mut() else {
             return;

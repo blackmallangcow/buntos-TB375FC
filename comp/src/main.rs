@@ -29,6 +29,7 @@ mod input;
 mod keyboard_kind;
 mod layout;
 mod libinput_source;
+mod lid;
 mod panels;
 mod prefs;
 mod render;

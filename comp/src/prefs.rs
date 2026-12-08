@@ -17,6 +17,9 @@ pub struct Prefs {
     /// TOML에서 표보다 앞에 와야 해서 맨 앞에 둔다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary_output: Option<String>,
+    /// 클램쉘 모드 (lid.rs): 덮개를 닫아도 바깥 화면으로 계속 쓴다. 없으면 켬. 표보다 앞에 와야 한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clamshell: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<KeyRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,6 +278,15 @@ mod tests {
         prefs.output_mut("DP-1").mirror_of = None;
         let text = toml::to_string(&prefs).unwrap();
         assert!(!text.contains("mirror_of"), "{text}");
+        // 클램쉘은 꺼 둔 것만 적는다. 표([[output]]) 앞에 와야 TOML이 맞다
+        assert_eq!(prefs.clamshell, None);
+        prefs.clamshell = Some(false);
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(
+            text.find("clamshell").unwrap() < text.find("[[output]]").unwrap(),
+            "{text}"
+        );
+        assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
         // 미러 칸이 없어도 다른 칸(배율, 자리)은 그대로 남는다
         assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
     }

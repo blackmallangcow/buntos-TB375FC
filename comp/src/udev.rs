@@ -31,7 +31,7 @@ use smithay::{
         },
         egl::{EGLContext, EGLDisplay, context::ContextPriority},
         input::InputEvent,
-        libinput::LibinputSessionInterface,
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
             Color32F, ImportDma, ImportMemWl,
             element::{
@@ -92,7 +92,7 @@ use crate::{
     gpu::{GSK_RENDERER, Rendering, renderer_name},
     handover::{self, Wanted},
     keyboard_kind::{self, KeyboardKind},
-    layout,
+    layout, lid,
     mirror::{self, Capture},
     prefs::{ModePref, PointerPrefs, SecondaryClick, TouchpadPrefs},
     render::{self, OutputRenderElements},
@@ -381,6 +381,9 @@ struct OutputSurface {
     mirror_of: Option<String>,
     /// 이 화면을 복제하는 화면이 있으면 장면을 따로 그려 두는 텍스처 (mirror.rs)
     mirror: Option<Capture>,
+    /// 덮개를 닫아 끈 화면 (lid.rs). 그리지 않고 CRTC를 끈다. 다른 화면이 Space에 있으면 Space에서도 빼고(wl_output
+    /// 없음), 혼자 남은 화면이면 Space에 둔 채 어둡게만 둔다
+    off: bool,
 }
 
 impl OutputSurface {
@@ -562,6 +565,8 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
     }
     // 저장된 미러를 켠다 (mirror.rs). 복제본은 원본이 처음 그릴 때까지 앞 세션의 마지막 화면을 둔다
     state.apply_mirrors();
+    // 덮개가 닫힌 채 뜨면 libinput이 장치를 붙일 때 알린다 (lid.rs). 그 전에는 열린 것으로 본다
+    state.update_lid();
     state.arrange_outputs();
     state.publish_outputs();
     // 화면을 꽂거나 빼거나, 화면이 권하는 모드가 바뀌면(VM 창 크기 변경 등) 커널이 알린다
@@ -595,12 +600,19 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
                 InputEvent::DeviceAdded { device } => {
                     state.pointer_device_added(device);
                     state.keyboard_device_added(device);
+                    state.lid_device_added(device);
                 }
                 InputEvent::DeviceRemoved { device } => {
                     state.pointer_device_removed(device);
                     state.keyboard_device_removed(device);
+                    state.lid_device_removed(device);
                 }
                 _ => {}
+            }
+            // 덮개 스위치와, 덮개가 닫힌 동안의 내장 입력 (lid.rs). 사람의 입력으로 세기(process_input_event의
+            // agent_guard) 전에 거른다: 닫힌 덮개 밑에서 눌린 것은 사람이 한 일이 아니다
+            if state.lid_event(&event) {
+                return;
             }
             state.process_input_event(event);
             // 키와 단추는 컴포지터가 그리는 것(스크린샷 영역, 막대, 창 자리)도 바꾼다
@@ -908,6 +920,7 @@ impl BuntState {
                 global: Some(global),
                 mirror_of: None,
                 mirror: None,
+                off: false,
             },
         );
     }
@@ -978,6 +991,11 @@ impl BuntState {
         tracing::info!("output {} disconnected", surface.output.name());
         if let Some((token, _)) = surface.redraw_timer {
             self.loop_handle.remove(token);
+        }
+        // 마지막으로 Space에 남은 화면을 빼면 메뉴 막대와 Dock이 갈 곳이 없어 닫힌다. 덮개로 꺼 둔 화면이 있으면 먼저
+        // 어두운 채로 Space에 돌려 놓는다 (lid.rs: 클램쉘 중 바깥 화면을 뽑았다)
+        if surface.global.is_some() && self.active_outputs().next().is_none() {
+            self.attach_dark_output();
         }
         self.detach_output(&surface.output);
         // 미러 복제본이던 화면은 알린 wl_output이 없다
@@ -1386,6 +1404,7 @@ impl BuntState {
                     logical_height: geo.size.h,
                     primary: primary.as_deref() == Some(surface.output.name().as_str()),
                     mirror_of: surface.mirror_of.clone().unwrap_or_default(),
+                    active: !surface.off,
                 }
             })
             .collect();
@@ -1394,12 +1413,13 @@ impl BuntState {
         self.dbus.send(Command::OutputsChanged);
     }
 
-    /// Space에 놓인 화면: 미러 복제본이 아닌 화면 (mirror.rs)
+    /// Space에 놓인 화면: wl_output을 알린 화면. 미러 복제본(mirror.rs)과 덮개로 끄며 Space에서 뺀 화면(lid.rs)은
+    /// 빠진다
     fn active_outputs(&self) -> impl Iterator<Item = &OutputSurface> {
         self.backend
             .outputs
             .values()
-            .filter(|surface| surface.mirror_of.is_none())
+            .filter(|surface| surface.global.is_some())
     }
 
     fn output_named(&self, name: &str) -> Option<&Output> {
@@ -1483,10 +1503,12 @@ impl BuntState {
     /// 저장된 미러 설정을 꽂힌 화면에 맞춘다 (mirror::plan). 바뀐 것이 있으면 true이고, 그때 부른 쪽이 배치를 다시
     /// 한다(arrange_outputs). 미러를 끝낼 화면을 먼저 Space에 돌려, 복제본이 될 화면의 메뉴 막대가 옮겨 갈 곳을 둔다
     fn apply_mirrors(&mut self) -> bool {
+        // 덮개로 끈 화면은 없는 화면으로 본다: 그 화면을 복제하던 화면은 혼자 켜지고, 덮개를 열면 미러로 돌아간다
         let connected: Vec<String> = self
             .backend
             .outputs
             .values()
+            .filter(|surface| !surface.off)
             .map(|surface| surface.output.name())
             .collect();
         let plan = mirror::plan(&connected, |name| {
@@ -1497,6 +1519,9 @@ impl BuntState {
         let mut stop = Vec::new();
         let mut start = Vec::new();
         for (crtc, surface) in &mut self.backend.outputs {
+            if surface.off {
+                continue;
+            }
             let wanted = plan.get(&surface.output.name()).cloned();
             match (surface.mirror_of.clone(), wanted) {
                 (None, None) => {}
@@ -1563,6 +1588,272 @@ impl BuntState {
                     .create_global::<BuntState>(&self.display_handle),
             );
         }
+    }
+
+    /// 덮개 스위치, 화면, 입력 장치, 설정으로 내장 화면을 끄거나 켜고 잠근다 (lid.rs). 덮개가 움직이거나, 화면이나
+    /// 입력 장치가 붙고 떨어지거나, 클램쉘 설정이 바뀔 때 부른다
+    pub(crate) fn update_lid(&mut self) {
+        let inputs = lid::Inputs {
+            closed: self.lid.closed,
+            external_display: self
+                .backend
+                .outputs
+                .values()
+                .any(|surface| !surface.builtin),
+            external_input: !self.lid.external_devices.is_empty(),
+            clamshell: self.prefs.clamshell.unwrap_or(true),
+        };
+        let outcome = lid::decide(inputs);
+        let change = self.lid.update(outcome);
+        if let Some(change) = change {
+            tracing::info!("lid: {inputs:?} -> {outcome:?}");
+            let builtin = self
+                .backend
+                .outputs
+                .iter()
+                .find(|(_, surface)| surface.builtin)
+                .map(|(crtc, _)| *crtc);
+            if let Some(crtc) = builtin {
+                self.set_output_power(crtc, change.builtin_on);
+            }
+            // 덮개를 닫는 순간 화면에 닿아 있던 손가락은 앱에서 거둔다
+            if !change.builtin_on {
+                self.cancel_touches();
+            }
+        }
+        // 바깥 화면이 붙거나 빠져도 다시 맞춘다: 꺼 둔 내장 화면이 혼자면 Space에 두고, 다른 화면이 있으면 뺀다
+        let settled = self.settle_dark_outputs();
+        if change.is_some() || settled {
+            self.apply_mirrors();
+            self.arrange_outputs();
+            self.refit_windows();
+            self.keep_pointer_on_screens();
+            self.queue_redraw_all();
+            self.publish_outputs();
+        }
+        if change.is_some_and(|change| change.lock) {
+            self.lock_screen("the lid is closed");
+        }
+        self.publish_clamshell();
+    }
+
+    /// 덮개로 화면을 끄거나 켠다. 끌 때는 CRTC를 끄고 그리지 않는다(Space의 처리는 settle_dark_outputs). 켤 때는
+    /// 다음 프레임이 CRTC를 켠다. 미러 복제본이던 화면은 미러를 끊어 두고, 켠 뒤 apply_mirrors가 되돌린다
+    fn set_output_power(&mut self, crtc: crtc::Handle, on: bool) {
+        let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
+            return;
+        };
+        if surface.off != on {
+            return;
+        }
+        surface.off = !on;
+        surface.idle_frames = 0;
+        let name = surface.output.name();
+        if on {
+            tracing::info!("output {name} turns on (lid)");
+            surface.first_frame_deadline = None;
+            return;
+        }
+        tracing::info!("output {name} turns off (lid)");
+        if let Some((token, _)) = surface.redraw_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        surface.mirror = None;
+        surface.mirror_of = None;
+        // 미루어 둔 페이지 플립은 버린다. 끄는 커밋은 smithay가 바로 한다
+        surface.frame_pending = false;
+        if let Err(err) = surface.compositor.clear() {
+            tracing::warn!("failed to turn off {name}: {err}");
+        }
+    }
+
+    /// 덮개로 끈 화면이 Space에 있어야 하는지 다시 맞춘다. 켜진 다른 화면이 있으면 화면을 뺀 것처럼 Space에서 빼고
+    /// (창은 refit_windows가 옮긴다), 없으면 어두운 채로 Space에 둔다: 메뉴 막대, Dock, 창이 갈 곳이 있어야 한다.
+    /// 켠 화면은 wl_output을 다시 알린다. 바뀐 것이 있으면 true
+    fn settle_dark_outputs(&mut self) -> bool {
+        let mut changed = false;
+        let crtcs: Vec<crtc::Handle> = self.backend.outputs.keys().copied().collect();
+        for crtc in crtcs {
+            let others =
+                self.backend.outputs.iter().any(|(other, surface)| {
+                    *other != crtc && !surface.off && surface.global.is_some()
+                });
+            let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
+                continue;
+            };
+            let wanted = !surface.off || !others;
+            match (surface.global.is_some(), wanted) {
+                (false, true) if surface.mirror_of.is_none() => {
+                    surface.global = Some(
+                        surface
+                            .output
+                            .create_global::<BuntState>(&self.display_handle),
+                    );
+                    changed = true;
+                }
+                (true, false) => {
+                    let output = surface.output.clone();
+                    let global = surface.global.take();
+                    self.detach_output(&output);
+                    if let Some(global) = global {
+                        self.display_handle.remove_global::<BuntState>(global);
+                    }
+                    if self
+                        .screenshot_capture
+                        .as_ref()
+                        .is_some_and(|capture| capture.output == output)
+                    {
+                        self.screenshot_capture = None;
+                    }
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+
+    /// 덮개로 꺼 둔 화면 하나를 어두운 채로 Space에 돌려 놓는다. 마지막 켜진 화면이 빠지기 직전에 부른다
+    fn attach_dark_output(&mut self) {
+        let Some(surface) = self
+            .backend
+            .outputs
+            .values_mut()
+            .find(|surface| surface.off && surface.global.is_none())
+        else {
+            return;
+        };
+        let output = surface.output.clone();
+        surface.global = Some(output.create_global::<BuntState>(&self.display_handle));
+        let location = output.current_location();
+        self.space.map_output(&output, location);
+        tracing::info!("keeping {} in the layout while it is dark", output.name());
+    }
+
+    /// 덮개로 꺼서 그리지 않는 화면. 잠금 확인은 이 화면을 세지 않는다: 아무것도 보이지 않는다 (session_lock.rs)
+    pub(crate) fn dark_output_names(&self) -> Vec<String> {
+        self.backend
+            .outputs
+            .values()
+            .filter(|surface| surface.off)
+            .map(|surface| surface.output.name())
+            .collect()
+    }
+
+    /// 클램쉘 상태를 시스템 설정에 알린다
+    fn publish_clamshell(&self) {
+        let state = crate::dbus::Clamshell {
+            enabled: self.prefs.clamshell.unwrap_or(true),
+            available: self.lid.present,
+            lid_closed: self.lid.closed,
+            active: self
+                .lid
+                .applied
+                .is_some_and(|outcome| outcome.is_clamshell()),
+        };
+        if self.dbus.snapshot(|snapshot| snapshot.clamshell) != state {
+            self.dbus.update(|snapshot| snapshot.clamshell = state);
+            self.dbus.send(Command::ClamshellChanged);
+        }
+    }
+
+    /// 시스템 설정의 클램쉘 모드. 다음 로그인에도 쓴다
+    pub fn set_clamshell(&mut self, enabled: bool) {
+        self.prefs.clamshell = (!enabled).then_some(false);
+        self.prefs.save();
+        tracing::info!("clamshell mode {}", if enabled { "on" } else { "off" });
+        self.update_lid();
+        self.publish_clamshell();
+    }
+
+    /// 입력 장치가 붙었다: 덮개 스위치, 내장 장치(INTERNAL_PROPERTY), 바깥 키보드·포인터를 가린다 (lid.rs)
+    fn lid_device_added(&mut self, device: &InputDevice) {
+        use smithay::reexports::input::event::switch::Switch;
+        let name = device.sysname().to_owned();
+        if device.has_capability(DeviceCapability::Switch)
+            && device.switch_has_switch(Switch::Lid) == Ok(true)
+        {
+            tracing::info!("lid switch: {} ({name})", device.name());
+            self.lid.present = true;
+            self.publish_clamshell();
+        }
+        // 안전: udev 장치는 libinput 장치(device)가 사는 동안 쓴다
+        let udev = unsafe { device.udev_device() };
+        let property = |key: &str| {
+            udev.as_ref()
+                .and_then(|udev| udev.property_value(key))
+                .is_some_and(|value| value == "1")
+        };
+        if property(lid::INTERNAL_PROPERTY) {
+            tracing::info!("internal input device: {} ({name})", device.name());
+            self.lid.internal_devices.push(name);
+            return;
+        }
+        // 전원 키·음량 키도 키보드 능력을 알린다. 글자판이 있는 키보드만 센다(udev의 ID_INPUT_KEYBOARD)
+        let keyboard =
+            device.has_capability(DeviceCapability::Keyboard) && property("ID_INPUT_KEYBOARD");
+        let pointer = device.has_capability(DeviceCapability::Pointer)
+            && !device.has_capability(DeviceCapability::Touch);
+        if keyboard || pointer {
+            tracing::info!("external input device: {} ({name})", device.name());
+            self.lid.external_devices.push(name);
+            self.update_lid();
+        }
+    }
+
+    fn lid_device_removed(&mut self, device: &InputDevice) {
+        let name = device.sysname();
+        self.lid.internal_devices.retain(|known| known != name);
+        let before = self.lid.external_devices.len();
+        self.lid.external_devices.retain(|known| known != name);
+        if self.lid.external_devices.len() != before {
+            self.update_lid();
+        }
+    }
+
+    /// 덮개 스위치를 받고, 덮개가 닫힌 동안 내장 장치의 입력을 버린다. 버렸으면 true. 떼는 이벤트(키·단추를 놓기,
+    /// 손가락 떼기, 제스처 끝)는 그대로 보낸다: 닫기 전에 누른 것이 눌린 채로 남지 않게 한다
+    fn lid_event(&mut self, event: &InputEvent<LibinputInputBackend>) -> bool {
+        use smithay::{
+            backend::input::{ButtonState, Event, KeyState, KeyboardKeyEvent, PointerButtonEvent},
+            reexports::input::event::switch::{Switch, SwitchState},
+        };
+        if let InputEvent::SwitchToggle { event } = event {
+            if event.switch() == Some(Switch::Lid) {
+                let closed = event.switch_state() == SwitchState::On;
+                tracing::info!("lid {}", if closed { "closed" } else { "opened" });
+                self.lid.present = true;
+                self.lid.closed = closed;
+                self.update_lid();
+            }
+            return true;
+        }
+        if !self.lid.blocks_internal_input() || self.lid.internal_devices.is_empty() {
+            return false;
+        }
+        let device = match event {
+            InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => event.device(),
+            InputEvent::PointerMotion { event } => event.device(),
+            InputEvent::PointerMotionAbsolute { event } => event.device(),
+            InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => {
+                event.device()
+            }
+            InputEvent::PointerAxis { event } => event.device(),
+            InputEvent::TouchDown { event } => event.device(),
+            InputEvent::TouchMotion { event } => event.device(),
+            // 제스처는 끝까지 버린다: 앱은 시작 없이 끝만 받으면 안 된다
+            InputEvent::GestureSwipeBegin { event } => event.device(),
+            InputEvent::GestureSwipeUpdate { event } => event.device(),
+            InputEvent::GestureSwipeEnd { event } => event.device(),
+            InputEvent::GesturePinchBegin { event } => event.device(),
+            InputEvent::GesturePinchUpdate { event } => event.device(),
+            InputEvent::GesturePinchEnd { event } => event.device(),
+            InputEvent::GestureHoldBegin { event } => event.device(),
+            InputEvent::GestureHoldEnd { event } => event.device(),
+            _ => return false,
+        };
+        let name = device.sysname();
+        self.lid.internal_devices.iter().any(|known| known == name)
     }
 
     /// 포인터가 놓인 화면이 복제본이 되어 어느 화면에도 없으면 가장 가까운 화면으로 옮긴다. 두면 다음에 움직일
@@ -1965,6 +2256,15 @@ impl BuntState {
 
     fn render_output(&mut self, crtc: crtc::Handle) {
         if !self.backend.session.is_active() {
+            return;
+        }
+        // 덮개로 끈 화면은 그리지 않는다 (lid.rs). 다시 켤 때 첫 프레임이 CRTC를 켠다
+        if self
+            .backend
+            .outputs
+            .get(&crtc)
+            .is_none_or(|surface| surface.off)
+        {
             return;
         }
         // 미러 복제본은 원본이 그려 둔 텍스처만 낸다 (mirror.rs)

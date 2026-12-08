@@ -102,6 +102,20 @@ pub struct OutputInfo {
     pub primary: bool,
     /// 이 화면이 복제하는 원본 화면의 이름 (mirror.rs). 미러가 아니면 빈 문자열. 복제본의 x·y는 원본의 자리다
     pub mirror_of: String,
+    /// 화면이 켜져 있다. 덮개를 닫아 끈 내장 화면은 거짓이다 (lid.rs)
+    pub active: bool,
+}
+
+/// 클램쉘 모드의 상태 (lid.rs, GetClamshell)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Clamshell {
+    /// 시스템 설정의 스위치
+    pub enabled: bool,
+    /// 덮개 스위치가 있다. 없으면(VM, 데스크톱) 시스템 설정이 스위치를 숨긴다
+    pub available: bool,
+    pub lid_closed: bool,
+    /// 지금 클램쉘로 쓰는 중이다: 덮개가 닫혀 내장 화면이 꺼졌고 바깥 화면으로 쓴다
+    pub active: bool,
 }
 
 /// 연결된 포인터 장치 하나 (마우스, 터치패드 등)
@@ -174,6 +188,8 @@ pub struct Snapshot {
     pub input_mode: crate::input_mode::InputMode,
     /// AI 제어의 멈춤과 활동 (agent_guard.rs)
     pub agent: AgentStatus,
+    /// 클램쉘 모드 (lid.rs)
+    pub clamshell: Clamshell,
 }
 
 /// 에이전트가 보는 창 하나 (GetWindows)
@@ -606,6 +622,8 @@ pub enum Request {
     Session(SessionRequest),
     /// 셸(메뉴 막대의 AI 표시)에서 사람이 AI 제어를 멈췄거나(true) 다시 했다(false) (agent_guard.rs)
     AgentPaused(bool),
+    /// 시스템 설정의 클램쉘 모드 스위치 (lid.rs)
+    Clamshell(bool),
 }
 
 /// 컴포지터가 D-Bus 스레드에 시키는 일
@@ -613,6 +631,8 @@ pub enum Request {
 pub enum Command {
     /// OutputsChanged 신호를 보낸다
     OutputsChanged,
+    /// ClamshellChanged 신호를 보낸다
+    ClamshellChanged,
     /// PointerDevicesChanged 신호를 보낸다
     PointerDevicesChanged,
     /// 입력 소스를 바꾼다 (한/영 전환)
@@ -671,6 +691,11 @@ impl Service {
         f(&mut self.snapshot.lock().unwrap());
     }
 
+    /// 사본에서 읽는다
+    pub fn snapshot<T>(&self, f: impl FnOnce(&Snapshot) -> T) -> T {
+        f(&self.snapshot.lock().unwrap())
+    }
+
     pub fn send(&self, command: Command) {
         // 스레드가 없으면(버스 연결 실패) 버린다
         let _ = self.commands.send(command);
@@ -699,6 +724,7 @@ fn run(api: Api, commands: mpsc::Receiver<Command>) {
     for command in commands {
         match command {
             Command::OutputsChanged => emit(&connection, "OutputsChanged", &()),
+            Command::ClamshellChanged => emit(&connection, "ClamshellChanged", &()),
             Command::PointerDevicesChanged => emit(&connection, "PointerDevicesChanged", &()),
             Command::ToggleInputMethod => toggle_input_method(&connection),
             Command::CapsLockTapped => {
@@ -1038,6 +1064,7 @@ impl Api {
                         "mirror-of".to_owned(),
                         Value::from(output.mirror_of.clone()),
                     ),
+                    ("active".to_owned(), Value::from(output.active)),
                 ])
             })
             .collect()
@@ -1103,6 +1130,23 @@ impl Api {
         self.request(Request::PrimaryOutput {
             name: name.to_owned(),
         })
+    }
+
+    /// 클램쉘 모드 (macOS의 클램쉘): (켬, 덮개 스위치가 있음, 덮개가 닫힘, 지금 클램쉘로 쓰는 중). 덮개를 닫으면 바깥
+    /// 화면과 바깥 키보드·마우스가 있을 때 내장 화면만 끄고 계속 쓴다. 바뀌면 ClamshellChanged
+    fn get_clamshell(&self) -> (bool, bool, bool, bool) {
+        let state = self.snapshot.lock().unwrap().clamshell;
+        (
+            state.enabled,
+            state.available,
+            state.lid_closed,
+            state.active,
+        )
+    }
+
+    /// 클램쉘 모드를 켜거나 끈다. 다음 로그인에도 쓴다
+    fn set_clamshell(&self, enabled: bool) -> fdo::Result<()> {
+        self.request(Request::Clamshell(enabled))
     }
 
     /// 출력 `name`을 출력 `source`의 미러(복제본)로 쓴다 (macOS의 「다음으로 사용: 미러링」). 복제본은 원본의 장면을
@@ -2204,6 +2248,10 @@ impl Api {
     /// 모드, 배율, 연결이 바뀐 뒤 보낸다
     #[zbus(signal)]
     async fn outputs_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    /// 클램쉘 설정이나 덮개, 클램쉘로 쓰는지가 바뀐 뒤 보낸다
+    #[zbus(signal)]
+    async fn clamshell_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
     /// 포인터 장치를 연결하거나 뺀 뒤 보낸다
     #[zbus(signal)]

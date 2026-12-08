@@ -185,6 +185,8 @@ pub struct BuntState {
     pub caps_timer: Option<RegistrationToken>,
     /// 붙어 있는 키보드의 종류. 지구본 키를 ⌘로 쓰는 키보드를 가린다 (keyboard_kind.rs)
     pub keyboard_kinds: crate::keyboard_kind::KeyboardKinds,
+    /// 덮개와 클램쉘 모드 (lid.rs)
+    pub lid: crate::lid::Lid,
     /// 수정 키만 누르는 중 (⌃⇧ 같은 조합 단축키)
     pub modifier_chord: Option<ModifierChord>,
     /// 키 처리가 끝난 뒤 할 수정 키 조합 단축키
@@ -400,6 +402,7 @@ impl BuntState {
             caps_key: crate::caps_lock::CapsKey::default(),
             caps_timer: None,
             keyboard_kinds: crate::keyboard_kind::KeyboardKinds::default(),
+            lid: crate::lid::Lid::default(),
             modifier_chord: None,
             chord_hit: None,
             keyboard_shortcuts_inhibit_state,
@@ -2477,6 +2480,7 @@ impl BuntState {
             Request::OutputPosition { name, x, y } => self.set_output_position(&name, x, y),
             Request::PrimaryOutput { name } => self.set_primary_output(&name),
             Request::OutputMirror { name, source } => self.set_output_mirror(&name, &source),
+            Request::Clamshell(enabled) => self.set_clamshell(enabled),
             Request::KeyboardRepeat { delay, rate } => self.set_keyboard_repeat(delay, rate),
             Request::ToggleCapsLock => self.toggle_caps_lock(),
             Request::Panels(panels) => self.set_panels(panels),
