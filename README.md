@@ -81,7 +81,7 @@ These were tested on the device.
 
 - **Input and ports:**
   - Pen input on the desktop: the compositor does not use pen events yet. At 144 Hz the pen reports nothing, and this is a hardware limit rather than a driver bug: the pen controller needs a minimum time to process each pen scan, and at 144 Hz the panel changes frames faster than that. Other systems on this tablet have the same limit and work around it by running at 120 Hz while the pen is in use: the stock Lenovo software is reported to drop the display to 120 Hz when it detects the pen hovering, and on LineageOS the pen only works with the refresh rate set to 120 Hz. A buntOS fix would follow the same approach. An outside contributor's findings on the pen are in [docs/tb375fc/pen-investigation.md](docs/tb375fc/pen-investigation.md).
-  - USB-C headphones. On an external monitor: mirroring, clamshell mode, the monitor's own touch screen, and refresh rates above 60 Hz (not tested: the test monitor offers 60 Hz only over USB-C).
+  - USB-C headphones. On an external monitor: mirroring and clamshell mode come next ([design](docs/tb375fc/external-display.md), in Korean). The monitor's own touch screen and refresh rates above 60 Hz come after that, since they depend on the monitor: the test monitor offers 60 Hz only over USB-C.
 - **Sensors and media:**
   - The rear camera and the fingerprint reader.
   - Auto-rotation and the ambient light sensor, which sit behind the SCP sensor hub.
