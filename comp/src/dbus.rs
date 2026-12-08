@@ -1095,8 +1095,11 @@ impl Api {
     }
 
     /// 주 디스플레이를 고른다: 메뉴 막대와 Dock이 옮겨 가고 새 창이 그 화면에 뜬다. 다음 로그인에도 쓴다
+    /// 미러 복제본을 고르면 미러를 끝낸 뒤에 주 디스플레이가 된다(그동안은 원본이 주 디스플레이다). 시스템 설정은
+    /// 복제본을 주 디스플레이로 쓸 때 SetOutputMirror(name, "") 바로 뒤에 이것을 부른다. 이벤트 루프는 받은 차례대로
+    /// 처리하지만 이 검사는 그 전에 사본을 보므로, 여기서 복제본을 거절하면 두 번째 요청이 늘 실패한다
     fn set_primary_output(&self, name: &str) -> fdo::Result<()> {
-        not_a_replica(&self.output(name)?)?;
+        self.output(name)?;
         self.request(Request::PrimaryOutput {
             name: name.to_owned(),
         })
@@ -2745,16 +2748,7 @@ mod tests {
         // 복제본을 원본으로, 원본을 복제본으로 삼으면 사슬이다
         assert!(refused("SetOutputMirror", &("DP-2", "DP-1")).contains("already mirrors"));
         assert!(refused("SetOutputMirror", &("DSI-1", "DP-2")).contains("DP-1 mirrors DSI-1"));
-        // 복제본은 주 디스플레이나 배치의 자리로 고르지 못한다
-        match proxy
-            .call::<_, _, ()>("SetPrimaryOutput", &("DP-1",))
-            .unwrap_err()
-        {
-            zbus::Error::MethodError(name, ..) => {
-                assert_eq!(name.as_str(), "org.freedesktop.DBus.Error.InvalidArgs")
-            }
-            other => panic!("{other:?}"),
-        }
+        // 복제본은 배치의 자리로 옮기지 못한다
         assert!(
             proxy
                 .call::<_, _, ()>("SetOutputPosition", &("DP-1", 0i32, 0i32))
@@ -2788,6 +2782,12 @@ mod tests {
         assert!(
             matches!(next(), Request::OutputMirror { name, source } if name == "DP-1" && source.is_empty())
         );
+        // 시스템 설정이 복제본을 주 디스플레이로 쓰는 차례: 사본이 아직 복제본이라고 해도 미러 끝내기 뒤의 주 디스플레이
+        // 고르기를 거절하지 않고 그 차례대로 넘긴다
+        proxy
+            .call::<_, _, ()>("SetPrimaryOutput", &("DP-1",))
+            .unwrap();
+        assert!(matches!(next(), Request::PrimaryOutput { name } if name == "DP-1"));
         // 미러를 끝낼 때도 없는 화면은 거절한다
         assert!(refused("SetOutputMirror", &("HDMI-A-1", "")).contains("no output"));
     }

@@ -1321,6 +1321,18 @@ impl BuntState {
             return;
         }
         self.prefs.primary_output = Some(name.to_owned());
+        // 미러 복제본이면 기억만 한다: 미러를 끝내면 주 디스플레이가 된다 (primary_output_name은 복제본을 건너뛴다).
+        // 시스템 설정은 미러를 끝내는 요청 뒤에 이것을 보내므로 보통은 이미 Space에 돌아와 있다
+        if self
+            .backend
+            .outputs
+            .values()
+            .any(|surface| surface.output.name() == name && surface.mirror_of.is_some())
+        {
+            self.prefs.save();
+            self.publish_outputs();
+            return;
+        }
         self.remember_positions(name);
         self.arrange_outputs();
         self.refit_windows();

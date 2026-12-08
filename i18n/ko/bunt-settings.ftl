@@ -348,6 +348,30 @@ display-arrange-done = 완료
 display-use-as = 다음으로 사용
 display-use-main = 주 디스플레이
 display-use-extended = 확장 디스플레이
+# 미러링: 한 디스플레이가 다른 디스플레이의 화면을 그대로 보인다. $final은 이름의 마지막 글자에 받침이 있으면 yes
+display-use-mirror = { $name } 미러링
+display-mirroring =
+    { $name }{ $final ->
+        [yes] 을
+       *[no] 를
+    } 미러링하는 중
+display-mirror-caption =
+    { $replica }{ $replica-final ->
+        [yes] 이
+       *[no] 가
+    } { $source }{ $source-final ->
+        [yes] 을
+       *[no] 를
+    } 미러링하는 중
+display-mirror-title = 미러링
+display-mirrored-by = { $name }에서 이 디스플레이를 미러링하고 있습니다.
+display-stop-mirroring = 미러링 중지
+display-mirror-size =
+    미러링하는 동안 화면 크기는 { $name }{ $final ->
+        [yes] 을
+       *[no] 를
+    } 따릅니다.
+display-mirror-description = { $name }의 화면을 비율을 지켜 가운데에 보이고, 남는 곳은 검게 둡니다.
 display-clamshell = 클램쉘 모드
 display-clamshell-description = 다음 업데이트에서 지원
 display-size = 화면 크기

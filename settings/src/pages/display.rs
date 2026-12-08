@@ -7,6 +7,8 @@
 //! 쓴다)와 클램쉘 모드 자리(2차에서 동작)가 보인다.
 //! 화면 크기는 macOS처럼 "더 큰 텍스트 ↔ 더 많은 공간" 가운데 고르고, 고른 것이 어떤 해상도처럼
 //! 보이는지 알린다. 화면에 보내는 실제 해상도는 그대로다
+//! 「다음으로 사용」으로 한 화면을 다른 화면의 미러(복제본)로 쓸 수 있다(SetOutputMirror). 복제본은 배치 판에서
+//! 원본 뒤에 겹쳐 그리고, 원본 쪽에는 「미러링 중지」를 둔다. 복제본의 화면 크기는 원본을 따르므로 숨긴다
 
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::Duration};
 
@@ -58,6 +60,26 @@ struct Output {
     logical_height: i32,
     /// 메뉴 막대와 Dock이 있는 화면
     primary: bool,
+    /// 이 화면이 복제하는 원본 화면의 이름. 미러가 아니면 빈 문자열 (예전 컴포지터는 이 값이 없다)
+    mirror_of: String,
+}
+
+/// 「다음으로 사용」의 항목
+#[derive(Clone, Debug, PartialEq)]
+enum UseAs {
+    Main,
+    Extended,
+    /// 이 화면이 복제할 원본 화면 (커넥터 이름)
+    Mirror(String),
+}
+
+/// 컴포지터에 보낼 요청. 차례대로 보낸다: 컴포지터도 받은 차례대로 처리한다
+#[derive(Clone, Debug, PartialEq)]
+enum Change {
+    /// SetOutputMirror. `source`가 비면 미러를 끝낸다
+    Mirror { name: String, source: String },
+    /// SetPrimaryOutput
+    Primary(String),
 }
 
 impl Output {
@@ -93,11 +115,34 @@ impl Output {
             logical_width: props.get("logical-width").unwrap_or(0),
             logical_height: props.get("logical-height").unwrap_or(0),
             primary: props.bool("primary"),
+            mirror_of: props.string("mirror-of"),
+        }
+    }
+
+    /// 다른 화면의 미러(복제본)다
+    fn is_mirror(&self) -> bool {
+        !self.mirror_of.is_empty()
+    }
+
+    /// 이 화면을 복제하는 화면들
+    fn replicas<'a>(&self, outputs: &'a [Output]) -> Vec<&'a Output> {
+        outputs
+            .iter()
+            .filter(|other| other.mirror_of == self.name)
+            .collect()
+    }
+
+    /// 사람에게 보이는 이름. EDID 이름이 없는 내장 화면(DSI 패널)은 커넥터 이름 대신 「내장 디스플레이」다
+    fn label(&self, tr: &Translations) -> String {
+        if self.builtin && self.description.is_empty() {
+            tr.get("display-builtin")
+        } else {
+            self.title().to_owned()
         }
     }
 
     /// 배치 판의 썸네일. 예전 컴포지터라 논리 크기가 없으면 배율로 셈한다
-    fn screen(&self) -> Screen {
+    fn screen(&self, tr: &Translations) -> Screen {
         let (width, height) = if self.logical_width > 0 {
             (self.logical_width, self.logical_height)
         } else {
@@ -105,12 +150,13 @@ impl Output {
         };
         Screen {
             name: self.name.clone(),
-            title: self.title().to_owned(),
+            title: self.label(tr),
             x: self.x,
             y: self.y,
             width,
             height,
             primary: self.primary,
+            mirror_of: self.is_mirror().then(|| self.mirror_of.clone()),
         }
     }
 
@@ -168,6 +214,97 @@ fn default_selection(outputs: &[Output]) -> Option<String> {
 
 fn hz(refresh: i32) -> i32 {
     (refresh + 500) / 1000
+}
+
+/// 「다음으로 사용」에 보일 항목. 원본이 될 수 있는 화면(복제본이 아닌 다른 화면)마다 미러 항목이 있다. 다른 화면이
+/// 복제하는 원본은 미러가 되지 않고(사슬), 함께 쓸 다른 화면이 없으면 확장 디스플레이도 없다
+fn use_as_choices(output: &Output, outputs: &[Output]) -> Vec<UseAs> {
+    let sources: Vec<&Output> = outputs
+        .iter()
+        .filter(|other| other.name != output.name && !other.is_mirror())
+        .collect();
+    let mut choices = vec![UseAs::Main];
+    if output.is_mirror() || !sources.is_empty() {
+        choices.push(UseAs::Extended);
+    }
+    if output.replicas(outputs).is_empty() {
+        choices.extend(
+            sources
+                .iter()
+                .map(|source| UseAs::Mirror(source.name.clone())),
+        );
+    }
+    choices
+}
+
+/// 지금 고른 항목
+fn current_use(output: &Output) -> UseAs {
+    if output.is_mirror() {
+        UseAs::Mirror(output.mirror_of.clone())
+    } else if output.primary {
+        UseAs::Main
+    } else {
+        UseAs::Extended
+    }
+}
+
+/// `choice`를 고르면 컴포지터에 보낼 요청. 복제본을 주 디스플레이로 쓰면 미러를 먼저 끝낸다. 주 디스플레이를 확장으로
+/// 돌리면 다른 화면(내장 화면이 먼저)이 주 디스플레이가 된다
+fn changes_for(output: &Output, outputs: &[Output], choice: &UseAs) -> Vec<Change> {
+    if *choice == current_use(output) {
+        return Vec::new();
+    }
+    let stop = Change::Mirror {
+        name: output.name.clone(),
+        source: String::new(),
+    };
+    match choice {
+        UseAs::Mirror(source) => vec![Change::Mirror {
+            name: output.name.clone(),
+            source: source.clone(),
+        }],
+        UseAs::Main if output.is_mirror() => vec![stop, Change::Primary(output.name.clone())],
+        UseAs::Main => vec![Change::Primary(output.name.clone())],
+        UseAs::Extended if output.is_mirror() => vec![stop],
+        UseAs::Extended => outputs
+            .iter()
+            .filter(|other| other.name != output.name && !other.is_mirror())
+            .min_by_key(|other| !other.builtin)
+            .map(|other| Change::Primary(other.name.clone()))
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// 이름의 마지막 글자에 받침이 있는지 (한국어 조사 고르기, i18n의 `$final`). 한글은 음절의 받침을 보고, 숫자와
+/// 영문은 읽는 소리로 본다(1 일, 3 삼, 6 육, 7 칠, 8 팔, 0 영; L 엘, M 엠, N 엔, R 알). 그 밖은 받침이 없다고 본다
+fn has_final_consonant(text: &str) -> bool {
+    let Some(last) = text.chars().rev().find(|c| c.is_alphanumeric()) else {
+        return false;
+    };
+    match last {
+        '가'..='힣' => (u32::from(last) - 0xAC00) % 28 != 0,
+        '0' | '1' | '3' | '6' | '7' | '8' => true,
+        'l' | 'm' | 'n' | 'r' | 'L' | 'M' | 'N' | 'R' => true,
+        _ => false,
+    }
+}
+
+/// i18n의 조사 고르기 값: 받침이 있으면 yes
+fn final_of(name: &str) -> &'static str {
+    if has_final_consonant(name) {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+/// 조사가 붙는 이름 인자: `$name`과 `$final`
+fn name_args(name: &str) -> FluentArgs<'static> {
+    let mut args = FluentArgs::new();
+    args.set("final", final_of(name));
+    args.set("name", name.to_owned());
+    args
 }
 
 /// 내장 화면 밝기 장치 (이름, 지금 값, 최댓값)
@@ -338,7 +475,7 @@ impl DisplayPage {
             self.brightness_group();
             self.clamshell_group(tr);
         }
-        self.advanced_group(tr, output);
+        self.advanced_group(tr, output, &outputs);
     }
 
     /// 맨 위의 화면 배치 판. 화면을 누르면 아래 항목이 그 화면을 다룬다. 화면이 둘 이상이면 「정렬…」 단추가
@@ -353,7 +490,10 @@ impl DisplayPage {
             .css_classes(["arrangement-panel"])
             .build();
         let canvas = Canvas::new(CANVAS_SIZE.0, CANVAS_SIZE.1, false);
-        canvas.set_screens(outputs.iter().map(Output::screen).collect(), selected);
+        canvas.set_screens(
+            outputs.iter().map(|output| output.screen(tr)).collect(),
+            selected,
+        );
         let weak = Rc::downgrade(self);
         canvas.connect_select(move |name| {
             if let Some(page) = weak.upgrade() {
@@ -363,7 +503,41 @@ impl DisplayPage {
         });
         panel.set_child(Some(&canvas.fixed));
         widgets::keep_alive(&panel, canvas.clone());
-        if outputs.len() > 1 {
+        // 미러 복제본은 원본의 자리를 따르므로 옮길 수 있는 화면이 둘 이상일 때만 정렬한다
+        let movable = outputs.iter().filter(|output| !output.is_mirror()).count();
+        // 미러링 중이면 판 아래에 누가 누구를 미러링하는지 적는다
+        let captions: Vec<String> = outputs
+            .iter()
+            .filter(|output| output.is_mirror())
+            .filter_map(|replica| {
+                let source = outputs
+                    .iter()
+                    .find(|source| source.name == replica.mirror_of)?;
+                let (replica, source) = (replica.label(tr), source.label(tr));
+                let mut args = FluentArgs::new();
+                args.set("replica-final", final_of(&replica));
+                args.set("source-final", final_of(&source));
+                args.set("replica", replica);
+                args.set("source", source);
+                Some(tr.get_with("display-mirror-caption", &args))
+            })
+            .collect();
+        if !captions.is_empty() {
+            let caption = gtk::Label::builder()
+                .label(captions.join("\n"))
+                .halign(if movable > 1 {
+                    gtk::Align::End
+                } else {
+                    gtk::Align::Center
+                })
+                .valign(gtk::Align::End)
+                .margin_bottom(10)
+                .margin_end(12)
+                .css_classes(["row-subtitle"])
+                .build();
+            panel.add_overlay(&caption);
+        }
+        if movable > 1 {
             let arrange = gtk::Button::builder()
                 .label(tr.get("display-arrange"))
                 .halign(gtk::Align::Start)
@@ -421,7 +595,13 @@ impl DisplayPage {
             .as_ref()
             .and_then(std::rc::Weak::upgrade);
         if let Some(canvas) = canvas {
-            let screens = self.outputs.borrow().iter().map(Output::screen).collect();
+            let tr = &self.context.tr;
+            let screens = self
+                .outputs
+                .borrow()
+                .iter()
+                .map(|output| output.screen(tr))
+                .collect();
             canvas.set_screens(screens, None);
         }
     }
@@ -438,59 +618,120 @@ impl DisplayPage {
         list.append(&row);
     }
 
-    /// 고른 화면: 이름과 실제 모드, 화면이 둘 이상이면 「다음으로 사용」(주 디스플레이 / 확장 디스플레이)
+    /// 고른 화면: 이름과 실제 모드, 화면이 둘 이상이면 「다음으로 사용」(주 디스플레이 / 확장 디스플레이 /
+    /// ‹원본› 미러링). 다른 화면이 이 화면을 미러링하면 「미러링 중지」 줄이 있다
     fn output_group(self: &Rc<Self>, tr: &Translations, output: &Output, outputs: &[Output]) {
         let mut args = FluentArgs::new();
         args.set("width", output.width);
         args.set("height", output.height);
         args.set("refresh", hz(output.refresh));
-        let subtitle = tr.get_with("display-current-mode", &args);
+        let mut subtitle = tr.get_with("display-current-mode", &args);
         let kind = if output.builtin {
             tr.get("display-builtin")
         } else {
             tr.get("display-external")
         };
+        let source = outputs
+            .iter()
+            .find(|source| output.is_mirror() && source.name == output.mirror_of);
+        if let Some(source) = source {
+            let mirroring = tr.get_with("display-mirroring", &name_args(&source.label(tr)));
+            subtitle = format!("{subtitle} · {mirroring}");
+        }
         let list = widgets::group(&self.content, None, None);
         list.append(&widgets::hero_row(
             &badge(ICON, Tint::Blue, BadgeSize::Medium),
-            output.title(),
+            &output.label(tr),
             &format!("{kind} · {subtitle}"),
             None,
         ));
         if outputs.len() < 2 {
             return;
         }
-        let labels = [tr.get("display-use-main"), tr.get("display-use-extended")];
+        let choices = use_as_choices(output, outputs);
+        let labels: Vec<String> = choices
+            .iter()
+            .map(|choice| match choice {
+                UseAs::Main => tr.get("display-use-main"),
+                UseAs::Extended => tr.get("display-use-extended"),
+                UseAs::Mirror(source) => {
+                    let label = outputs
+                        .iter()
+                        .find(|other| other.name == *source)
+                        .map_or_else(|| source.clone(), |other| other.label(tr));
+                    tr.get_with("display-use-mirror", &name_args(&label))
+                }
+            })
+            .collect();
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
         let dropdown = gtk::DropDown::from_strings(&refs);
-        dropdown.set_selected(if output.primary { 0 } else { 1 });
-        let page = self.clone();
-        let name = output.name.clone();
-        // 주 디스플레이를 확장으로 돌리면 다른 화면(내장 화면이 먼저)이 주 디스플레이가 된다
-        let other = outputs
+        if let Some(index) = choices
             .iter()
-            .filter(|other| other.name != output.name)
-            .min_by_key(|other| !other.builtin)
-            .map(|other| other.name.clone());
+            .position(|choice| *choice == current_use(output))
+        {
+            dropdown.set_selected(index as u32);
+        }
+        // 고를 것이 하나뿐이면(다른 화면이 모두 이 화면을 미러링한다) 보이기만 한다
+        dropdown.set_sensitive(choices.len() > 1);
+        let page = self.clone();
+        let (selected, all) = (output.clone(), outputs.to_vec());
         dropdown.connect_selected_notify(move |dropdown| {
-            let primary = match dropdown.selected() {
-                0 => Some(name.clone()),
-                _ => other.clone(),
-            };
-            if let Some(primary) = primary {
-                page.call_compositor("SetPrimaryOutput", (primary.as_str(),).to_variant());
+            if let Some(choice) = choices.get(dropdown.selected() as usize) {
+                page.apply_changes(changes_for(&selected, &all, choice));
             }
         });
         list.append(&widgets::row(&tr.get("display-use-as"), &dropdown));
+        let replicas = output.replicas(outputs);
+        if !replicas.is_empty() {
+            self.stop_mirroring_row(tr, &list, &replicas);
+        }
+    }
+
+    /// 다른 화면이 이 화면을 미러링하는 동안: 누가 미러링하는지와 「미러링 중지」. 누르면 복제본이 모두 혼자 켜진다
+    fn stop_mirroring_row(
+        self: &Rc<Self>,
+        tr: &Translations,
+        list: &gtk::ListBox,
+        replicas: &[&Output],
+    ) {
+        let names: Vec<String> = replicas.iter().map(|replica| replica.label(tr)).collect();
+        let mut args = FluentArgs::new();
+        args.set("name", names.join(", "));
+        let (row, accessories) = widgets::rich_row(
+            None,
+            &tr.get("display-mirror-title"),
+            Some(&tr.get_with("display-mirrored-by", &args)),
+        );
+        let button = gtk::Button::with_label(&tr.get("display-stop-mirroring"));
+        let changes: Vec<Change> = replicas
+            .iter()
+            .map(|replica| Change::Mirror {
+                name: replica.name.clone(),
+                source: String::new(),
+            })
+            .collect();
+        let page = self.clone();
+        button.connect_clicked(move |_| page.apply_changes(changes.clone()));
+        accessories.append(&button);
+        list.append(&row);
     }
 
     /// 고급: 화면에 실제로 보내는 해상도와 주사율, 그리고 화면 크기(배율). 화면 크기는 해상도와 달리 앱이 보는
     /// 공간만 바꾸고 선명함은 그대로 둔다
-    fn advanced_group(self: &Rc<Self>, tr: &Translations, output: &Output) {
+    fn advanced_group(self: &Rc<Self>, tr: &Translations, output: &Output, outputs: &[Output]) {
+        // 미러 복제본은 원본의 장면을 그대로 보이므로 화면 크기는 원본의 것이다
+        let source = outputs
+            .iter()
+            .find(|source| output.is_mirror() && source.name == output.mirror_of)
+            .map(|source| source.label(tr));
+        let description = match &source {
+            Some(source) => tr.get_with("display-mirror-description", &name_args(source)),
+            None => tr.get("display-resolution-description"),
+        };
         let list = widgets::group(
             &self.content,
             Some(&tr.get("display-advanced")),
-            Some(&tr.get("display-resolution-description")),
+            Some(&description),
         );
         if let Some(row) = self.resolution_row(tr, output, &tr.get("display-resolution-title")) {
             list.append(&row);
@@ -526,7 +767,12 @@ impl DisplayPage {
                 &tr.get_with("display-refresh-value", &args),
             ));
         }
-        if output.scales.len() > 1 {
+        if let Some(source) = &source {
+            list.append(&widgets::info_row(
+                &tr.get("display-size"),
+                &tr.get_with("display-mirror-size", &name_args(source)),
+            ));
+        } else if output.scales.len() > 1 {
             list.append(&widgets::info_row(&tr.get("display-size"), ""));
             list.append(&self.scale_row(tr, output));
         }
@@ -717,6 +963,38 @@ impl DisplayPage {
         list.append(&row);
     }
 
+    /// 「다음으로 사용」과 「미러링 중지」의 요청을 차례대로 보낸다. 앞의 것이 실패하면 멈추고 알린 뒤 다시 읽는다.
+    /// 컴포지터는 받은 차례대로 처리하므로 미러를 끝낸 뒤 주 디스플레이를 고르는 것도 그 차례대로 된다
+    fn apply_changes(self: &Rc<Self>, changes: Vec<Change>) {
+        let Some(compositor) = self.compositor.borrow().clone() else {
+            return;
+        };
+        if changes.is_empty() {
+            return;
+        }
+        let page = self.clone();
+        glib::spawn_future_local(async move {
+            for change in changes {
+                let (method, args) = match &change {
+                    Change::Mirror { name, source } => (
+                        "SetOutputMirror",
+                        (name.as_str(), source.as_str()).to_variant(),
+                    ),
+                    Change::Primary(name) => ("SetPrimaryOutput", (name.as_str(),).to_variant()),
+                };
+                if let Err(err) = compositor
+                    .call(COMPOSITOR_INTERFACE, method, Some(args))
+                    .await
+                {
+                    page.context
+                        .notify_error("display-error", dbus::message(&err));
+                    page.schedule_refresh();
+                    return;
+                }
+            }
+        });
+    }
+
     /// 컴포지터 메서드를 부른다. 실패하면 알리고 다시 읽는다
     fn call_compositor(self: &Rc<Self>, method: &'static str, args: glib::Variant) {
         let Some(compositor) = self.compositor.borrow().clone() else {
@@ -807,7 +1085,164 @@ mod tests {
             logical_width: 1280,
             logical_height: 800,
             primary: false,
+            mirror_of: String::new(),
         }
+    }
+
+    /// 내장 화면(주 디스플레이)과 바깥 화면 하나. `mirror`면 바깥 화면이 내장 화면을 복제한다
+    fn tablet_and_monitor(mirror: bool) -> (Output, Output) {
+        let builtin = Output {
+            name: "DSI-1".into(),
+            builtin: true,
+            primary: true,
+            ..output()
+        };
+        let monitor = Output {
+            name: "DP-1".into(),
+            description: "V15FPGL-144".into(),
+            mirror_of: if mirror {
+                "DSI-1".into()
+            } else {
+                String::new()
+            },
+            ..output()
+        };
+        (builtin, monitor)
+    }
+
+    fn mirror(name: &str, source: &str) -> Change {
+        Change::Mirror {
+            name: name.into(),
+            source: source.into(),
+        }
+    }
+
+    /// 시안 1: 확장 디스플레이인 바깥 화면은 내장 화면을 미러링할 수 있다
+    #[test]
+    fn an_extended_display_can_mirror_another() {
+        let (builtin, monitor) = tablet_and_monitor(false);
+        let outputs = [builtin.clone(), monitor.clone()];
+        assert_eq!(
+            use_as_choices(&monitor, &outputs),
+            [UseAs::Main, UseAs::Extended, UseAs::Mirror("DSI-1".into())]
+        );
+        assert_eq!(current_use(&monitor), UseAs::Extended);
+        assert_eq!(
+            changes_for(&monitor, &outputs, &UseAs::Mirror("DSI-1".into())),
+            [mirror("DP-1", "DSI-1")]
+        );
+        // 같은 것을 다시 고르면 아무것도 보내지 않는다
+        assert_eq!(changes_for(&monitor, &outputs, &UseAs::Extended), []);
+        // 주 디스플레이를 확장으로 돌리면 다른 화면이 주 디스플레이가 된다
+        assert_eq!(
+            changes_for(&builtin, &outputs, &UseAs::Extended),
+            [Change::Primary("DP-1".into())]
+        );
+    }
+
+    /// 시안 2: 복제본을 주 디스플레이나 확장으로 돌리면 먼저 미러를 끝낸다
+    #[test]
+    fn a_replica_stops_mirroring_before_it_is_used_otherwise() {
+        let (builtin, monitor) = tablet_and_monitor(true);
+        let outputs = [builtin, monitor.clone()];
+        assert_eq!(current_use(&monitor), UseAs::Mirror("DSI-1".into()));
+        assert_eq!(
+            use_as_choices(&monitor, &outputs),
+            [UseAs::Main, UseAs::Extended, UseAs::Mirror("DSI-1".into())]
+        );
+        assert_eq!(
+            changes_for(&monitor, &outputs, &UseAs::Main),
+            [mirror("DP-1", ""), Change::Primary("DP-1".into())]
+        );
+        assert_eq!(
+            changes_for(&monitor, &outputs, &UseAs::Extended),
+            [mirror("DP-1", "")]
+        );
+        assert_eq!(
+            changes_for(&monitor, &outputs, &UseAs::Mirror("DSI-1".into())),
+            []
+        );
+    }
+
+    /// 시안 3: 미러링되는 원본은 미러가 되지 않고(사슬), 다른 화면이 모두 복제본이면 주 디스플레이뿐이다
+    #[test]
+    fn a_mirrored_source_cannot_mirror_or_be_extended_alone() {
+        let (builtin, monitor) = tablet_and_monitor(true);
+        let outputs = [builtin.clone(), monitor.clone()];
+        assert_eq!(use_as_choices(&builtin, &outputs), [UseAs::Main]);
+        assert_eq!(builtin.replicas(&outputs), [&monitor]);
+        // 화면이 셋이면 원본도 확장이 될 수 있지만 미러는 되지 않는다
+        let third = Output {
+            name: "DP-2".into(),
+            ..output()
+        };
+        let outputs = [builtin.clone(), monitor, third.clone()];
+        assert_eq!(
+            use_as_choices(&builtin, &outputs),
+            [UseAs::Main, UseAs::Extended]
+        );
+        // 셋째 화면은 원본만 고를 수 있다: 복제본(DP-1)은 원본이 되지 않는다
+        assert_eq!(
+            use_as_choices(&third, &outputs),
+            [UseAs::Main, UseAs::Extended, UseAs::Mirror("DSI-1".into())]
+        );
+    }
+
+    #[test]
+    fn particles_follow_the_last_sound() {
+        // 한글은 받침
+        assert!(!has_final_consonant("내장 디스플레이"));
+        assert!(has_final_consonant("휴대용 화면"));
+        assert!(has_final_consonant("삼성"));
+        // 숫자와 영문은 읽는 소리: 4(사)·Q(큐)·I(아이)는 받침이 없고, 1(일)·M(엠)은 있다
+        assert!(!has_final_consonant("V15FPGL-144"));
+        assert!(!has_final_consonant("U2720Q"));
+        assert!(!has_final_consonant("HDMI"));
+        assert!(has_final_consonant("DP-1"));
+        assert!(has_final_consonant("Studio Display M"));
+        // 끝의 괄호와 공백은 건너뛴다
+        assert!(has_final_consonant("DELL (P2423DL) "));
+        assert!(!has_final_consonant(""));
+    }
+
+    /// 시안의 문구가 조사까지 맞게 나온다
+    #[test]
+    fn mirror_texts_read_naturally() {
+        let ko =
+            Translations::from_source("ko", include_str!("../../../i18n/ko/bunt-settings.ftl"));
+        assert_eq!(
+            ko.get_with("display-mirroring", &name_args("내장 디스플레이")),
+            "내장 디스플레이를 미러링하는 중"
+        );
+        assert_eq!(
+            ko.get_with("display-use-mirror", &name_args("내장 디스플레이")),
+            "내장 디스플레이 미러링"
+        );
+        assert_eq!(
+            ko.get_with("display-mirror-size", &name_args("삼성")),
+            "미러링하는 동안 화면 크기는 삼성을 따릅니다."
+        );
+        let mut args = FluentArgs::new();
+        args.set("replica", "V15FPGL-144");
+        args.set("replica-final", final_of("V15FPGL-144"));
+        args.set("source", "내장 디스플레이");
+        args.set("source-final", final_of("내장 디스플레이"));
+        assert_eq!(
+            ko.get_with("display-mirror-caption", &args),
+            "V15FPGL-144가 내장 디스플레이를 미러링하는 중"
+        );
+        let en =
+            Translations::from_source("en", include_str!("../../../i18n/en/bunt-settings.ftl"));
+        assert_eq!(
+            en.get_with("display-mirror-caption", &args),
+            "V15FPGL-144 is mirroring 내장 디스플레이"
+        );
+        // EDID 이름이 없는 내장 화면은 커넥터 이름 대신 「내장 디스플레이」다
+        let (builtin, monitor) = tablet_and_monitor(true);
+        assert_eq!(builtin.label(&ko), "내장 디스플레이");
+        assert_eq!(monitor.label(&ko), "V15FPGL-144");
+        assert_eq!(monitor.screen(&ko).mirror_of.as_deref(), Some("DSI-1"));
+        assert_eq!(builtin.screen(&ko).mirror_of, None);
     }
 
     #[test]

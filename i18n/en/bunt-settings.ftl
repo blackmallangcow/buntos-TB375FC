@@ -354,6 +354,15 @@ display-arrange-done = Done
 display-use-as = Use as
 display-use-main = Main display
 display-use-extended = Extended display
+# Mirroring: one display shows the screen of another. $final is only used by languages that need it
+display-use-mirror = Mirror for { $name }
+display-mirroring = Mirroring { $name }
+display-mirror-caption = { $replica } is mirroring { $source }
+display-mirror-title = Mirroring
+display-mirrored-by = { $name } is mirroring this display.
+display-stop-mirroring = Stop Mirroring
+display-mirror-size = While mirroring, the display size follows { $name }.
+display-mirror-description = Shows the screen of { $name } centered in its own proportions, with black bars in the space left over.
 display-clamshell = Clamshell Mode
 display-clamshell-description = Coming in a future update
 display-size = Display Size
