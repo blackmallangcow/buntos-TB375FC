@@ -100,6 +100,8 @@ pub struct OutputInfo {
     pub logical_height: i32,
     /// 메뉴 막대, Dock, 새 창이 놓이는 화면
     pub primary: bool,
+    /// 이 화면이 복제하는 원본 화면의 이름 (mirror.rs). 미러가 아니면 빈 문자열. 복제본의 x·y는 원본의 자리다
+    pub mirror_of: String,
 }
 
 /// 연결된 포인터 장치 하나 (마우스, 터치패드 등)
@@ -545,6 +547,11 @@ pub enum Request {
     PrimaryOutput {
         name: String,
     },
+    /// `name` 화면이 `source` 화면을 복제한다. `source`가 비면 미러를 끝낸다 (mirror.rs)
+    OutputMirror {
+        name: String,
+        source: String,
+    },
     /// Caps Lock을 켜거나 끈다: 입력 소스가 하나뿐일 때 Caps Lock 키를 짧게 누른 것 (caps_lock.rs)
     ToggleCapsLock,
     KeyboardRepeat {
@@ -853,6 +860,18 @@ impl Api {
     }
 }
 
+/// 미러 복제본(mirror.rs)은 배치와 주 디스플레이에 들지 않는다. 원본의 자리에 겹쳐 있다
+fn not_a_replica(output: &OutputInfo) -> fdo::Result<()> {
+    if output.mirror_of.is_empty() {
+        Ok(())
+    } else {
+        Err(fdo::Error::InvalidArgs(format!(
+            "{} mirrors {}",
+            output.name, output.mirror_of
+        )))
+    }
+}
+
 /// 에이전트 전용 메서드는 buntd-agent만 부른다. 키와 포인터를 넣고 모든 창 제목을 읽기 때문이다
 async fn check_agent(connection: &zbus::Connection, header: &Header<'_>) -> fdo::Result<()> {
     check_program(connection, header, AGENT_PATH).await
@@ -1015,6 +1034,10 @@ impl Api {
                         Value::from(output.logical_height),
                     ),
                     ("primary".to_owned(), Value::from(output.primary)),
+                    (
+                        "mirror-of".to_owned(),
+                        Value::from(output.mirror_of.clone()),
+                    ),
                 ])
             })
             .collect()
@@ -1063,7 +1086,7 @@ impl Api {
     /// 화면 배치에서 출력을 옮긴다 (논리 좌표, GetOutputs의 x·y와 같은 틀). 컴포지터가 다른 화면에
     /// 맞닿고 겹치지 않는 가장 가까운 자리로 맞추고, 다음 로그인에도 쓴다
     fn set_output_position(&self, name: &str, x: i32, y: i32) -> fdo::Result<()> {
-        self.output(name)?;
+        not_a_replica(&self.output(name)?)?;
         self.request(Request::OutputPosition {
             name: name.to_owned(),
             x,
@@ -1073,9 +1096,37 @@ impl Api {
 
     /// 주 디스플레이를 고른다: 메뉴 막대와 Dock이 옮겨 가고 새 창이 그 화면에 뜬다. 다음 로그인에도 쓴다
     fn set_primary_output(&self, name: &str) -> fdo::Result<()> {
-        self.output(name)?;
+        not_a_replica(&self.output(name)?)?;
         self.request(Request::PrimaryOutput {
             name: name.to_owned(),
+        })
+    }
+
+    /// 출력 `name`을 출력 `source`의 미러(복제본)로 쓴다 (macOS의 「다음으로 사용: 미러링」). 복제본은 원본의 장면을
+    /// 비율을 지켜 보이고, 메뉴 막대와 창은 원본에만 있다. `source`가 빈 문자열이면 미러를 끝낸다. 다음 로그인에도
+    /// 쓴다. 없는 출력, 자기 자신, 사슬(복제본을 원본으로, 다른 출력의 원본을 복제본으로)은 오류
+    fn set_output_mirror(&self, name: &str, source: &str) -> fdo::Result<()> {
+        if source.is_empty() {
+            self.output(name)?;
+        } else {
+            let outputs: Vec<(String, Option<String>)> = self
+                .snapshot
+                .lock()
+                .unwrap()
+                .outputs
+                .iter()
+                .map(|output| {
+                    (
+                        output.name.clone(),
+                        (!output.mirror_of.is_empty()).then(|| output.mirror_of.clone()),
+                    )
+                })
+                .collect();
+            crate::mirror::check(&outputs, name, source).map_err(fdo::Error::InvalidArgs)?;
+        }
+        self.request(Request::OutputMirror {
+            name: name.to_owned(),
+            source: source.to_owned(),
         })
     }
 
@@ -2590,5 +2641,154 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+    /// 시스템 설정이 쓰는 미러 API를 진짜 세션 버스에서 본다(input_mode 시험과 같은 틀). GetOutputs가 mirror-of를
+    /// 싣고, SetOutputMirror는 없는 화면·자기 자신·사슬을 InvalidArgs로 거절하며 받아들인 것만 이벤트 루프로 넘긴다.
+    /// 복제본은 배치와 주 디스플레이로 고르지 못한다 (mirror.rs)
+    #[test]
+    fn mirrors_are_checked_on_a_session_bus() {
+        use smithay::reexports::calloop::channel;
+        use zbus::proxy::CacheProperties;
+
+        const DBUS_RUN_SESSION: &str = "/usr/bin/dbus-run-session";
+        const INSIDE: &str = "BUNT_COMP_TEST_SESSION_BUS";
+        const TEST: &str = "dbus::tests::mirrors_are_checked_on_a_session_bus";
+        const WAIT: Duration = Duration::from_secs(10);
+
+        if std::env::var_os(INSIDE).is_none() {
+            if !std::path::Path::new(DBUS_RUN_SESSION).exists() {
+                eprintln!("no {DBUS_RUN_SESSION}; skipping");
+                return;
+            }
+            let output = std::process::Command::new(DBUS_RUN_SESSION)
+                .arg("--")
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(INSIDE, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let (requests, channel) = channel::channel();
+        let service = Service::start(requests);
+        let output = |name: &str, mirror_of: &str| OutputInfo {
+            name: name.into(),
+            builtin: name.starts_with("DSI"),
+            mirror_of: mirror_of.into(),
+            ..OutputInfo::default()
+        };
+        // DP-1이 DSI-1을 복제하는 중이고 DP-2는 혼자 켜져 있다
+        service.update(|snapshot| {
+            snapshot.outputs = vec![
+                output("DP-1", "DSI-1"),
+                output("DP-2", ""),
+                output("DSI-1", ""),
+            ]
+        });
+        let connection = blocking::Connection::session().unwrap();
+        let proxy: blocking::Proxy<'_> = blocking::proxy::Builder::new(&connection)
+            .destination(BUS_NAME)
+            .unwrap()
+            .path(OBJECT_PATH)
+            .unwrap()
+            .interface(INTERFACE)
+            .unwrap()
+            .cache_properties(CacheProperties::No)
+            .build()
+            .unwrap();
+        type Outputs = Vec<HashMap<String, zbus::zvariant::OwnedValue>>;
+        let deadline = std::time::Instant::now() + WAIT;
+        let outputs = loop {
+            match proxy.call::<_, _, Outputs>("GetOutputs", &()) {
+                Ok(outputs) => break outputs,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(err) => panic!("GetOutputs: {err}"),
+            }
+        };
+        let mirror_of: Vec<(String, String)> = outputs
+            .iter()
+            .map(|output| {
+                let text = |key: &str| String::try_from(output[key].clone()).unwrap();
+                (text("name"), text("mirror-of"))
+            })
+            .collect();
+        assert_eq!(
+            mirror_of,
+            [
+                ("DP-1".to_string(), "DSI-1".to_string()),
+                ("DP-2".to_string(), String::new()),
+                ("DSI-1".to_string(), String::new()),
+            ]
+        );
+
+        let refused = |method: &str, body: &(&str, &str)| match proxy
+            .call::<_, _, ()>(method, body)
+            .unwrap_err()
+        {
+            zbus::Error::MethodError(name, message, _) => {
+                assert_eq!(name.as_str(), "org.freedesktop.DBus.Error.InvalidArgs");
+                message.unwrap_or_default()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(refused("SetOutputMirror", &("HDMI-A-1", "DSI-1")).contains("no output"));
+        assert!(refused("SetOutputMirror", &("DP-2", "DP-2")).contains("itself"));
+        // 복제본을 원본으로, 원본을 복제본으로 삼으면 사슬이다
+        assert!(refused("SetOutputMirror", &("DP-2", "DP-1")).contains("already mirrors"));
+        assert!(refused("SetOutputMirror", &("DSI-1", "DP-2")).contains("DP-1 mirrors DSI-1"));
+        // 복제본은 주 디스플레이나 배치의 자리로 고르지 못한다
+        match proxy
+            .call::<_, _, ()>("SetPrimaryOutput", &("DP-1",))
+            .unwrap_err()
+        {
+            zbus::Error::MethodError(name, ..) => {
+                assert_eq!(name.as_str(), "org.freedesktop.DBus.Error.InvalidArgs")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            proxy
+                .call::<_, _, ()>("SetOutputPosition", &("DP-1", 0i32, 0i32))
+                .is_err()
+        );
+        // 거절한 요청은 이벤트 루프에 가지 않는다
+        assert!(channel.try_recv().is_err());
+
+        let next = || {
+            let deadline = std::time::Instant::now() + WAIT;
+            loop {
+                match channel.try_recv() {
+                    Ok(request) => break request,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(err) => panic!("no request: {err}"),
+                }
+            }
+        };
+        // 둘째 복제본과 미러 끝내기는 넘긴다
+        proxy
+            .call::<_, _, ()>("SetOutputMirror", &("DP-2", "DSI-1"))
+            .unwrap();
+        assert!(
+            matches!(next(), Request::OutputMirror { name, source } if name == "DP-2" && source == "DSI-1")
+        );
+        proxy
+            .call::<_, _, ()>("SetOutputMirror", &("DP-1", ""))
+            .unwrap();
+        assert!(
+            matches!(next(), Request::OutputMirror { name, source } if name == "DP-1" && source.is_empty())
+        );
+        // 미러를 끝낼 때도 없는 화면은 거절한다
+        assert!(refused("SetOutputMirror", &("HDMI-A-1", "")).contains("no output"));
     }
 }

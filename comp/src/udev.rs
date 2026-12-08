@@ -74,7 +74,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{Display, backend::GlobalId, protocol::wl_surface::WlSurface},
     },
-    utils::{DeviceFd, IsAlive, Logical, Physical, Point, Scale, Size, Transform},
+    utils::{DeviceFd, IsAlive, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         compositor::{SurfaceAttributes, SurfaceData, with_states},
         shell::wlr_layer::Layer,
@@ -93,6 +93,7 @@ use crate::{
     handover::{self, Wanted},
     keyboard_kind::{self, KeyboardKind},
     layout,
+    mirror::{self, Capture},
     prefs::{ModePref, PointerPrefs, SecondaryClick, TouchpadPrefs},
     render::{self, OutputRenderElements},
     screenshot,
@@ -130,6 +131,8 @@ const HIDDEN_FRAME_INTERVAL: Option<Duration> = Some(Duration::from_secs(1));
 /// 설정의 배경화면을 그린다
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(5);
 const CLEAR_COLOR: [f32; 4] = [0.08, 0.08, 0.1, 1.0];
+/// 미러 복제본에서 원본 장면이 덮지 않는 띠의 색 (mirror.rs)
+const MIRROR_BARS: Color32F = Color32F::BLACK;
 const FALLBACK_TOP: [u8; 3] = [0x5b, 0x7c, 0xfa];
 const FALLBACK_BOTTOM: [u8; 3] = [0xf2, 0xa7, 0xc3];
 /// 배율을 고를 때 남겨야 하는 가장 작은 논리 화면 크기. macOS의 "더 큰 텍스트"도 1024×640보다
@@ -372,7 +375,12 @@ struct OutputSurface {
     redraw_timer: Option<(RegistrationToken, Instant)>,
     /// 셸의 첫 화면을 이때까지 기다린다. 첫 프레임을 그린 뒤에는 None이다
     first_frame_deadline: Option<Instant>,
-    global: GlobalId,
+    /// 앱과 셸에 알린 wl_output. 미러 복제본인 동안은 None이다: 앱과 셸은 그 화면을 모른다 (mirror.rs)
+    global: Option<GlobalId>,
+    /// 이 화면이 복제하는 원본 화면의 이름. Some이면 Space 밖에 있고 원본의 장면만 그린다 (mirror.rs)
+    mirror_of: Option<String>,
+    /// 이 화면을 복제하는 화면이 있으면 장면을 따로 그려 두는 텍스처 (mirror.rs)
+    mirror: Option<Capture>,
 }
 
 impl OutputSurface {
@@ -552,6 +560,8 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
     if state.backend.outputs.is_empty() {
         return Err("no connected display".into());
     }
+    // 저장된 미러를 켠다 (mirror.rs). 복제본은 원본이 처음 그릴 때까지 앞 세션의 마지막 화면을 둔다
+    state.apply_mirrors();
     state.arrange_outputs();
     state.publish_outputs();
     // 화면을 꽂거나 빼거나, 화면이 권하는 모드가 바뀌면(VM 창 크기 변경 등) 커널이 알린다
@@ -895,7 +905,9 @@ impl BuntState {
                 idle_frames: 0,
                 redraw_timer: None,
                 first_frame_deadline: Some(Instant::now() + FIRST_FRAME_WAIT),
-                global,
+                global: Some(global),
+                mirror_of: None,
+                mirror: None,
             },
         );
     }
@@ -947,9 +959,12 @@ impl BuntState {
         }
         let before = self.backend.outputs.len();
         self.scan_connectors();
+        // 꽂은 화면이 저장된 미러의 복제본이거나 원본이면 미러로 돌아가고, 원본이 빠진 복제본은 혼자 켜진다
+        // (mirror.rs). 배치는 아래에서 다시 한다
+        let mirrors_changed = self.apply_mirrors();
         // 새로 꽂은 화면은 아직 그린 적이 없다
         self.queue_redraw_all();
-        if changed || self.backend.outputs.len() != before {
+        if changed || mirrors_changed || self.backend.outputs.len() != before {
             self.arrange_outputs();
             self.refit_windows();
             self.publish_outputs();
@@ -964,15 +979,23 @@ impl BuntState {
         if let Some((token, _)) = surface.redraw_timer {
             self.loop_handle.remove(token);
         }
-        // 메뉴 막대와 Dock은 남은 화면으로 옮긴다 (arrange_outputs가 주 디스플레이로 다시 옮긴다).
-        // 출력을 고른 레이어는 닫는다
-        let (moved, closed): (Vec<LayerSurface>, Vec<LayerSurface>) =
-            layer_map_for_output(&surface.output)
-                .layers()
-                .cloned()
-                .partition(follows_primary);
+        self.detach_output(&surface.output);
+        // 미러 복제본이던 화면은 알린 wl_output이 없다
+        if let Some(global) = surface.global {
+            self.display_handle.remove_global::<BuntState>(global);
+        }
+    }
+
+    /// 화면 하나를 Space에서 뺀다: 화면을 뺐을 때(remove_output)와 미러 복제본이 될 때(start_mirror). 메뉴 막대와
+    /// Dock은 남은 화면으로 옮기고(arrange_outputs가 주 디스플레이로 다시 옮긴다) 출력을 고른 레이어는 닫는다.
+    /// wl_output은 부른 쪽이 지운다
+    fn detach_output(&mut self, output: &Output) {
+        let (moved, closed): (Vec<LayerSurface>, Vec<LayerSurface>) = layer_map_for_output(output)
+            .layers()
+            .cloned()
+            .partition(follows_primary);
         {
-            let mut map = layer_map_for_output(&surface.output);
+            let mut map = layer_map_for_output(output);
             for layer in moved.iter().chain(&closed) {
                 map.unmap_layer(layer);
             }
@@ -980,7 +1003,7 @@ impl BuntState {
         for layer in &closed {
             layer.layer_surface().send_close();
         }
-        self.space.unmap_output(&surface.output);
+        self.space.unmap_output(output);
         match self.space.outputs().next().cloned() {
             Some(next) => {
                 let mut map = layer_map_for_output(&next);
@@ -996,8 +1019,6 @@ impl BuntState {
                 }
             }
         }
-        self.display_handle
-            .remove_global::<BuntState>(surface.global);
     }
 
     /// 출력의 모드를 바꾼다. 실패하면 false
@@ -1109,12 +1130,11 @@ impl BuntState {
         self.publish_outputs();
     }
 
-    /// 주 디스플레이: 고른 화면이 꽂혀 있으면 그것, 아니면 기기에 붙은 화면, 그것도 없으면 이름순 첫 화면
+    /// 주 디스플레이: 고른 화면이 꽂혀 있으면 그것, 아니면 기기에 붙은 화면, 그것도 없으면 이름순 첫 화면.
+    /// 미러 복제본은 주 디스플레이가 되지 않는다(고른 화면이 복제본이면 미러를 끝낼 때 돌아온다)
     fn primary_output_name(&self) -> Option<String> {
         let names: Vec<(String, bool)> = self
-            .backend
-            .outputs
-            .values()
+            .active_outputs()
             .map(|surface| (surface.output.name(), surface.builtin))
             .collect();
         self.prefs
@@ -1137,10 +1157,9 @@ impl BuntState {
         let Some(primary) = self.primary_output_name() else {
             return;
         };
+        // 미러 복제본은 Space 밖에 있다 (mirror.rs)
         let mut outputs: Vec<Output> = self
-            .backend
-            .outputs
-            .values()
+            .active_outputs()
             .map(|surface| surface.output.clone())
             .collect();
         outputs.sort_by_key(|output| (output.name() != primary, output.name()));
@@ -1322,10 +1341,20 @@ impl BuntState {
                 let scale = surface.output.current_scale().fractional_scale();
                 let scales = scales_for(mode.size.w, mode.size.h);
                 let preferred_scale = nearest_scale(&scales, surface.preferred_scale);
-                let geo = self
-                    .space
-                    .output_geometry(&surface.output)
-                    .unwrap_or_default();
+                // 미러 복제본은 Space 밖에 있다. 배치 판에는 원본 자리에 겹쳐 보인다 (mirror.rs)
+                let geo = match &surface.mirror_of {
+                    Some(source) => Rectangle::new(
+                        self.output_named(source)
+                            .and_then(|source| self.space.output_geometry(source))
+                            .unwrap_or_default()
+                            .loc,
+                        logical_size(&surface.output),
+                    ),
+                    None => self
+                        .space
+                        .output_geometry(&surface.output)
+                        .unwrap_or_default(),
+                };
                 OutputInfo {
                     name: surface.output.name(),
                     description: surface.description.clone(),
@@ -1344,12 +1373,286 @@ impl BuntState {
                     logical_width: geo.size.w,
                     logical_height: geo.size.h,
                     primary: primary.as_deref() == Some(surface.output.name().as_str()),
+                    mirror_of: surface.mirror_of.clone().unwrap_or_default(),
                 }
             })
             .collect();
         outputs.sort_by(|a, b| a.name.cmp(&b.name));
         self.dbus.update(|snapshot| snapshot.outputs = outputs);
         self.dbus.send(Command::OutputsChanged);
+    }
+
+    /// Space에 놓인 화면: 미러 복제본이 아닌 화면 (mirror.rs)
+    fn active_outputs(&self) -> impl Iterator<Item = &OutputSurface> {
+        self.backend
+            .outputs
+            .values()
+            .filter(|surface| surface.mirror_of.is_none())
+    }
+
+    fn output_named(&self, name: &str) -> Option<&Output> {
+        self.backend
+            .outputs
+            .values()
+            .map(|surface| &surface.output)
+            .find(|output| output.name() == name)
+    }
+
+    /// 이 화면(`crtc`)을 복제하는 화면들
+    fn replicas_of(&self, crtc: crtc::Handle) -> Vec<crtc::Handle> {
+        let Some(name) = self
+            .backend
+            .outputs
+            .get(&crtc)
+            .map(|surface| surface.output.name())
+        else {
+            return Vec::new();
+        };
+        self.backend
+            .outputs
+            .iter()
+            .filter(|(_, surface)| surface.mirror_of.as_deref() == Some(name.as_str()))
+            .map(|(crtc, _)| *crtc)
+            .collect()
+    }
+
+    /// 미러 복제본의 이름. 잠금 확인은 Space의 화면과 함께 이 화면들도 잠긴 장면을 냈는지 센다 (session_lock.rs)
+    pub(crate) fn mirror_replica_names(&self) -> Vec<String> {
+        self.backend
+            .outputs
+            .values()
+            .filter(|surface| surface.mirror_of.is_some())
+            .map(|surface| surface.output.name())
+            .collect()
+    }
+
+    /// 기기에 붙은 화면이 미러 복제본이면 (그 화면, 원본 화면). 그 화면의 터치는 원본의 자리로 간다 (touch.rs)
+    pub(crate) fn builtin_replica(&self) -> Option<(Output, Output)> {
+        let replica = self
+            .backend
+            .outputs
+            .values()
+            .find(|surface| surface.builtin && surface.mirror_of.is_some())?;
+        let source = self.output_named(replica.mirror_of.as_deref()?)?;
+        Some((replica.output.clone(), source.clone()))
+    }
+
+    /// 시스템 설정이 고른 미러 (SetOutputMirror): `name` 화면이 `source` 화면을 복제한다. `source`가 비면 미러를
+    /// 끝낸다. 다음 로그인에도 쓴다. D-Bus가 이미 확인했지만 그 사이에 화면이 빠졌을 수 있어 다시 본다
+    pub fn set_output_mirror(&mut self, name: &str, source: &str) {
+        if source.is_empty() {
+            if self.output_named(name).is_none() {
+                tracing::warn!("no output named {name}");
+                return;
+            }
+        } else {
+            let links: Vec<(String, Option<String>)> = self
+                .backend
+                .outputs
+                .values()
+                .map(|surface| (surface.output.name(), surface.mirror_of.clone()))
+                .collect();
+            if let Err(err) = mirror::check(&links, name, source) {
+                tracing::warn!("not mirroring: {err}");
+                return;
+            }
+        }
+        self.prefs.output_mut(name).mirror_of = (!source.is_empty()).then(|| source.to_owned());
+        self.prefs.save();
+        if self.apply_mirrors() {
+            self.arrange_outputs();
+            self.refit_windows();
+            self.keep_pointer_on_screens();
+            self.queue_redraw_all();
+        }
+        self.publish_outputs();
+    }
+
+    /// 저장된 미러 설정을 꽂힌 화면에 맞춘다 (mirror::plan). 바뀐 것이 있으면 true이고, 그때 부른 쪽이 배치를 다시
+    /// 한다(arrange_outputs). 미러를 끝낼 화면을 먼저 Space에 돌려, 복제본이 될 화면의 메뉴 막대가 옮겨 갈 곳을 둔다
+    fn apply_mirrors(&mut self) -> bool {
+        let connected: Vec<String> = self
+            .backend
+            .outputs
+            .values()
+            .map(|surface| surface.output.name())
+            .collect();
+        let plan = mirror::plan(&connected, |name| {
+            self.prefs
+                .output(name)
+                .and_then(|prefs| prefs.mirror_of.clone())
+        });
+        let mut stop = Vec::new();
+        let mut start = Vec::new();
+        for (crtc, surface) in &mut self.backend.outputs {
+            let wanted = plan.get(&surface.output.name()).cloned();
+            match (surface.mirror_of.clone(), wanted) {
+                (None, None) => {}
+                (Some(now), Some(source)) if now == source => {}
+                (Some(_), None) => stop.push(*crtc),
+                (None, Some(source)) => start.push((*crtc, source)),
+                // 원본만 바꾼다. Space 밖에 그대로 있다
+                (Some(_), Some(source)) => {
+                    tracing::info!("output {} mirrors {source}", surface.output.name());
+                    surface.mirror_of = Some(source);
+                    surface.idle_frames = 0;
+                }
+            }
+        }
+        let changed = !stop.is_empty() || !start.is_empty();
+        for crtc in stop {
+            self.stop_mirror(crtc);
+        }
+        for (crtc, source) in start {
+            self.start_mirror(crtc, source);
+        }
+        changed
+    }
+
+    /// 화면을 미러 복제본으로 바꾼다: Space에서 빼고(화면을 뺀 것과 같다) wl_output을 지운다. 셸은 그 화면의 막대를
+    /// 닫고, 그 화면에 있던 창은 refit_windows가 주 디스플레이로 데려온다. DRM 출력은 그대로 둔다
+    fn start_mirror(&mut self, crtc: crtc::Handle, source: String) {
+        let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
+            return;
+        };
+        let output = surface.output.clone();
+        tracing::info!("output {} mirrors {source}", output.name());
+        surface.mirror_of = Some(source);
+        // 복제본은 원본이 되지 않는다 (mirror::plan)
+        surface.mirror = None;
+        let global = surface.global.take();
+        self.detach_output(&output);
+        if let Some(global) = global {
+            self.display_handle.remove_global::<BuntState>(global);
+        }
+        // 그 화면을 찍으려던 스크린샷은 그만둔다(잠글 때와 같다). 화면 기록은 check_recording이 멈춘다
+        if self
+            .screenshot_capture
+            .as_ref()
+            .is_some_and(|capture| capture.output == output)
+        {
+            self.screenshot_capture = None;
+        }
+    }
+
+    /// 미러를 끝낸다: wl_output을 다시 알린다. Space에는 부른 쪽의 arrange_outputs가 저장된 자리에 놓는다. 셸이 새
+    /// 화면을 보고 막대를 연다
+    fn stop_mirror(&mut self, crtc: crtc::Handle) {
+        let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
+            return;
+        };
+        tracing::info!("output {} no longer mirrors", surface.output.name());
+        surface.mirror_of = None;
+        surface.idle_frames = 0;
+        if surface.global.is_none() {
+            surface.global = Some(
+                surface
+                    .output
+                    .create_global::<BuntState>(&self.display_handle),
+            );
+        }
+    }
+
+    /// 포인터가 놓인 화면이 복제본이 되어 어느 화면에도 없으면 가장 가까운 화면으로 옮긴다. 두면 다음에 움직일
+    /// 때까지 커서가 보이지 않는다
+    fn keep_pointer_on_screens(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let from = pointer.current_location();
+        let screens: Vec<(i32, i32, i32, i32)> = self
+            .space
+            .outputs()
+            .filter_map(|output| self.space.output_geometry(output))
+            .map(|geo| (geo.loc.x, geo.loc.y, geo.size.w, geo.size.h))
+            .collect();
+        let to = layout::clamp_motion(&screens, (from.x, from.y), (from.x, from.y));
+        if to != (from.x, from.y) {
+            let time = self.start_time.elapsed().as_millis() as u32;
+            self.pointer_moved(to.into(), time);
+        }
+    }
+
+    /// 미러 복제본을 그린다: 원본이 그려 둔 텍스처를 비율을 지켜 가운데에 두고 남는 곳은 검게 둔다 (mirror.rs).
+    /// 원본이 아직 그리지 않았으면 앞 화면(앞 세션의 마지막 화면)을 그대로 둔다. 원본이 텍스처를 바꾸면 다시 부른다
+    fn render_replica(&mut self, crtc: crtc::Handle, source: &str) {
+        let UdevData {
+            renderer,
+            outputs,
+            rendering,
+            ..
+        } = &mut self.backend;
+        let Some(screen) = outputs.get(&crtc).map(|surface| {
+            surface
+                .output
+                .current_transform()
+                .transform_size(WlMode::from(surface.mode).size)
+        }) else {
+            return;
+        };
+        let Some((element, locked)) = outputs
+            .values()
+            .find(|surface| surface.output.name() == source)
+            .and_then(|surface| surface.mirror.as_ref())
+            .filter(|capture| !capture.is_empty())
+            .map(|capture| (capture.element(screen), capture.locked()))
+        else {
+            return;
+        };
+        let Some(surface) = outputs.get_mut(&crtc) else {
+            return;
+        };
+        if surface.frame_pending {
+            return;
+        }
+        surface.first_frame_deadline = None;
+        let output = surface.output.clone();
+        let interval = surface.frame_interval(rendering.cpu_composited);
+        let elements = [Elements::Mirror(element)];
+        // 원본과 같은 셰이더로 그린다 (texture_shader.rs: Panfrost에서 큰 텍스처 좌표의 정밀도)
+        let elements = texture_shader::precise(renderer, &elements);
+        let rendered =
+            surface
+                .compositor
+                .render_frame(renderer, &elements, MIRROR_BARS, FrameFlags::DEFAULT);
+        // render_output과 같다: 렌더 펜스를 커밋에 실을 수 없는 드라이버에서는 다 그릴 때까지 기다린다
+        if let Ok(frame) = &rendered
+            && frame.needs_sync()
+            && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
+            && let Err(err) = primary.sync.wait()
+        {
+            tracing::warn!("failed to wait for rendering: {err:?}");
+        }
+        let queued = match rendered {
+            Ok(frame) => {
+                !frame.is_empty
+                    && match surface.compositor.queue_frame(()) {
+                        Ok(()) => true,
+                        Err(err) => {
+                            tracing::warn!("failed to queue a mirrored frame: {err:?}");
+                            false
+                        }
+                    }
+            }
+            Err(err) => {
+                tracing::warn!("failed to render a mirrored frame: {err:?}");
+                false
+            }
+        };
+        surface.frame_pending = queued;
+        surface.tried_at = Some(Instant::now());
+        if queued {
+            surface.rendered_at = surface.tried_at;
+            surface.idle_frames = 0;
+        } else {
+            surface.idle_frames = surface.idle_frames.saturating_add(1);
+        }
+        let idle_frames = surface.idle_frames;
+        // 잠긴 장면을 복제해 냈으면 잠금 확인이 이 화면도 센다 (session_lock.rs)
+        self.replica_frame_done(&output, locked, queued);
+        if !queued && (self.is_animating() || idle_frames < IDLE_AFTER) {
+            self.schedule_redraw_after(crtc, interval);
+        }
     }
 
     fn render_all(&mut self) {
@@ -1652,6 +1955,16 @@ impl BuntState {
         if !self.backend.session.is_active() {
             return;
         }
+        // 미러 복제본은 원본이 그려 둔 텍스처만 낸다 (mirror.rs)
+        if let Some(source) = self
+            .backend
+            .outputs
+            .get(&crtc)
+            .and_then(|surface| surface.mirror_of.clone())
+        {
+            self.render_replica(crtc, &source);
+            return;
+        }
         match self.hold_decision(crtc) {
             Hold::Draw => {}
             Hold::Until(wait) => {
@@ -1715,6 +2028,8 @@ impl BuntState {
         };
         // 끌기 아이콘의 자리 (dnd.rs). 아래에서 backend를 빌리기 전에 읽는다
         let dnd_icon = self.dnd_icon_place();
+        // 이 화면을 복제하는 화면 (mirror.rs). 있으면 장면을 텍스처에도 그리고, 바뀌었으면 그 화면들을 다시 그린다
+        let replicas = self.replicas_of(crtc);
 
         let UdevData {
             renderer,
@@ -1839,6 +2154,8 @@ impl BuntState {
             .session_lock
             .scene(renderer, &output, output_geo.size, scale);
         let locked = lock_scene.is_some();
+        // 미러 텍스처가 어떤 장면을 담는지 (잠금 확인이 복제본까지 세게 한다, session_lock.rs)
+        let mirror_lock = self.session_lock.drawing_lock_screen(&output);
         elements.extend(lock_scene.into_iter().flatten());
         // 최소화 효과 (minimize.rs): 창과 막대 위. 잠긴 동안에는 그리지 않는다
         if !locked {
@@ -1925,6 +2242,36 @@ impl BuntState {
             let scene: Vec<&Elements> = elements.iter().collect();
             recording.capture(renderer, &scene);
         }
+        // 미러링 (mirror.rs): 이 화면을 복제하는 화면이 있으면 커서까지 넣은 같은 장면을 텍스처에 그린다. 화면
+        // 기록과 같은 자리, 같은 방식이고 바뀐 곳만 다시 그린다. 복제본이 없으면 텍스처를 버린다
+        let mut mirrored = false;
+        if replicas.is_empty() {
+            surface.mirror = None;
+        } else {
+            let size = output
+                .current_transform()
+                .transform_size(WlMode::from(surface.mode).size);
+            if !surface
+                .mirror
+                .as_ref()
+                .is_some_and(|capture| capture.fits(size, scale.x))
+            {
+                surface.mirror = Capture::new(renderer, size, scale.x)
+                    .inspect_err(|err| tracing::warn!("failed to set up mirroring: {err}"))
+                    .ok();
+            }
+            if let Some(capture) = &mut surface.mirror {
+                let scene: Vec<&Elements> = elements.iter().collect();
+                match capture.draw(renderer, &scene, CLEAR_COLOR, mirror_lock) {
+                    Ok(changed) => mirrored = changed,
+                    Err(err) => {
+                        // 다음 프레임에 텍스처를 새로 만든다
+                        tracing::warn!("failed to draw the mirrored scene: {err}");
+                        surface.mirror = None;
+                    }
+                }
+            }
+        }
 
         let elements = texture_shader::precise(renderer, &elements);
 
@@ -1983,6 +2330,11 @@ impl BuntState {
         }
         // 잠긴 장면을 모든 화면에 낸 뒤에야 잠금 화면에 잠겼다고 알린다 (session_lock.rs)
         self.lock_frame_done(&output, queued);
+        if mirrored {
+            for replica in &replicas {
+                self.queue_redraw(*replica);
+            }
+        }
         if let Some((clipboard, image)) = screenshot {
             self.screenshot_taken(clipboard, image);
         }

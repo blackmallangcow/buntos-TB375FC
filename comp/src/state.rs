@@ -2473,6 +2473,7 @@ impl BuntState {
             Request::OutputScale { name, scale } => self.set_output_scale(&name, scale),
             Request::OutputPosition { name, x, y } => self.set_output_position(&name, x, y),
             Request::PrimaryOutput { name } => self.set_primary_output(&name),
+            Request::OutputMirror { name, source } => self.set_output_mirror(&name, &source),
             Request::KeyboardRepeat { delay, rate } => self.set_keyboard_repeat(delay, rate),
             Request::ToggleCapsLock => self.toggle_caps_lock(),
             Request::Panels(panels) => self.set_panels(panels),

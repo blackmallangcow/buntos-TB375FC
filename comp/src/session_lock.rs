@@ -228,6 +228,12 @@ impl SessionLock {
         Some(elements)
     }
 
+    /// 이번 프레임에 그 화면에 그리는 장면이 잠긴 장면이면 Some(잠금 화면까지 들었는지). scene 뒤에 읽는다. 미러
+    /// 텍스처(mirror.rs)가 어떤 장면을 담는지 적어 두고, 복제본이 그것을 낸 뒤 잠금 확인이 복제본도 센다
+    pub fn drawing_lock_screen(&self, output: &Output) -> Option<bool> {
+        self.locked.as_ref()?.drawing.get(&output.name()).copied()
+    }
+
     /// 그 화면의 잠금 표면에 프레임 알림을 보낸다 (udev.rs의 render_output)
     pub fn send_frames(&self, output: &Output, time: Duration) {
         let Some(surface) = self
@@ -529,8 +535,23 @@ impl BuntState {
         self.confirm_lock_if_blanked();
     }
 
+    /// 미러 복제본 하나를 그린 뒤 (udev.rs의 render_replica). `locked`는 복제한 원본 장면이 잠긴 장면인지(잠금
+    /// 화면까지 들었는지)다. 복제본에는 잠금 표면이 없으므로 원본의 장면으로 센다
+    pub fn replica_frame_done(&mut self, output: &Output, locked: Option<bool>, queued: bool) {
+        if let (Some(with_lock_screen), Some(state)) = (locked, self.session_lock.locked.as_mut()) {
+            state.drawing.insert(output.name(), with_lock_screen);
+        }
+        self.lock_frame_done(output, queued);
+    }
+
     fn confirm_lock_if_blanked(&mut self) {
-        let outputs: Vec<String> = self.space.outputs().map(Output::name).collect();
+        // 미러 복제본(mirror.rs)도 센다. Space만 세면 복제본에 잠그기 전 화면이 남은 채 잠겼다고 알리고 잠들 수 있다
+        let outputs: Vec<String> = self
+            .space
+            .outputs()
+            .map(Output::name)
+            .chain(self.mirror_replica_names())
+            .collect();
         let Some(locked) = self.session_lock.locked.as_mut() else {
             return;
         };

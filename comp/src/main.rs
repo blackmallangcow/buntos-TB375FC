@@ -48,6 +48,7 @@ mod session;
 mod session_lock;
 // ⇧⌘5의 고칠 수 있는 선택 영역과 화면 기록, 창 최소화 효과
 mod minimize;
+mod mirror;
 mod recording;
 mod selection;
 // 터치 화면: 손가락마다의 포커스, 손가락의 창 끌기, 가장자리 스와이프
