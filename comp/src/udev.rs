@@ -4,7 +4,9 @@
 //
 // Smithay anvil의 udev.rs(MIT)를 바탕으로 했다.
 
-//! DRM/KMS + libinput 백엔드 (GPU 하나). Smithay anvil의 udev 백엔드 구조를 단순화했다.
+//! DRM/KMS + libinput 백엔드 (그리는 GPU 하나). Smithay anvil의 udev 백엔드 구조를 단순화했다.
+//! 화면 장치는 여럿일 수 있다: 주 장치 말고도 DisplayLink 독(EVDI) 같은 USB 화면 장치를 붙이면, 주 GPU가 그린
+//! 버퍼를 그 장치에 dmabuf로 넘겨 화면에 올린다 (`add_card`).
 //! 하드웨어 GPU가 없는 VM에서는 Mesa의 소프트웨어 렌더러(llvmpipe)로 그린다.
 
 use std::{
@@ -113,8 +115,45 @@ type CompositorError = FrameError<
 >;
 type Elements = OutputRenderElements;
 
+/// 출력이 쓰는 CRTC: 어느 화면 장치(`card`, DRM 카드의 장치 번호)의 어느 CRTC인가. CRTC 번호는 장치마다 따로
+/// 매기므로, 화면 장치가 여럿이면(DisplayLink 독의 EVDI) 번호만으로는 출력이 겹칠 수 있다. 전에는 장치가 하나라
+/// 번호만으로 찾았다
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CrtcId {
+    card: libc::dev_t,
+    handle: crtc::Handle,
+}
+
+impl CrtcId {
+    /// 출력마다 다른 수 (프레임 바닥이 화면을 구분할 때)
+    fn key(self) -> u64 {
+        self.card.rotate_left(32) ^ u64::from(u32::from(self.handle))
+    }
+}
+
+/// 화면 장치 하나. 주 장치(`UdevData::primary`)는 렌더러와 버퍼를 함께 쓴다. 다른 장치는 주 GPU가 그린 버퍼를
+/// dmabuf로 가져가 화면에 올린다(GbmFramebufferExporter가 장치가 다른 버퍼를 가져온다, `add_card`)
+struct Card {
+    drm: DrmDevice,
+    gbm: GbmDevice<DrmDeviceFd>,
+    exporter: Exporter,
+    /// 장치 노드 이름(card2). 커넥터 이름이 다른 장치와 겹칠 때 출력 이름에 붙인다
+    name: String,
+    /// 페이지 플립 이벤트 소스. 장치를 뺄 때 지운다. 주 장치의 것은 끝까지 두므로 None
+    notifier: Option<RegistrationToken>,
+}
+
+/// 렌더러가 없는 USB 화면 장치의 드라이버. 이것들은 그리지 못하므로 주 장치로 고르지 않는다: DisplayLink(evdi),
+/// 옛 DisplayLink(udl), USB 화면 가젯(gud)
+const USB_DISPLAY_DRIVERS: [&str; 3] = ["evdi", "udl", "gud"];
+
 /// 화면 버퍼의 색 형식. 앞의 것부터 시험한다
 const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Abgr8888, Fourcc::Argb8888];
+/// 다른 화면 장치(USB 화면 장치)의 색 형식. DisplayLink는 X11에서 쓰던 XRGB8888(ARGB8888의 불투명판)을 먼저
+/// 준다: Wayland 컴포지터가 ABGR8888을 주면 DisplayLink 화면이 멈추거나 다시 켜지기를 되풀이한다는 보고가 있다(EVDI
+/// 이슈 459). 주 장치처럼 ABGR8888을 주어도 TB375FC에서는 보였다
+
+const SECONDARY_COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
 
 /// 화면의 주사율을 모를 때 프레임 사이의 간격 (60Hz)
 const DEFAULT_FRAME: Duration = Duration::from_micros(16_667);
@@ -152,15 +191,16 @@ const EXTERNAL_PPI: f64 = 110.0;
 pub struct UdevData {
     pub session: LibSeatSession,
     renderer: GlesRenderer,
-    /// 화면 장치. 전에는 smithay의 DrmOutputManager가 가졌는데, 그것은 출력을 만들 때 검은 프레임을 바로
-    /// 화면에 올려서 앞 세션의 마지막 화면이 사라졌다 (handover.rs)
-    drm: DrmDevice,
+    /// 화면 장치들. 전에는 smithay의 DrmOutputManager가 가졌는데, 그것은 출력을 만들 때 검은 프레임을 바로
+    /// 화면에 올려서 앞 세션의 마지막 화면이 사라졌다 (handover.rs). 전에는 장치가 하나였다
+    cards: HashMap<libc::dev_t, Card>,
+    /// 렌더러와 같은 GPU 쪽 화면 장치 (`cards`의 키). 앞 세션의 화면을 넘겨받고 넘기는 장치다
+    primary: libc::dev_t,
+    /// 화면 버퍼를 주 GPU에 만든다. 다른 화면 장치의 버퍼도 여기서 만든다
     allocator: Allocator,
-    exporter: Exporter,
-    gbm: GbmDevice<DrmDeviceFd>,
     /// 렌더러가 그릴 수 있는 형식
     render_formats: Vec<Format>,
-    outputs: HashMap<crtc::Handle, OutputSurface>,
+    outputs: HashMap<CrtcId, OutputSurface>,
     cursor: Cursor,
     /// 컴포지터가 그리는 커서(기본 화살표, 앱이 모양으로 고른 커서). 모양, 출력 배율, 크기가 바뀌면
     /// 다시 만든다
@@ -206,33 +246,51 @@ impl UdevData {
     /// 그대로 있다. 형식과 모드는 커널에 시험해 보므로 쓸 수 없는 조합이면 여기서 실패한다
     fn new_compositor(
         &mut self,
-        crtc: crtc::Handle,
+        crtc: CrtcId,
         mode: DrmMode,
         connector: connector::Handle,
         output: &Output,
         planes: Option<Planes>,
     ) -> Result<Compositor, CompositorError> {
         let create = |backend: &mut Self, implicit: bool| {
-            let surface = backend
+            let primary = crtc.card == backend.primary;
+            let card = backend
+                .cards
+                .get_mut(&crtc.card)
+                .ok_or(FrameError::DrmError(DrmError::DeviceInactive))?;
+            let surface = card
                 .drm
-                .create_surface(crtc, mode, &[connector])
+                .create_surface(crtc.handle, mode, &[connector])
                 .map_err(FrameError::DrmError)?;
+            // 다른 장치는 주 GPU가 만든 버퍼를 가져가므로 두 장치가 같이 읽는 배치(선형)만 쓴다. 타일 modifier는
+            // 그 장치가 모른다
             let formats: Vec<Format> = backend
                 .render_formats
                 .iter()
                 .copied()
-                .filter(|format| !implicit || format.modifier == Modifier::Invalid)
+                .filter(|format| {
+                    if primary {
+                        !implicit || format.modifier == Modifier::Invalid
+                    } else {
+                        matches!(format.modifier, Modifier::Linear | Modifier::Invalid)
+                    }
+                })
                 .collect();
             Compositor::new(
                 output,
                 surface,
                 planes.clone(),
                 backend.allocator.clone(),
-                backend.exporter.clone(),
-                COLOR_FORMATS,
+                card.exporter.clone(),
+                if primary {
+                    COLOR_FORMATS
+                } else {
+                    SECONDARY_COLOR_FORMATS
+                },
                 formats,
-                backend.drm.cursor_size(),
-                Some(backend.gbm.clone()),
+                card.drm.cursor_size(),
+                // 커서 평면의 버퍼는 그 장치에 만든다. 다른 장치에는 커서 평면을 주지 않는다(connector_connected)
+                primary.then(|| card.gbm.clone()),
             )
         };
         create(self, false).or_else(|err| {
@@ -242,7 +300,7 @@ impl UdevData {
     }
 
     /// 출력의 모드를 바꾼다. 다음 프레임에 화면에 오른다
-    fn use_mode(&mut self, crtc: crtc::Handle, mode: DrmMode) -> Result<(), CompositorError> {
+    fn use_mode(&mut self, crtc: CrtcId, mode: DrmMode) -> Result<(), CompositorError> {
         let change = |backend: &mut Self, _implicit: bool| match backend.outputs.get_mut(&crtc) {
             Some(surface) => surface.compositor.use_mode(mode),
             None => Ok(()),
@@ -280,7 +338,14 @@ impl UdevData {
 
     /// 모든 화면의 버퍼를 암묵적 modifier로, 또는 렌더러가 고를 수 있는 modifier로 다시 만든다
     fn set_implicit_modifiers(&mut self, implicit: bool) {
-        for surface in self.outputs.values_mut() {
+        // 다른 장치의 출력은 처음부터 선형 버퍼만 쓴다 (new_compositor)
+        let primary = self.primary;
+        for surface in self
+            .outputs
+            .iter_mut()
+            .filter(|(crtc, _)| crtc.card == primary)
+            .map(|(_, surface)| surface)
+        {
             let code = surface.compositor.format();
             let modifiers: Vec<Modifier> = if implicit {
                 vec![Modifier::Invalid]
@@ -305,19 +370,24 @@ impl UdevData {
     /// 세션이 끝날 때 화면을 다음 컴포지터에 넘긴다. CRTC를 켜 둔 채 끝나고, `keep_last_frame`이면 마지막 화면도
     /// 남겨 둔다 (handover.rs). 다른 VT에 가 있으면 화면이 이미 다른 세션의 것이므로 아무것도 하지 않는다
     fn hand_over_screens(&mut self, keep_last_frame: bool) {
-        if !self.drm.is_active() {
+        if !self.cards[&self.primary].drm.is_active() {
             return;
         }
         if keep_last_frame {
-            for surface in self.outputs.values() {
+            for (crtc, surface) in &self.outputs {
+                let Some(card) = self.cards.get(&crtc.card) else {
+                    continue;
+                };
                 // 6.8보다 오래된 커널에서는 실패한다. 그때는 다음 세션이 그릴 때까지 화면이 검다
-                if let Err(err) = handover::keep_last_frame(&self.drm, surface.compositor.plane()) {
+                if let Err(err) = handover::keep_last_frame(&card.drm, surface.compositor.plane()) {
                     tracing::warn!("failed to keep the last frame: {err}");
                 }
             }
         }
         // 꺼 두면 smithay가 끝날 때 CRTC를 끄지 않고, 처음 본 상태로 되돌리지도 않는다
-        self.drm.pause();
+        for card in self.cards.values_mut() {
+            card.drm.pause();
+        }
         // 닫은 프레임버퍼를 smithay가 다시 지우면 경고만 남는다. 곧 프로세스가 끝나고 커널이 나머지를 치운다
         std::mem::forget(std::mem::take(&mut self.outputs));
     }
@@ -412,11 +482,13 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
 
     let udev = UdevBackend::new(&seat_name)?;
     // SoC에서는 화면 장치와 GPU가 따로라서 카드가 둘이다. 그리기만 하는 GPU(panthor 등)에는 커넥터가 없으므로
-    // 커넥터가 있는 카드를 먼저 고른다. Mesa가 화면 장치에서 렌더 노드를 찾아 준다
+    // 커넥터가 있는 카드를 먼저 고른다. Mesa가 화면 장치에서 렌더 노드를 찾아 준다. USB 화면 장치(DisplayLink 독)는
+    // 커넥터가 있어도 그리지 못하므로 주 장치로 고르지 않는다: 독을 꽂은 채 로그인하면 그것이 먼저 잡힐 수 있다
     let gpus = all_gpus(&seat_name).unwrap_or_default();
+    let can_lead = |path: &PathBuf| has_connectors(path) && !is_usb_display(path);
     let gpu = primary_gpu(&seat_name)?
-        .filter(|path| has_connectors(path))
-        .or_else(|| gpus.iter().find(|path| has_connectors(path)).cloned())
+        .filter(can_lead)
+        .or_else(|| gpus.iter().find(|path| can_lead(path)).cloned())
         .or_else(|| gpus.first().cloned())
         .and_then(|path| DrmNode::from_path(path).ok())
         .ok_or("no GPU found")?;
@@ -518,13 +590,22 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
     let cursor = Cursor::load(&config.cursor.theme, config.cursor.size);
     let (cursor_buffer, cursor_hotspot) = cursor.buffer(CursorIcon::Default, 1);
 
+    let card_name = card_name(&path);
     let backend = UdevData {
         session,
         renderer,
-        drm,
+        cards: HashMap::from([(
+            primary_id,
+            Card {
+                drm,
+                gbm,
+                exporter,
+                name: card_name,
+                notifier: None,
+            },
+        )]),
+        primary: primary_id,
         allocator,
-        exporter,
-        gbm,
         render_formats: render_formats.into_iter().collect(),
         outputs: HashMap::new(),
         cursor,
@@ -553,8 +634,11 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
 
     event_loop
         .handle()
-        .insert_source(drm_notifier, |event, _, state| match event {
-            DrmEvent::VBlank(crtc) => state.frame_finish(crtc),
+        .insert_source(drm_notifier, move |event, _, state| match event {
+            DrmEvent::VBlank(handle) => state.frame_finish(CrtcId {
+                card: primary_id,
+                handle,
+            }),
             DrmEvent::Error(err) => tracing::error!("DRM error: {err:?}"),
         })
         .map_err(|err| err.error)?;
@@ -563,6 +647,16 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
     if state.backend.outputs.is_empty() {
         return Err("no connected display".into());
     }
+    // 세션 전에 꽂혀 있던 다른 화면 장치(DisplayLink 독)
+    let others: Vec<(libc::dev_t, PathBuf)> = udev
+        .device_list()
+        .filter(|(device_id, _)| *device_id != primary_id)
+        .map(|(device_id, path)| (device_id, path.to_owned()))
+        .collect();
+    for (device_id, path) in others {
+        state.add_card(device_id, &path);
+    }
+    state.scan_connectors();
     // 저장된 미러를 켠다 (mirror.rs). 복제본은 원본이 처음 그릴 때까지 앞 세션의 마지막 화면을 둔다
     state.apply_mirrors();
     // 덮개가 닫힌 채 뜨면 libinput이 장치를 붙일 때 알린다 (lid.rs). 그 전에는 열린 것으로 본다
@@ -572,12 +666,19 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
     // 화면을 꽂거나 빼거나, 화면이 권하는 모드가 바뀌면(VM 창 크기 변경 등) 커널이 알린다
     event_loop
         .handle()
-        .insert_source(udev, move |event, _, state| {
-            if let UdevEvent::Changed { device_id } = event
-                && device_id == primary_id
-            {
-                state.connectors_changed();
+        .insert_source(udev, move |event, _, state| match event {
+            // DisplayLink 독을 꽂으면 DisplayLinkManager가 EVDI 장치를 만든다
+            UdevEvent::Added { device_id, path } => {
+                if state.add_card(device_id, &path) {
+                    state.connectors_changed();
+                }
             }
+            UdevEvent::Changed { device_id } => {
+                if state.backend.cards.contains_key(&device_id) {
+                    state.connectors_changed();
+                }
+            }
+            UdevEvent::Removed { device_id } => state.remove_card(device_id),
         })
         .map_err(|err| err.error)?;
 
@@ -625,7 +726,9 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
         .insert_source(session_notifier, move |event, _, state| match event {
             SessionEvent::PauseSession => {
                 libinput.suspend();
-                state.backend.drm.pause();
+                for card in state.backend.cards.values_mut() {
+                    card.drm.pause();
+                }
                 // 다른 가상 터미널로 가면 누르고 있던 키와 단추를 떼는 이벤트가 오지 않는다 (agent_guard.rs)
                 state.agent_guard.human.release_all();
                 state.caps_key.forget();
@@ -638,8 +741,10 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
                     tracing::warn!("failed to resume libinput");
                 }
                 wake_input.ping();
-                if let Err(err) = state.backend.drm.activate(false) {
-                    tracing::warn!("failed to activate DRM device: {err}");
+                for card in state.backend.cards.values_mut() {
+                    if let Err(err) = card.drm.activate(false) {
+                        tracing::warn!("failed to activate DRM device {}: {err}", card.name);
+                    }
                 }
                 for surface in state.backend.outputs.values_mut() {
                     if let Err(err) = surface.compositor.reset_state() {
@@ -691,21 +796,27 @@ impl BuntState {
 
     /// 컴포지터가 뜰 때: 앞 컴포지터가 켜 둔 화면을 끄지 않고 넘겨받고, 쓰지 않을 것만 끈다 (handover.rs)
     fn take_over_screens(&mut self) {
-        let connected = self.connected_screens();
-        let UdevData { drm, .. } = &mut self.backend;
+        let primary = self.backend.primary;
+        let connected = self.connected_screens(primary);
+        let drm = &mut self
+            .backend
+            .cards
+            .get_mut(&primary)
+            .expect("the primary card")
+            .drm;
         let result = if drm.is_atomic() {
             let mut kept: Vec<plane::Handle> = Vec::new();
             let keep: Vec<_> = connected
                 .iter()
                 .filter_map(|(info, crtc)| {
-                    let planes = drm.planes(crtc).ok()?;
+                    let planes = drm.planes(&crtc.handle).ok()?;
                     let primary = planes
                         .primary
                         .iter()
                         .map(|plane| plane.handle)
                         .find(|plane| !kept.contains(plane))?;
                     kept.push(primary);
-                    Some((info.handle(), *crtc, primary))
+                    Some((info.handle(), crtc.handle, primary))
                 })
                 .collect();
             handover::turn_off_unused(drm, &keep).map_err(|err| err.to_string())
@@ -734,16 +845,23 @@ impl BuntState {
         }
     }
 
-    /// 연결된 커넥터 가운데 아직 출력이 없는 것에 출력을 만든다
+    /// 연결된 커넥터 가운데 아직 출력이 없는 것에 출력을 만든다. 주 장치의 것부터 만든다
     fn scan_connectors(&mut self) {
-        for (info, crtc) in self.connected_screens() {
-            self.connector_connected(info, crtc);
+        let primary = self.backend.primary;
+        let mut cards: Vec<libc::dev_t> = self.backend.cards.keys().copied().collect();
+        cards.sort_by_key(|card| (*card != primary, *card));
+        for card in cards {
+            for (info, crtc) in self.connected_screens(card) {
+                self.connector_connected(info, crtc);
+            }
         }
     }
 
-    /// 연결된 커넥터 가운데 아직 출력이 없는 것과 쓸 CRTC
-    fn connected_screens(&self) -> Vec<(connector::Info, crtc::Handle)> {
-        let device = &self.backend.drm;
+    /// 화면 장치 `card`의 연결된 커넥터 가운데 아직 출력이 없는 것과 쓸 CRTC
+    fn connected_screens(&self, card: libc::dev_t) -> Vec<(connector::Info, CrtcId)> {
+        let Some(device) = self.backend.cards.get(&card).map(|card| &card.drm) else {
+            return Vec::new();
+        };
         let resources = match device.resource_handles() {
             Ok(resources) => resources,
             Err(err) => {
@@ -751,13 +869,15 @@ impl BuntState {
                 return Vec::new();
             }
         };
-        let used: Vec<crtc::Handle> = self.backend.outputs.keys().copied().collect();
-        let known: Vec<connector::Handle> = self
-            .backend
-            .outputs
-            .values()
-            .map(|surface| surface.connector)
-            .collect();
+        let on_card = || {
+            self.backend
+                .outputs
+                .iter()
+                .filter(move |(crtc, _)| crtc.card == card)
+        };
+        let used: Vec<crtc::Handle> = on_card().map(|(crtc, _)| crtc.handle).collect();
+        let known: Vec<connector::Handle> =
+            on_card().map(|(_, surface)| surface.connector).collect();
         let mut infos = Vec::new();
         let mut wanted = Vec::new();
         for handle in resources.connectors() {
@@ -784,12 +904,41 @@ impl BuntState {
         }
         handover::assign_crtcs(&wanted, &used)
             .into_iter()
-            .map(|(index, crtc)| (infos[index].clone(), crtc))
+            .map(|(index, handle)| (infos[index].clone(), CrtcId { card, handle }))
             .collect()
     }
 
-    fn connector_connected(&mut self, info: connector::Info, crtc: crtc::Handle) {
+    fn connector_connected(&mut self, info: connector::Info, crtc: CrtcId) {
+        let Some(card) = self.backend.cards.get(&crtc.card) else {
+            return;
+        };
+        let primary = crtc.card == self.backend.primary;
+        let card_name = card.name.clone();
+        let edid = edid_blob(&card.drm, info.handle());
+        // 다른 장치에는 주 평면만 쓴다. 커서와 앱 창은 주 GPU가 화면 버퍼에 함께 그린다: 커서 버퍼를 그 장치에
+        // 따로 만들 필요가 없고, 앱 버퍼를 그 장치에 바로 올리지도 않는다
+        let planes = card.drm.planes(&crtc.handle).ok().map(|planes| {
+            if primary {
+                planes
+            } else {
+                Planes {
+                    primary: planes.primary,
+                    cursor: Vec::new(),
+                    overlay: Vec::new(),
+                }
+            }
+        });
+        let cursor_size = card.drm.cursor_size();
         let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+        // 커넥터 이름은 장치마다 따로 매긴다. 다른 장치의 출력과 겹치면 장치 이름을 붙인다(설정이 이름으로 기억한다)
+        let name = unique_output_name(
+            name,
+            &card_name,
+            self.backend
+                .outputs
+                .values()
+                .map(|surface| surface.output.name()),
+        );
         let modes = sorted_modes(&info);
         // 사용자가 고정한 모드가 있으면 그것을, 없으면 화면이 권하는 모드를 쓴다
         let saved = self.prefs.output(&name).cloned();
@@ -816,9 +965,7 @@ impl BuntState {
             .and_then(|prefs| prefs.scale)
             .unwrap_or(preferred_scale);
         let scale = nearest_scale(&scales_for(wl_mode.size.w, wl_mode.size.h), scale);
-        let (make, model) = edid_blob(&self.backend.drm, info.handle())
-            .map(|edid| parse_edid(&edid))
-            .unwrap_or_default();
+        let (make, model) = edid.map(|edid| parse_edid(&edid)).unwrap_or_default();
         let description = if model.is_empty() {
             make.clone()
         } else {
@@ -859,14 +1006,18 @@ impl BuntState {
         );
         self.space.map_output(&output, (x, 0));
 
-        let planes = self.backend.drm.planes(&crtc).ok();
         if let Some(planes) = &planes {
             tracing::info!(
-                "output {name}: planes primary {}, cursor {}, overlay {}; cursor size {:?}",
+                "output {name}: {}planes primary {}, cursor {}, overlay {}; cursor size {:?}",
+                if primary {
+                    String::new()
+                } else {
+                    format!("on {card_name}, drawn by the main GPU; ")
+                },
                 planes.primary.len(),
                 planes.cursor.len(),
                 planes.overlay.len(),
-                self.backend.drm.cursor_size()
+                cursor_size
             );
         }
         let compositor =
@@ -930,11 +1081,16 @@ impl BuntState {
     fn connectors_changed(&mut self) {
         let mut removed = Vec::new();
         let mut changed = false;
-        let crtcs: Vec<crtc::Handle> = self.backend.outputs.keys().copied().collect();
+        let crtcs: Vec<CrtcId> = self.backend.outputs.keys().copied().collect();
         for crtc in crtcs {
             let connector = self.backend.outputs[&crtc].connector;
-            let info = match self.backend.drm.get_connector(connector, true) {
-                Ok(info)
+            let info = match self
+                .backend
+                .cards
+                .get(&crtc.card)
+                .map(|card| card.drm.get_connector(connector, true))
+            {
+                Some(Ok(info))
                     if info.state() == connector::State::Connected && !info.modes().is_empty() =>
                 {
                     info
@@ -984,7 +1140,95 @@ impl BuntState {
         }
     }
 
-    fn remove_output(&mut self, crtc: crtc::Handle) {
+    /// 화면 장치가 늘었을 때: DisplayLink 독을 꽂아 DisplayLinkManager가 EVDI 장치를 만들었다. 장치를 열어 두고
+    /// 출력은 부른 쪽이 만든다(connectors_changed, scan_connectors). 커넥터가 없는 장치(그리기만 하는 GPU)와 이미 연
+    /// 장치는 건너뛴다. 장치를 열었으면 true
+    fn add_card(&mut self, card: libc::dev_t, path: &Path) -> bool {
+        if self.backend.cards.contains_key(&card) || !has_connectors(path) {
+            return false;
+        }
+        match self.open_card(card, path) {
+            Ok(()) => {
+                tracing::info!(
+                    "display device {}: frames drawn by the main GPU",
+                    path.display()
+                );
+                true
+            }
+            Err(err) => {
+                tracing::warn!("failed to open display device {}: {err}", path.display());
+                false
+            }
+        }
+    }
+
+    fn open_card(&mut self, card: libc::dev_t, path: &Path) -> Result<(), Box<dyn Error>> {
+        let fd = self.backend.session.open(
+            path,
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+        )?;
+        let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+        let (drm, notifier) = DrmDevice::new(fd.clone(), false)?;
+        // 이 장치의 GBM은 주 GPU가 만든 버퍼를 dmabuf로 가져오는 데만 쓴다. 그리는 것은 주 GPU다
+        let gbm = GbmDevice::new(fd)?;
+        let exporter = GbmFramebufferExporter::new(gbm.clone(), None);
+        let token = self
+            .loop_handle
+            .insert_source(notifier, move |event, _, state| match event {
+                DrmEvent::VBlank(handle) => state.frame_finish(CrtcId { card, handle }),
+                DrmEvent::Error(err) => tracing::error!("DRM error: {err:?}"),
+            })
+            .map_err(|err| err.error)?;
+        self.backend.cards.insert(
+            card,
+            Card {
+                drm,
+                gbm,
+                exporter,
+                name: card_name(path),
+                notifier: Some(token),
+            },
+        );
+        Ok(())
+    }
+
+    /// 화면 장치가 빠졌을 때: DisplayLink 독을 뽑아 EVDI 장치가 사라졌다. 그 장치의 출력을 지우고 장치를 닫는다.
+    /// 주 장치는 빠지지 않는 것으로 본다
+    fn remove_card(&mut self, card: libc::dev_t) {
+        if card == self.backend.primary || !self.backend.cards.contains_key(&card) {
+            return;
+        }
+        let crtcs: Vec<CrtcId> = self
+            .backend
+            .outputs
+            .keys()
+            .filter(|crtc| crtc.card == card)
+            .copied()
+            .collect();
+        let removed = !crtcs.is_empty();
+        for crtc in crtcs {
+            self.remove_output(crtc);
+        }
+        // 출력(DrmCompositor)이 장치의 fd를 함께 쥐므로 출력을 먼저 지운다
+        if let Some(Card {
+            name,
+            notifier: Some(token),
+            ..
+        }) = self.backend.cards.remove(&card)
+        {
+            self.loop_handle.remove(token);
+            tracing::info!("display device {name} removed");
+        }
+        if removed {
+            self.apply_mirrors();
+            self.queue_redraw_all();
+            self.arrange_outputs();
+            self.refit_windows();
+            self.publish_outputs();
+        }
+    }
+
+    fn remove_output(&mut self, crtc: CrtcId) {
         let Some(surface) = self.backend.outputs.remove(&crtc) else {
             return;
         };
@@ -1040,7 +1284,7 @@ impl BuntState {
     }
 
     /// 출력의 모드를 바꾼다. 실패하면 false
-    fn apply_mode(&mut self, crtc: crtc::Handle, mode: DrmMode) -> bool {
+    fn apply_mode(&mut self, crtc: CrtcId, mode: DrmMode) -> bool {
         let Some(name) = self
             .backend
             .outputs
@@ -1081,7 +1325,7 @@ impl BuntState {
     }
 
     /// 출력의 모드나 배율이 바뀐 뒤 배경화면, 레이어(메뉴바, Dock), 창을 새 크기에 맞춘다
-    fn output_resized(&mut self, crtc: crtc::Handle) {
+    fn output_resized(&mut self, crtc: CrtcId) {
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
         };
@@ -1431,7 +1675,7 @@ impl BuntState {
     }
 
     /// 이 화면(`crtc`)을 복제하는 화면들
-    fn replicas_of(&self, crtc: crtc::Handle) -> Vec<crtc::Handle> {
+    fn replicas_of(&self, crtc: CrtcId) -> Vec<CrtcId> {
         let Some(name) = self
             .backend
             .outputs
@@ -1548,7 +1792,7 @@ impl BuntState {
 
     /// 화면을 미러 복제본으로 바꾼다: Space에서 빼고(화면을 뺀 것과 같다) wl_output을 지운다. 셸은 그 화면의 막대를
     /// 닫고, 그 화면에 있던 창은 refit_windows가 주 디스플레이로 데려온다. DRM 출력은 그대로 둔다
-    fn start_mirror(&mut self, crtc: crtc::Handle, source: String) {
+    fn start_mirror(&mut self, crtc: CrtcId, source: String) {
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
         };
@@ -1574,7 +1818,7 @@ impl BuntState {
 
     /// 미러를 끝낸다: wl_output을 다시 알린다. Space에는 부른 쪽의 arrange_outputs가 저장된 자리에 놓는다. 셸이 새
     /// 화면을 보고 막대를 연다
-    fn stop_mirror(&mut self, crtc: crtc::Handle) {
+    fn stop_mirror(&mut self, crtc: CrtcId) {
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
         };
@@ -1639,7 +1883,7 @@ impl BuntState {
 
     /// 덮개로 화면을 끄거나 켠다. 끌 때는 CRTC를 끄고 그리지 않는다(Space의 처리는 settle_dark_outputs). 켤 때는
     /// 다음 프레임이 CRTC를 켠다. 미러 복제본이던 화면은 미러를 끊어 두고, 켠 뒤 apply_mirrors가 되돌린다
-    fn set_output_power(&mut self, crtc: crtc::Handle, on: bool) {
+    fn set_output_power(&mut self, crtc: CrtcId, on: bool) {
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
         };
@@ -1680,7 +1924,7 @@ impl BuntState {
             .lid
             .applied
             .is_some_and(|outcome| outcome.is_clamshell());
-        let crtcs: Vec<crtc::Handle> = self.backend.outputs.keys().copied().collect();
+        let crtcs: Vec<CrtcId> = self.backend.outputs.keys().copied().collect();
         for crtc in crtcs {
             let others =
                 self.backend.outputs.iter().any(|(other, surface)| {
@@ -1886,7 +2130,7 @@ impl BuntState {
 
     /// 미러 복제본을 그린다: 원본이 그려 둔 텍스처를 비율을 지켜 가운데에 두고 남는 곳은 검게 둔다 (mirror.rs).
     /// 원본이 아직 그리지 않았으면 앞 화면(앞 세션의 마지막 화면)을 그대로 둔다. 원본이 텍스처를 바꾸면 다시 부른다
-    fn render_replica(&mut self, crtc: crtc::Handle, source: &str) {
+    fn render_replica(&mut self, crtc: CrtcId, source: &str) {
         let UdevData {
             renderer,
             outputs,
@@ -1973,7 +2217,7 @@ impl BuntState {
         }
     }
 
-    fn frame_finish(&mut self, crtc: crtc::Handle) {
+    fn frame_finish(&mut self, crtc: CrtcId) {
         self.frame_floor_frame(crtc);
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
@@ -1997,7 +2241,7 @@ impl BuntState {
 
     /// 프레임이 화면에 나갔다: 프레임 바닥에 알린다. 사람이 방금 입력했거나 컴포지터 애니메이션이 도는 동안만
     /// 프레임을 지킨다 (frame_floor.rs)
-    fn frame_floor_frame(&mut self, crtc: crtc::Handle) {
+    fn frame_floor_frame(&mut self, crtc: CrtcId) {
         if self.backend.frame_floor.is_none() {
             return;
         }
@@ -2015,7 +2259,7 @@ impl BuntState {
         let Some(floor) = &mut self.backend.frame_floor else {
             return;
         };
-        let held = floor.frame(u64::from(u32::from(crtc)), refresh, now, interactive);
+        let held = floor.frame(crtc.key(), refresh, now, interactive);
         if !held || self.backend.frame_floor_timer.is_some() {
             return;
         }
@@ -2044,7 +2288,7 @@ impl BuntState {
 
     /// `delay` 뒤에 그 화면을 그린다. 그보다 이르게 잡아 둔 다시 그리기가 있으면 그것을 쓰고, 늦게 잡아 둔
     /// 것(가려진 창의 프레임 알림)은 앞당긴다
-    fn schedule_redraw_after(&mut self, crtc: crtc::Handle, delay: Duration) {
+    fn schedule_redraw_after(&mut self, crtc: CrtcId, delay: Duration) {
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
         };
@@ -2236,7 +2480,7 @@ impl BuntState {
     }
 
     /// 이 화면을 지금 그릴지 정한다. 기다리는 동안 앞 세션이 남긴 화면이나 부팅 화면이 그대로 있다
-    fn hold_decision(&mut self, crtc: crtc::Handle) -> Hold {
+    fn hold_decision(&mut self, crtc: CrtcId) -> Hold {
         let Some(output) = self
             .backend
             .outputs
@@ -2262,7 +2506,7 @@ impl BuntState {
         hold
     }
 
-    fn render_output(&mut self, crtc: crtc::Handle) {
+    fn render_output(&mut self, crtc: CrtcId) {
         if !self.backend.session.is_active() {
             return;
         }
@@ -2350,6 +2594,7 @@ impl BuntState {
         let dnd_icon = self.dnd_icon_place();
         // 이 화면을 복제하는 화면 (mirror.rs). 있으면 장면을 텍스처에도 그리고, 바뀌었으면 그 화면들을 다시 그린다
         let replicas = self.replicas_of(crtc);
+        let primary_card = self.backend.primary;
 
         let UdevData {
             renderer,
@@ -2603,9 +2848,10 @@ impl BuntState {
             .render_frame(renderer, &elements, CLEAR_COLOR, flags);
         // 렌더 펜스를 커밋에 실을 수 없으면(simpledrm처럼 DRM syncobj가 없는 드라이버) 커널이 렌더링을
         // 기다려 주지 않는다. llvmpipe는 스레드에서 그리고 simpledrm은 커밋 때 버퍼를 화면으로 한 번 복사하므로,
-        // 기다리지 않으면 덜 그린 버퍼가 화면에 남는다
+        // 기다리지 않으면 덜 그린 버퍼가 화면에 남는다. 다른 화면 장치(EVDI)도 기다린다: 펜스를 받아도 커밋 때
+        // 기다리지 않고 버퍼를 CPU로 읽어 간다
         if let Ok(frame) = &rendered
-            && frame.needs_sync()
+            && (frame.needs_sync() || crtc.card != primary_card)
             && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
             && let Err(err) = primary.sync.wait()
         {
@@ -2875,6 +3121,38 @@ fn nearest_scale(scales: &[f64], scale: f64) -> f64 {
 }
 
 /// 이 카드 노드(`/dev/dri/cardN`)에 커넥터가 있는지. 커널은 sysfs의 `cardN/cardN-<커넥터>`로 알린다. 장치를 열지 않고 본다
+/// 장치 노드의 이름 (/dev/dri/card2 → card2)
+fn card_name(card: &Path) -> String {
+    card.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// 렌더러가 없는 USB 화면 장치인가 (USB_DISPLAY_DRIVERS)
+fn is_usb_display(card: &Path) -> bool {
+    is_usb_display_in(Path::new("/sys/class/drm"), card)
+}
+
+fn is_usb_display_in(class_drm: &Path, card: &Path) -> bool {
+    let driver = std::fs::read_link(class_drm.join(card_name(card)).join("device/driver"));
+    driver.is_ok_and(|driver| {
+        driver
+            .file_name()
+            .is_some_and(|name| USB_DISPLAY_DRIVERS.iter().any(|usb| name == *usb))
+    })
+}
+
+/// 출력 이름. 커넥터 이름(DP-1)은 장치마다 따로 매기므로, 다른 장치의 출력이 이미 그 이름을 쓰면 장치 이름을
+/// 붙인다(DP-1-card2). 설정(화면 배치, 배율, 미러)이 출력 이름으로 기억하므로 이름이 겹치면 안 된다
+fn unique_output_name(name: String, card: &str, taken: impl IntoIterator<Item = String>) -> String {
+    let taken: Vec<String> = taken.into_iter().collect();
+    if taken.contains(&name) {
+        format!("{name}-{card}")
+    } else {
+        name
+    }
+}
+
 fn has_connectors(card: &Path) -> bool {
     has_connectors_in(Path::new("/sys/class/drm"), card)
 }
@@ -3038,7 +3316,7 @@ impl BuntState {
         }
     }
 
-    fn queue_redraw(&mut self, crtc: crtc::Handle) {
+    fn queue_redraw(&mut self, crtc: CrtcId) {
         let cpu_composited = self.backend.rendering.cpu_composited;
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
@@ -3183,6 +3461,83 @@ mod tests {
         assert!(!has_connectors_in(&sys, Path::new("/dev/dri/card1")));
         assert!(!has_connectors_in(&sys, Path::new("/dev/dri/card9")));
         std::fs::remove_dir_all(&sys).unwrap();
+    }
+
+    #[test]
+    fn a_usb_display_is_never_the_main_card() {
+        let sys = std::env::temp_dir().join(format!("bunt-comp-usb-drm-{}", std::process::id()));
+        let drivers = sys.join("bus");
+        for driver in ["mediatek-drm", "evdi", "udl", "gud", "evdi-like"] {
+            std::fs::create_dir_all(drivers.join(driver)).unwrap();
+        }
+        // sysfs처럼 카드의 device/driver가 드라이버 폴더를 가리킨다
+        let card = |name: &str, driver: &str| {
+            std::fs::create_dir_all(sys.join(name).join("device")).unwrap();
+            std::os::unix::fs::symlink(drivers.join(driver), sys.join(name).join("device/driver"))
+                .unwrap();
+        };
+        card("card1", "mediatek-drm");
+        card("card2", "evdi");
+        card("card3", "udl");
+        card("card4", "gud");
+        card("card5", "evdi-like");
+        assert!(!is_usb_display_in(&sys, Path::new("/dev/dri/card1")));
+        assert!(is_usb_display_in(&sys, Path::new("/dev/dri/card2")));
+        assert!(is_usb_display_in(&sys, Path::new("/dev/dri/card3")));
+        assert!(is_usb_display_in(&sys, Path::new("/dev/dri/card4")));
+        // 이름이 앞부분만 같은 드라이버와, 드라이버를 모르는 카드(없는 카드)는 USB 화면 장치가 아니다
+        assert!(!is_usb_display_in(&sys, Path::new("/dev/dri/card5")));
+        assert!(!is_usb_display_in(&sys, Path::new("/dev/dri/card9")));
+        std::fs::remove_dir_all(&sys).unwrap();
+    }
+
+    #[test]
+    fn output_names_stay_unique_across_cards() {
+        let taken = || ["DSI-1".to_owned(), "DP-1".to_owned()];
+        // 겹치지 않으면 커넥터 이름 그대로 (설정에 저장된 이름이 바뀌지 않는다)
+        assert_eq!(
+            unique_output_name("DVI-I-1".into(), "card2", taken()),
+            "DVI-I-1"
+        );
+        assert_eq!(unique_output_name("DP-2".into(), "card2", taken()), "DP-2");
+        // 다른 장치에 같은 이름이 있으면 장치 이름을 붙인다
+        assert_eq!(
+            unique_output_name("DP-1".into(), "card2", taken()),
+            "DP-1-card2"
+        );
+        assert_eq!(
+            unique_output_name("DP-1".into(), "card2", Vec::new()),
+            "DP-1"
+        );
+        assert_eq!(card_name(Path::new("/dev/dri/card2")), "card2");
+    }
+
+    #[test]
+    fn crtcs_of_different_cards_are_different_outputs() {
+        let handle =
+            |raw: u32| -> crtc::Handle { smithay::reexports::drm::control::from_u32(raw).unwrap() };
+        let main = CrtcId {
+            card: 0xe201,
+            handle: handle(80),
+        };
+        // DisplayLink의 EVDI도 CRTC 번호를 1부터 매기므로 주 장치의 번호와 겹칠 수 있다
+        let usb = CrtcId {
+            card: 0xe202,
+            handle: handle(80),
+        };
+        assert_ne!(main, usb);
+        assert_ne!(main.key(), usb.key());
+        let mut outputs = HashMap::new();
+        outputs.insert(main, "DSI-1");
+        outputs.insert(usb, "DVI-I-1");
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[&usb], "DVI-I-1");
+        // 같은 장치의 다른 CRTC도 다르다
+        let other = CrtcId {
+            card: 0xe201,
+            handle: handle(81),
+        };
+        assert_ne!(main.key(), other.key());
     }
 
     #[test]
