@@ -34,7 +34,7 @@ use smithay::{
         utils::with_renderer_surface_state,
     },
     desktop::{
-        WindowSurfaceType,
+        PopupKind, PopupManager, WindowSurfaceType, layer_map_for_output,
         utils::{send_frames_surface_tree, under_from_surface_tree},
     },
     output::Output,
@@ -310,6 +310,11 @@ impl BuntState {
         self.finish_switching();
         self.cancel_screenshot();
         self.screenshot_capture = None;
+        // 열린 메뉴를 앱에 닫으라고 알린다(xdg_popup.popup_done). 아래에서 잡기를 풀기만 하면 smithay의
+        // PopupPointerGrab::unset은 메뉴를 닫지 않는다. 그러면 앱(GTK)은 메뉴의 입력 잡기를 쥔 채 남아, 잠금을 푼 뒤
+        // 모든 누르기를 "메뉴 밖을 눌렀다"로 보고 버렸다: 셸의 메뉴 막대, Dock, 바탕화면이 눌리지 않고 포인터를 올린
+        // 표시만 됐다(TB375FC, 2026-12-08: 메뉴를 연 채 덮개를 닫거나 잠들어 잠갔을 때)
+        self.close_all_menus();
         // 잠금 화면(암호를 치는 화면)은 기록하지 않는다 (recording.rs)
         self.stop_recording();
         self.stop_key_repeat();
@@ -575,6 +580,45 @@ impl BuntState {
                 asked.elapsed()
             );
             self.session.release_sleep_inhibitor();
+        }
+    }
+
+    /// 모든 앱과 셸의 열린 메뉴(xdg 팝업)를 닫는다. 창과 레이어(메뉴 막대, Dock)마다 바로 아래 메뉴에 popup_done을
+    /// 보낸다(그 아래 하위 메뉴도 함께 닫힌다). 손가락으로 연 메뉴의 잡기(touch.rs)도 푼다. 입력기 후보 창은 두고, 잡기
+    /// 자체는 부른 쪽이 푼다
+    pub(crate) fn close_all_menus(&mut self) {
+        self.end_touch_menu_grab();
+        let mut roots: Vec<WlSurface> = self
+            .space
+            .elements()
+            .filter_map(|window| {
+                window
+                    .toplevel()
+                    .map(|toplevel| toplevel.wl_surface().clone())
+            })
+            .collect();
+        for output in self.space.outputs() {
+            roots.extend(
+                layer_map_for_output(output)
+                    .layers()
+                    .map(|layer| layer.wl_surface().clone()),
+            );
+        }
+        let mut closed = 0;
+        for root in &roots {
+            for (popup, _) in PopupManager::popups_for_surface(root) {
+                let PopupKind::Xdg(surface) = &popup else {
+                    continue;
+                };
+                if surface.get_parent_surface().as_ref() == Some(root)
+                    && PopupManager::dismiss_popup(root, &popup).is_ok()
+                {
+                    closed += 1;
+                }
+            }
+        }
+        if closed > 0 {
+            tracing::info!("closed {closed} open menus");
         }
     }
 

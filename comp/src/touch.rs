@@ -1129,6 +1129,15 @@ impl BuntState {
 
     /// 손가락이 열린 팝업 메뉴 밖(다른 앱의 표면이나 빈 곳)을 눌렀으면 메뉴를 모두 닫는다. 포인터로 밖을 누를 때 smithay의
     /// PopupPointerGrab이 하는 것과 같다. 같은 앱의 표면(메뉴 막대의 다른 항목 등)을 누르면 그 앱이 정하게 둔다
+    /// 손가락으로 연 메뉴의 잡기를 끝내고 메뉴를 닫는다(popup_done). 잠글 때 부른다 (session_lock.rs의 close_all_menus)
+    pub(crate) fn end_touch_menu_grab(&mut self) {
+        if let Some(mut grab) = self.touch.popup_grab.take()
+            && !grab.has_ended()
+        {
+            grab.ungrab(PopupUngrabStrategy::All);
+        }
+    }
+
     fn close_menus_outside(&mut self, touched: Option<&WlSurface>) {
         let Some(mut grab) = self.touch.popup_grab.take() else {
             return;
