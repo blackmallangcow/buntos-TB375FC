@@ -371,3 +371,4 @@
 0269-drm-mediatek-mtk_dp-read-the-EDID-of-a-USB-C-plug-after-the-training.patch
 0270-drm-mediatek-mtk_dp-bring-the-MT6897-PHY-up-again-at-each-link-rate.patch
 0271-usb-mtu3-unbind-the-xHCI-before-the-ports-go-to-the-device-controller.patch
+0272-regulator-tps65132-write-the-voltage-again-after-each-enable.patch
