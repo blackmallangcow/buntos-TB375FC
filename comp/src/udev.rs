@@ -1877,6 +1877,27 @@ impl BuntState {
             clamshell: self.prefs.clamshell.unwrap_or(true),
         };
         let outcome = lid::decide(inputs);
+        // 세션이 막 떠 입력 장치가 붙는 중이면 잠그는 결정을 미뤘다가 다시 정한다 (lid.rs의 SETTLE)
+        if let Some(until) = self.lid.defer(outcome, Instant::now()) {
+            if !self.lid.recheck_pending {
+                tracing::info!("lid: {inputs:?} -> waiting for the input devices before locking");
+                let token =
+                    self.loop_handle
+                        .insert_source(Timer::from_deadline(until), |_, _, state| {
+                            state.lid.recheck_pending = false;
+                            state.update_lid();
+                            TimeoutAction::Drop
+                        });
+                match token {
+                    Ok(_) => self.lid.recheck_pending = true,
+                    Err(err) => tracing::warn!("failed to wait for the lid: {}", err.error),
+                }
+            }
+            if self.lid.recheck_pending {
+                self.publish_clamshell();
+                return;
+            }
+        }
         let change = self.lid.update(outcome);
         if let Some(change) = change {
             tracing::info!("lid: {inputs:?} -> {outcome:?}");
@@ -2056,6 +2077,7 @@ impl BuntState {
         {
             tracing::info!("lid switch: {} ({name})", device.name());
             self.lid.present = true;
+            self.lid.switch_added(Instant::now());
             self.publish_clamshell();
         }
         // 안전: udev 장치는 libinput 장치(device)가 사는 동안 쓴다

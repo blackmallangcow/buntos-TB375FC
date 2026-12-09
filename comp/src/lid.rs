@@ -15,9 +15,20 @@
 //! udev 속성 [`INTERNAL_PROPERTY`]로 단다.
 //!
 //! 이 파일은 정하는 규칙만 가진다. 화면을 끄고 켜는 것은 udev.rs가, 입력을 거르는 것은 udev.rs의 입력 소스가 한다
+//!
+//! 세션이 뜰 때 libinput은 장치를 하나씩 알린다. 덮개 스위치의 닫힌 상태가 바깥 키보드·마우스보다 먼저 오면, 그
+//! 순간에는 바깥 입력이 없어 클램쉘 대신 잠금으로 정했다(TB375FC, 2026-12-09: 19ms 뒤 키보드가 붙었지만 로그인
+//! 직후 잠금 화면이 떴다). 그래서 덮개 스위치가 붙은 뒤 [`SETTLE`] 동안은 잠그는 결정을 미뤘다가 다시 정한다
+//! ([`Lid::defer`]). 바깥 입력이 정말 없으면 그때 잠근다
+
+use std::time::{Duration, Instant};
 
 /// 기기에 붙은 입력 장치(덮개 키보드·트랙패드, 내장 터치)를 알리는 udev 속성. 값이 `1`이면 내장이다
 pub const INTERNAL_PROPERTY: &str = "BUNTOS_INPUT_INTERNAL";
+
+/// 덮개 스위치가 붙은 뒤 다른 입력 장치가 다 붙기를 기다리는 시간. 그동안은 잠그지 않는다. libinput은 세션이 뜰 때와
+/// 세션이 돌아올 때 장치를 한꺼번에 알리므로 넉넉하다(TB375FC에서 마지막 장치까지 20ms 안팎)
+pub const SETTLE: Duration = Duration::from_secs(1);
 
 /// 정할 때 보는 것
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,6 +87,10 @@ pub struct Lid {
     pub external_devices: Vec<String>,
     /// 붙은 내장 입력 장치 (INTERNAL_PROPERTY)
     pub internal_devices: Vec<String>,
+    /// 이때까지는 잠그는 결정을 미룬다: 덮개 스위치가 막 붙어 다른 입력 장치가 아직 붙는 중이다 (SETTLE)
+    pub settle_until: Option<Instant>,
+    /// 미룬 결정을 다시 정할 타이머를 걸어 두었다
+    pub recheck_pending: bool,
 }
 
 impl Lid {
@@ -92,6 +107,18 @@ impl Lid {
             builtin_on: outcome.builtin_on,
             lock,
         })
+    }
+
+    /// 덮개 스위치가 붙었다: SETTLE 동안 잠그는 결정을 미룬다
+    pub fn switch_added(&mut self, now: Instant) {
+        self.settle_until = Some(now + SETTLE);
+    }
+
+    /// `outcome`을 지금 적용하지 않고 미뤄야 하면 다시 정할 때. 장치가 붙는 중에 정한 잠금만 미룬다: 그 잠금은 아직
+    /// 붙지 않은 바깥 키보드·마우스 때문일 수 있다. 화면을 켜고 끄는 것(잠그지 않는 결정)은 곧바로 한다
+    pub fn defer(&self, outcome: Outcome, now: Instant) -> Option<Instant> {
+        let until = self.settle_until?;
+        (outcome.lock && now < until && self.applied != Some(outcome)).then_some(until)
     }
 
     /// 덮개가 닫혀 내장 입력을 버려야 한다
@@ -234,6 +261,42 @@ mod tests {
                 builtin_on: false,
                 lock: false
             })
+        );
+    }
+
+    /// 로그인 직후 덮개 스위치(닫힘)가 바깥 키보드보다 먼저 왔다. 붙는 중에 정한 잠금은 미루고, 다 붙은 뒤 클램쉘로
+    /// 정하면 잠그지 않는다 (TB375FC, 2026-12-09)
+    #[test]
+    fn a_lock_decided_while_devices_are_still_arriving_waits() {
+        let start = Instant::now();
+        let mut lid = Lid::default();
+        assert_eq!(lid.defer(LOCKED_OFF, start), None, "no lid switch yet");
+        lid.update(ON);
+        lid.switch_added(start);
+        // 19ms 뒤 덮개가 닫혀 있다고 왔지만 바깥 키보드는 아직이다: 잠금을 미룬다
+        let early = start + Duration::from_millis(19);
+        assert_eq!(lid.defer(LOCKED_OFF, early), Some(start + SETTLE));
+        // 잠그지 않는 결정(클램쉘, 열림)은 곧바로 한다
+        assert_eq!(lid.defer(CLAMSHELL, early), None);
+        assert_eq!(lid.defer(ON, early), None);
+        // 다 붙은 뒤 클램쉘로 정하면 잠그지 않는다
+        assert_eq!(
+            lid.update(CLAMSHELL),
+            Some(Change {
+                builtin_on: false,
+                lock: false
+            })
+        );
+        // 기다린 뒤에도 바깥 입력이 없으면(정말 잠글 때) 그때 잠근다: 닫힌 채 켜면 잠그는 설계 그대로다
+        let mut lid = Lid::default();
+        lid.update(ON);
+        lid.switch_added(start);
+        assert_eq!(lid.defer(LOCKED_OFF, start + SETTLE), None);
+        assert_eq!(lid.update(LOCKED_OFF).map(|change| change.lock), Some(true));
+        // 이미 적용한 잠금은 다시 미루지 않는다(아무것도 바뀌지 않는다)
+        assert_eq!(
+            lid.defer(LOCKED_OFF, start + Duration::from_millis(1)),
+            None
         );
     }
 
