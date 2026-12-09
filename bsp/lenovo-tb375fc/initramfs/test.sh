@@ -417,6 +417,8 @@ mkroot_bc() {
 	cat >"$1/sbin/init" <<-EOF
 		#!/bin/sh
 		[ \$\$ = 1 ] || exit 0
+		# 커널 기록이 BC 줄 사이에 끼지 않게 한다(2026-12-09)
+		dmesg -n 1 2>/dev/null
 		echo "BC root=$2"
 		sed 's/^/BC choice: /' /run/buntos/boot-choice
 		sed 's/^/BC mount: /' /proc/self/mountinfo
@@ -453,14 +455,17 @@ bc_boot() {
 bc_stay() {
 	start "$1" "$disk" "$bc_args $2"
 	if wait_for 'shells on:' 90 && wait_for 'tb375fc:/# ' 15; then ok "패닉 없이 셸이 떴다"; else bad "셸이 뜨지 않았다"; fi
-	send "mkdir -p /tmp/top; mount -t btrfs -o subvolid=5 /dev/vda8 /tmp/top; grep -v '^#' /tmp/top/boot.conf | tr '\\n' ' ' | sed 's/^/BC conf: /'; echo; sed 's/^/BC choice: /' /run/buntos/boot-choice; umount /tmp/top; echo DONE\$((40 + 2))"
+	# 바뀐 곳(2026-12-09): 커널 기록이 같은 콘솔 줄에 끼어들어 무늬가 어긋나던 것을 막으려고 콘솔 기록 수준을 낮춘다
+	send "dmesg -n 1; mkdir -p /tmp/top; mount -t btrfs -o subvolid=5 /dev/vda8 /tmp/top; grep -v '^#' /tmp/top/boot.conf | tr '\\n' ' ' | sed 's/^/BC conf: /'; echo; sed 's/^/BC choice: /' /run/buntos/boot-choice; umount /tmp/top; echo DONE\$((40 + 2))"
 	wait_for 'DONE42' 15 || bad "셸이 답하지 않았다"
 	send 'poweroff -f'
 	stop
 }
 if [[ ${#only[@]} -gt 0 ]] && ! want bootconf; then
 	:
-elif ! mkfs.btrfs --help 2>&1 | grep -q -- '--subvol'; then
+# 바뀐 곳(2026-12-09): grep -q는 첫 줄에서 끝나 mkfs.btrfs가 SIGPIPE로 죽고, pipefail 아래에서는 그것이 실패로 읽혀
+# --subvol이 있어도 건너뛰었다(맥 빌드 VM의 btrfs-progs 6.14에서 찾았다). 끝까지 읽는다
+elif ! mkfs.btrfs --help 2>&1 | grep -- '--subvol' >/dev/null; then
 	echo "boot.conf: mkfs.btrfs에 --subvol이 없어 건너뛴다 (btrfs-progs 6.11 이상)"
 else
 	echo "boot.conf (경우 이름 bootconf)"
