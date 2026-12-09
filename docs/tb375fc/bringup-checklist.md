@@ -109,7 +109,7 @@ mtkclient로는 안 된다(V6 DA에 DAA·SLA). 순정 펌웨어 묶음의 인증
 
 | 조건 | 지금 | 확인 |
 |---|---|---|
-| 1. 전체 파티션 백업과 해시 확인 | 했다(2026-11-03). `userdata`, preloader, GPT는 빠졌다 | 2.3절 |
+| 1. 전체 파티션 백업과 해시 확인 | 했다(2026-11-03). `userdata`, preloader, GPT는 빠졌다. preloader(UFS 부트 LU 둘)는 2026-12-09에 리눅스에서 따로 읽었다 | 2.3절, 7.1절 1h |
 | 2. 독립된 보고 둘 이상과 판 일치 | 보고는 여럿이다. 판 확인이 남았다 | 아래 1번 |
 | 3. BROM·preloader 복구 길 | preloader 연결과 인증 DA 읽기는 됐다(2026-11-03). 쓰기와 BROM은 포럼 보고다 | 아래 2번 |
 | 4. OTA 차단 | 판을 내린 뒤 2026-11-03에 다시 껐다 | 2.1절 |
@@ -720,7 +720,7 @@ mtu3·xsphy, 보드 `dr_mode = "peripheral"`, configfs ACM + NCM이다. 2026-11-
     - a. 규칙이 기대는 두 값을 본다. 하나라도 맞으면 걸리지만, 둘 다 없으면 규칙이 빗나간다.
 
       ```bash
-      udevadm info -a -n /dev/sda | grep -E 'DRIVERS|KERNELS' | head -n 12
+      udevadm info -a -n /dev/sdc | grep -E 'DRIVERS|KERNELS' | head -n 12
       ```
 
       기대: `DRIVERS=="ufshcd-mtk"`와 `KERNELS=="112b0000.ufshci"`(부모 사슬의 위쪽). 순정 안드로이드의 부팅 장치도 `112b0000.ufshci`다(실측 보고서).
@@ -736,6 +736,15 @@ mtu3·xsphy, 보드 `dr_mode = "peripheral"`, configfs ACM + NCM이다. 2026-11-
     - e. 데스크톱에서 파일 관리자(Nautilus)의 사이드바에 UFS 파티션이 하나도 없고, 파일 선택 창(앱의 열기·저장)의 목록에도 없는지 본다. 규칙을 가린 대조는 기기에서 하지 않는다(안드로이드 파티션이 목록에 나타난다. QEMU 시험이 이 대조를 한다). 주소 표시줄에 `computer:///`를 치면 볼륨 없는 드라이브가 남는 것이 정상이다.
     - f. USB 메모리는 그대로 보여야 한다. USB 호스트가 되는 8절 6단계 뒤에 꽂아 사이드바에 나타나고 붙는지 본다. `udevadm info -q property -n /dev/sdX1 | grep UDISKS_`는 비어 있어야 한다.
     - g. 숨김일 뿐 막지 않는다는 것은 소스와 QEMU에서 확인했으므로 기기에서 붙여 보지 않는다.
+    - h. UFS 부트 LU 둘(프리로더, `sda`·`sdb`, 각 4MiB)이 떼어졌는지 본다(2026-12-09부터, `60-buntos-tb375fc-ufs-boot-lu.rules`). 그래서 위 a~d의 예에는 루트 LU(`sdc`)를 쓴다.
+
+      ```bash
+      lsblk -d -o NAME,SIZE; for s in /sys/class/scsi_device/*/device; do echo "$s $(cat $s/unit_descriptor/boot_lun_id 2>&1)"; done
+      ```
+
+      기대: `lsblk`에 `sda`·`sdb`가 없고 `sdc`(119G)만 있다. 남은 SCSI 장치의 `boot_lun_id`는 `0x00`이거나 읽히지 않는다(WLUN).
+
+      **결과(2026-12-09).** 재부팅 없이 규칙을 넣고 `udevadm trigger --action=add`로 콜드플러그를 흉내 냈다. `udevadm verify` 통과, `udevadm test`에서 `0:0:0:0`(sda)·`0:0:0:1`(sdb)에만 `delete`가 잡히고 `0:0:0:2`(sdc)와 WLUN 셋(49456 부트, 49476 RPMB, 49488 장치)에는 없었다. 뗀 뒤 `lsblk`에는 `sdc`만 남고, 루트(`/dev/sdc83[/buntos-full]`)는 그대로 읽고 쓰며, by-partlabel 링크 83개도 그대로다. UFS·SCSI 오류는 없었다. 떼기 전에 두 LU를 읽어 맥의 `.handoff/tb375fc-preloader/bootlu-20261209/`에 받았다(각 4MiB, 머리가 `UFS_BOOT`인 MediaTek 프리로더, 기기와 sha256 일치). 부팅 때 떼어지는지는 다음 재부팅에서 본다.
 
 2. [x] 터치 펌웨어를 넣는다. 드라이버는 터치를 열 때 루트에서 읽는다(`TOUCHSCREEN_NOVATEK_NVT_SPI=m`).
     - `vendor/firmware/novatek_ts_fw_boe.bin` → `/lib/firmware/lenovo/tb375fc/novatek_ts_fw_boe.bin`
