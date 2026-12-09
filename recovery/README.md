@@ -17,6 +17,8 @@ TB375FC initramfs의 복구 메뉴와 그것이 쓰는 작은 도구다(설치�
 | `share DIR [--listen ADDR] [--model NAME]` | DIR을 읽기 전용 웹 목록으로 보인다(기본 `172.16.42.1:80`). 파일은 그대로, 폴더는 tar로 받는다 | `recovery-action export` |
 | `preview SCREEN OUT.png [WxH] [--facts FILE]` | 화면 하나를 PNG로 그린다. QEMU 시험이 이 그림과 화면을 픽셀까지 맞댄다 | 문서, `initramfs/test.sh` |
 
+메뉴가 뜰 때 이미 눌려 있던 키는 뗄 때까지 받지 않는다. 켤 때 음량 아래 키를 누른 채 들어오면 그 키의 자동 반복이 줄을 내리거나 60초 시계를 멈추지 않게 한다.
+
 `preview`의 화면은 `menu`, `menu-manual`, `menu-bootloader`, `confirm`, `working`, `export`, `export-waiting`, `terminal`, `error`다. `--facts`는 `recovery-action probe`가 내는 것과 같은 `key=value` 줄이다.
 
 ## 메뉴와 recovery-action의 약속

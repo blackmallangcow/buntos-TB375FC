@@ -45,7 +45,15 @@ trap cleanup EXIT
 pass=0 fail=0
 ok() { echo "  통과: $1"; pass=$((pass + 1)); }
 bad() { echo "  실패: $1"; fail=$((fail + 1)); }
-check() { if eval "$2"; then ok "$1"; else bad "$1 ($2)"; fi; }
+# 바뀐 곳(2026-12-09): 조건은 pipefail 없이 푼다. "목록 | grep -q"에서 grep이 먼저 끝나면 앞 명령이 SIGPIPE로 죽어 맞는
+# 조건도 가끔 실패했다(맥 빌드 VM의 busybox 차례, 108개 가운데 하나). 판단은 마지막 명령(grep)이 한다
+check() {
+	local _ok=0
+	set +o pipefail
+	eval "$2" || _ok=1
+	set -o pipefail
+	if [ $_ok = 0 ]; then ok "$1"; else bad "$1 ($2)"; fi
+}
 
 truncate -s 400M "$work/disk.img"
 loop=$(losetup -f --show "$work/disk.img")
@@ -245,8 +253,13 @@ for run in "${runs[@]}"; do
 	check "export: 브라우저 목록에 폴더가 보인다" 'printf "%s" "$page" | grep -q "문서"'
 	file=$(curl -fsS -H "Host: 127.0.0.1:$port" "http://127.0.0.1:$port/user/%EB%AC%B8%EC%84%9C/%EA%B2%AC%EC%A0%81%EC%84%9C.txt" || true)
 	check "export: 파일을 받는다" '[ "$file" = "견적" ]'
-	curl -fsS -H "Host: 127.0.0.1:$port" "http://127.0.0.1:$port/user/?tar" -o "$work/home.tar" || true
-	check "export: 폴더를 tar로 받는다" 'tar -tf "$work/home.tar" | grep -q "user/"'
+	# 바뀐 곳(2026-12-09): 받기 실패를 숨기지 않는다. 실패하면 curl의 종료 코드와 tar 목록을 남긴다
+	curl_rc=0
+	curl -fsS -H "Host: 127.0.0.1:$port" "http://127.0.0.1:$port/user/?tar" -o "$work/home.tar" 2>"$work/curl.err" || curl_rc=$?
+	check "export: 폴더를 tar로 받는다" '[ $curl_rc = 0 ] && tar -tf "$work/home.tar" | grep -q "user/"'
+	if ! { [ $curl_rc = 0 ] && tar -tf "$work/home.tar" >/dev/null 2>&1; }; then
+		echo "    curl $curl_rc $(head -c 200 "$work/curl.err"), $(stat -c %s "$work/home.tar" 2>/dev/null || echo 0)바이트, tar -tf: $(tar -tf "$work/home.tar" 2>&1 | head -n 5 | tr '\n' ' ')"
+	fi
 	check "export: 읽기 전용으로 붙였다" 'grep " $work/run/recovery-export " /proc/mounts | grep -q "[ ,]ro[ ,]"'
 	act export
 	check "export를 두 번 해도 하나만 띄운다" '[ $rc = 0 ] && [ "$(grep -c " $work/run/recovery-export " /proc/mounts)" = 1 ]'

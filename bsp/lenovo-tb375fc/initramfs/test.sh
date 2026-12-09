@@ -81,7 +81,12 @@ initrd="$work/initramfs.cpio.lz4"
 # 복구 메뉴 시험이 화면을 맞댈 preview는 initramfs에 넣은 바로 그 바이너리로 그린다
 lz4 -dc "$initrd" | (cd "$work" && cpio -i --quiet --to-stdout usr/bin/buntos-recovery >"$work/buntos-recovery") || true
 chmod +x "$work/buntos-recovery"
-build=${rel##*-}
+# 바뀐 곳(2026-12-09): recovery-action의 build_of와 같은 규칙으로 뽑는다. 예전 ${rel##*-}은 번호 없는 이미지용 커널
+# (7.2.12-tb375fc)에서 "tb375fc"가 되어 preview에만 "지금 커널 #tb375fc"가 그려졌다(맥 빌드 VM, 613픽셀)
+case $rel in
+*-tb375fc-[0-9]*) build=${rel##*-} ;;
+*) build= ;;
+esac
 
 # 작은 busybox 루트. init은 PID 1일 때만 사실을 찍고 끈다. check_init이 정적 링크한 인터프리터의 스크립트를 실제로 돌리므로
 # PID 1이 아니면 곧 끝낸다
@@ -610,9 +615,35 @@ press() {
 	qmp "{\"execute\": \"send-key\", \"arguments\": {\"keys\": [{\"type\": \"qcode\", \"data\": \"$1\"}], \"hold-time\": 150}}"
 	sleep 0.5
 }
-# 키를 누른 채로 두거나($2 true) 뗀다(false)
-key_event() {
-	qmp "{\"execute\": \"input-send-event\", \"arguments\": {\"events\": [{\"type\": \"key\", \"data\": {\"down\": $2, \"key\": {\"type\": \"qcode\", \"data\": \"$1\"}}}]}}"
+# 바뀐 곳(2026-12-09): 켤 때 누르고 있는 키. QMP 연결 하나로 20ms마다 누름을 다시 보내다가 $2 파일이 생기면 뗀다.
+# 장치가 생기기 전의 키는 QEMU가 버리고 init의 keys-held는 키 장치가 생기고 0.1초 안팎에 돌아, 0.3초마다 QMP에 새로
+# 붙어 보내던 예전 방식은 그 틈을 놓쳤다. QMP는 한 번에 하나만 붙으므로 그동안 다른 qmp를 부르지 않는다
+hold_key() {
+	python3 -I - "$work/qmp.sock" "$1" "$2" <<-'PY'
+		import json, os, socket, sys, time
+		sock, key, stop = sys.argv[1:4]
+		s = socket.socket(socket.AF_UNIX)
+		s.settimeout(20)
+		s.connect(sock)
+		f = s.makefile("rw")
+		def call(c):
+		    f.write(json.dumps(c) + "\n")
+		    f.flush()
+		    while True:
+		        m = json.loads(f.readline())
+		        if "event" not in m:
+		            return m
+		f.readline()
+		call({"execute": "qmp_capabilities"})
+		def ev(down):
+		    return {"execute": "input-send-event", "arguments": {"events": [
+		        {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": key}}}]}}
+		end = time.monotonic() + 120
+		while not os.path.exists(stop) and time.monotonic() < end:
+		    call(ev(True))
+		    time.sleep(0.02)
+		call(ev(False))
+	PY
 }
 # 화면을 $1(PPM)로 뜬다
 shot() {
@@ -744,13 +775,14 @@ else
 
 	# 손: 켤 때 음량 아래 키를 누르고 있다 → 60초 동안 아무것도 고르지 않으면 그대로 켠다
 	mk_rec default=buntos-full pending=0
+	rm -f "$work/keys.stop"
 	rec_start rec-manual ""
-	end=$((SECONDS + 60))
-	until grep -aq 'bunt-init: recovery: menu' "$log" || ((SECONDS >= end)); do
-		key_event volumedown true >/dev/null 2>&1 || true
-		sleep 0.3
-	done
-	key_event volumedown false >/dev/null 2>&1 || true
+	hold_key volumedown "$work/keys.stop" >"$work/log/$name-keys.log" 2>&1 &
+	keys=$!
+	# 메뉴가 뜨거나 보통으로 넘어가면 뗀다. 메뉴는 뜰 때 눌려 있던 키를 뗄 때까지 받지 않는다
+	wait_for 'bunt-init: recovery: menu|root: switching' 60 || true
+	touch "$work/keys.stop"
+	wait "$keys" || echo "  (키 보내기가 실패했다: $work/log/$name-keys.log)"
 	if wait_for 'bunt-init: recovery: menu \(manual\)' 5; then ok "음량 아래 키로 메뉴를 띄웠다"; else bad "손으로 들어가지 못했다"; fi
 	if wait_for 'BC-END' 100; then ok "60초 뒤 그대로 켰다"; else bad "그대로 켜지 않았다"; fi
 	stop

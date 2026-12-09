@@ -106,12 +106,33 @@ pub struct Keys {
     devs: Vec<File>,
     /// 끝날 때 되돌릴 power_key_report
     restore: Vec<(PathBuf, String)>,
+    held_at_start: HeldAtStart,
+}
+
+/// 메뉴를 열 때 이미 눌려 있던 키. 뗄 때까지 그 키의 누름·반복·뗌을 버린다.
+/// 바뀐 곳(2026-12-09): 켤 때 음량 아래 키를 누른 채 메뉴가 뜨면, 그 키의 자동 반복(2)이 줄을 내리고 "아무것도 고르지
+/// 않으면 60초 뒤 켭니다"의 시계를 멈췄다. 사람이 메뉴를 보고 새로 누른 키만 받는다
+#[derive(Debug, Default)]
+struct HeldAtStart(Vec<Key>);
+
+impl HeldAtStart {
+    fn filter(&mut self, input: Input) -> Option<Input> {
+        match input {
+            Input::Press(k) if self.0.contains(&k) => None,
+            Input::Release(k) if self.0.contains(&k) => {
+                self.0.retain(|&x| x != k);
+                None
+            }
+            other => Some(other),
+        }
+    }
 }
 
 impl Keys {
     pub fn open() -> io::Result<Self> {
         let mut devs = Vec::new();
         let mut restore = Vec::new();
+        let mut held_at_start = HeldAtStart::default();
         for path in event_devices() {
             let Ok(f) = OpenOptions::new()
                 .read(true)
@@ -129,6 +150,20 @@ impl Keys {
             }
             // SAFETY: EVIOCGRAB은 정수 값을 받는다
             unsafe { libc::ioctl(f.as_raw_fd(), EVIOCGRAB as _, 1 as libc::c_int) };
+            // 연 뒤에 읽으므로, 이 사이에 누른 키는 상태에도 대기열에도 있어 누름과 뗌이 함께 버려진다
+            let mut state = [0u8; KEY_BYTES];
+            // SAFETY: held()와 같다
+            if unsafe { libc::ioctl(f.as_raw_fd(), EVIOCGKEY as _, state.as_mut_ptr()) } >= 0 {
+                for (code, key) in [
+                    (KEY_VOLUMEUP, Key::Up),
+                    (KEY_VOLUMEDOWN, Key::Down),
+                    (KEY_POWER, Key::Power),
+                ] {
+                    if bit(&state, code) && !held_at_start.0.contains(&key) {
+                        held_at_start.0.push(key);
+                    }
+                }
+            }
             if bit(&bits, KEY_POWER)
                 && let Some(name) = path.file_name()
             {
@@ -149,7 +184,11 @@ impl Keys {
                 "no input device with the volume or power key",
             ));
         }
-        Ok(Self { devs, restore })
+        Ok(Self {
+            devs,
+            restore,
+            held_at_start,
+        })
     }
 
     /// 키를 기다린다. timeout이 None이면 키가 올 때까지
@@ -189,7 +228,9 @@ impl Keys {
                             // SAFETY: 커널이 넘긴 input_event 하나의 바이트다
                             let e: libc::input_event =
                                 unsafe { std::ptr::read_unaligned(ev.as_ptr().cast()) };
-                            if let Some(input) = translate(e.type_, e.code, e.value) {
+                            if let Some(input) = translate(e.type_, e.code, e.value)
+                                .and_then(|i| self.held_at_start.filter(i))
+                            {
                                 out.push(input);
                             }
                         }
@@ -243,6 +284,33 @@ mod tests {
         assert_eq!(translate(EV_KEY, 30, 1), None);
         assert_eq!(translate(0, KEY_POWER, 1), None, "EV_SYN");
         assert_eq!(translate(EV_KEY, KEY_POWER, 7), None);
+    }
+
+    #[test]
+    fn keys_held_when_the_menu_opens_are_ignored_until_released() {
+        let mut h = HeldAtStart(vec![Key::Down]);
+        assert_eq!(h.filter(Input::Press(Key::Down)), None, "반복");
+        assert_eq!(h.filter(Input::Press(Key::Up)), Some(Input::Press(Key::Up)));
+        assert_eq!(h.filter(Input::Tick), Some(Input::Tick));
+        assert_eq!(
+            h.filter(Input::Release(Key::Down)),
+            None,
+            "처음 뗌도 버린다"
+        );
+        assert_eq!(
+            h.filter(Input::Press(Key::Down)),
+            Some(Input::Press(Key::Down)),
+            "뗀 뒤에 새로 누른 것은 받는다"
+        );
+        assert_eq!(
+            h.filter(Input::Release(Key::Down)),
+            Some(Input::Release(Key::Down))
+        );
+        let mut none = HeldAtStart::default();
+        assert_eq!(
+            none.filter(Input::Release(Key::Power)),
+            Some(Input::Release(Key::Power))
+        );
     }
 
     #[test]

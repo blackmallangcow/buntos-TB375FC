@@ -1242,15 +1242,16 @@ mod tests {
             std::fs::read_link(got.join("link")).unwrap(),
             Path::new("견적서_최종.pdf")
         );
+        // 바뀐 곳(2026-12-09): 예전에는 etc/passwd를 lstat했는데, 그러면 중간의 etc 링크를 따라가 호스트의 /etc/passwd를 보고
+        // 실패했다(맥 빌드 VM). 풀린 etc 자체가 폴더가 아닌지와, 목록에 etc 아래 항목이 없는지 본다
         assert!(
-            !got.join("etc/passwd")
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file()),
+            !got.join("etc").symlink_metadata().unwrap().is_dir(),
             "밖을 가리키는 링크를 따라가지 않았다"
         );
         // 밖을 가리키는 링크는 tar에 따라 링크나 파일로 풀린다. 목록으로 링크로만 넣었는지 본다
         let list = tar_list(&archive);
         assert!(list.contains("문서/etc -> /etc"), "{list}");
+        assert!(!list.contains("문서/etc/"), "{list}");
         assert!(
             list.contains(&format!("문서/{} ", "긴이름".repeat(20) + ".txt"))
                 || list.contains(&format!("문서/{}\n", "긴이름".repeat(20) + ".txt")),
