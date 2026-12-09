@@ -261,6 +261,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
+ "wayland-server",
  "xcursor",
  "zbus",
 ]

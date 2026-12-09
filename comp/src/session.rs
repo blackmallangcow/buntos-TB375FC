@@ -4,7 +4,7 @@
 //! 세션: 셸 프로세스, 로그아웃, 응용 프로그램 강제 종료, logind 신호(화면 잠금, 잠자기).
 //!
 //! - 셸이 끝나면 [session] exit-with-shell일 때 컴포지터도 끝낸다. 로그인 화면은 bunt-greeter가 끝나야 greetd가
-//!   예약한 사용자 세션을 연다.
+//!   예약한 사용자 세션을 연다. 사용자 세션에서 셸이 비정상으로 끝나면 다시 띄운다(SHELL_RESTARTS).
 //! - 로그아웃(macOS의 "<이름> 로그아웃…"): 셸의 확인 창(60초 뒤 자동)이나 ⌥⇧⌘Q로 시작한다. 모든 앱 창에 닫기를
 //!   요청하고, 다 닫히면 컴포지터가 끝나 세션이 끝난다(greetd가 로그인 화면을 다시 띄운다). 저장하지 않은
 //!   문서를 묻는 앱처럼 LOGOUT_WAIT 안에 닫히지 않는 창이 있으면 그만두고 알린다(macOS도 앱이 로그아웃을 멈춘다).
@@ -58,6 +58,12 @@ const LOGOUT_STEP: Duration = Duration::from_millis(200);
 const LAST_FRAME_WAIT: Duration = Duration::from_millis(100);
 /// 핑에 이만큼 답하지 않은 앱은 응답하지 않는 것으로 본다 (macOS도 몇 초 뒤 "응답 없음"으로 보인다)
 const NOT_RESPONDING: Duration = Duration::from_secs(3);
+/// 사용자 세션에서 셸이 비정상으로 끝나면 다시 띄운다. 이 시간 안에 SHELL_RESTARTS번을 넘게 끝나면 그만둔다:
+/// 뜨자마자 죽는 셸을 끝없이 띄우지 않는다
+const SHELL_RESTART_WINDOW: Duration = Duration::from_secs(60);
+const SHELL_RESTARTS: usize = 3;
+/// 셸이 끝난 뒤 다시 띄우기까지 기다리는 시간. 끊긴 연결의 레이어 표면을 먼저 거둔다
+const SHELL_RESTART_DELAY: Duration = Duration::from_millis(500);
 /// 특권 클라이언트(셸, 입력기, 잠금 화면)를 찾는 디렉터리. root만 쓸 수 있는 곳만 둔다
 pub const TRUSTED_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// 로그아웃 취소 알림
@@ -74,6 +80,25 @@ pub struct Session {
     logging_out: Option<Instant>,
     /// 화면을 잠그는 세션만 logind를 듣는다 (로그인 화면은 듣지 않는다)
     logind: Option<Logind>,
+    /// 셸을 다시 띄운 때 (SHELL_RESTART_WINDOW 안의 것만)
+    shell_restarts: ShellRestarts,
+}
+
+/// 셸을 다시 띄운 횟수를 세어, 짧은 사이에 너무 자주 끝나면 그만두게 한다
+#[derive(Debug, Default)]
+struct ShellRestarts(Vec<Instant>);
+
+impl ShellRestarts {
+    /// `now`에 다시 띄워도 되면 세고 true
+    fn allow(&mut self, now: Instant) -> bool {
+        self.0
+            .retain(|&at| now.saturating_duration_since(at) < SHELL_RESTART_WINDOW);
+        if self.0.len() >= SHELL_RESTARTS {
+            return false;
+        }
+        self.0.push(now);
+        true
+    }
 }
 
 impl Session {
@@ -98,6 +123,7 @@ impl Session {
             shell: None,
             logging_out: None,
             logind,
+            shell_restarts: ShellRestarts::default(),
         })
     }
 
@@ -181,15 +207,44 @@ impl BuntState {
     }
 
     /// 셸이 끝났거나 뜨지 못했다(`status`가 None)
+    ///
+    /// 바뀐 곳(2026-12-09): 사용자 세션에서 셸이 비정상으로 끝나면 다시 띄운다. 전에는 경고만 남겨, 메뉴 막대·Dock·
+    /// 배경이 없는 빈 화면이 로그아웃할 때까지 남았다(TB375FC, 덮개를 닫아 클램쉘로 바뀌는 순간 컴포지터가 셸의
+    /// 연결을 끊었다). 뜨지 못한 셸(None)과 스스로 끝낸 셸(성공), 로그아웃 중에는 다시 띄우지 않는다
     fn shell_exited(&mut self, status: Option<ExitStatus>) {
         self.session.shell = None;
         self.dbus.update(|snapshot| snapshot.shell_pid = 0);
+        let crashed = status.is_some_and(|status| !status.success());
         let status = status.map_or_else(|| "did not start".to_owned(), |status| status.to_string());
         if self.config.session.exit_with_shell {
             tracing::info!("the shell ended ({status}); ending the compositor");
             self.loop_signal.stop();
-        } else {
+            return;
+        }
+        if !crashed || self.session.logging_out.is_some() {
             tracing::warn!("the shell ended ({status})");
+            return;
+        }
+        if !self.session.shell_restarts.allow(Instant::now()) {
+            tracing::warn!(
+                "the shell ended ({status}) {SHELL_RESTARTS} times within {}s; not starting it again",
+                SHELL_RESTART_WINDOW.as_secs()
+            );
+            return;
+        }
+        tracing::warn!("the shell ended ({status}); starting it again");
+        let restart = self.loop_handle.insert_source(
+            Timer::from_duration(SHELL_RESTART_DELAY),
+            |_, _, state| {
+                // 그새 로그아웃을 시작했으면 띄우지 않는다
+                if state.session.shell.is_none() && state.session.logging_out.is_none() {
+                    state.spawn_shell();
+                }
+                TimeoutAction::Drop
+            },
+        );
+        if let Err(err) = restart {
+            tracing::warn!("failed to start the shell again: {}", err.error);
         }
     }
 
@@ -437,6 +492,27 @@ fn find_executable<'a>(program: &str, dirs: impl IntoIterator<Item = &'a Path>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crashing_shell_is_started_again_a_few_times_a_minute() {
+        let start = Instant::now();
+        let mut restarts = ShellRestarts::default();
+        for i in 0..SHELL_RESTARTS as u64 {
+            assert!(restarts.allow(start + Duration::from_secs(i)));
+        }
+        // 1분 안에 한 번 더 끝나면 그만둔다
+        assert!(!restarts.allow(start + Duration::from_secs(10)));
+        assert!(!restarts.allow(start + SHELL_RESTART_WINDOW - Duration::from_millis(1)));
+        // 첫 재시작이 1분 밖으로 나가면 한 번 더 된다
+        assert!(restarts.allow(start + SHELL_RESTART_WINDOW));
+        assert!(!restarts.allow(start + SHELL_RESTART_WINDOW + Duration::from_millis(500)));
+        // 오래 잘 돌다 끝나면 처음부터 센다
+        let later = start + SHELL_RESTART_WINDOW * 10;
+        for i in 0..SHELL_RESTARTS as u64 {
+            assert!(restarts.allow(later + Duration::from_secs(i)));
+        }
+        assert!(!restarts.allow(later + Duration::from_secs(5)));
+    }
 
     #[test]
     fn apps_stop_responding_after_a_few_seconds() {

@@ -479,6 +479,10 @@ impl OutputSurface {
 pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
     let mut event_loop: EventLoop<'static, BuntState> = EventLoop::try_new()?;
     let display: Display<BuntState> = Display::new()?;
+    // 바뀐 곳(2026-12-09): 이벤트가 몰릴 때 클라이언트를 끊지 않게 버퍼 상한을 올린다 (state.rs의 CLIENT_BUFFER_MAX)
+    display
+        .handle()
+        .set_default_max_buffer_size(crate::state::CLIENT_BUFFER_MAX);
 
     let (mut session, session_notifier) = LibSeatSession::new()?;
     let seat_name = session.seat();

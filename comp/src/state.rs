@@ -1581,10 +1581,50 @@ fn fit_into(
     Rectangle::new((x, y).into(), size)
 }
 
+impl ClientState {
+    /// 기록에 남길 역할. 컴포지터가 띄운 특권 클라이언트만 이름이 있다
+    fn role(&self) -> Option<&'static str> {
+        if self.privileged {
+            Some("shell")
+        } else if self.lock_screen {
+            Some("lock screen")
+        } else if self.input_method {
+            Some("input method")
+        } else {
+            None
+        }
+    }
+}
+
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+
+    /// 바뀐 곳(2026-12-09): 연결이 끊긴 까닭을 남긴다. 전에는 버려서, 덮개를 닫을 때 셸이 끊긴 까닭(프로토콜
+    /// 오류인지, 보내지 못한 이벤트가 CLIENT_BUFFER_MAX를 넘었는지)을 기록에서 가릴 수 없었다. 앱이 스스로 끝내는
+    /// 것도 ConnectionClosed라, 그것은 특권 클라이언트만 남긴다
+    fn disconnected(&self, _client_id: ClientId, reason: DisconnectReason) {
+        let pid = self.spawned_pid.load(Ordering::Relaxed);
+        match (reason, self.role()) {
+            (DisconnectReason::ProtocolError(err), role) => {
+                let who = role.unwrap_or("a client");
+                tracing::warn!("{who} (pid {pid}) was disconnected: {err}");
+            }
+            (DisconnectReason::ConnectionClosed, Some(role)) => {
+                tracing::info!("the {role}'s connection closed (pid {pid})");
+            }
+            (DisconnectReason::ConnectionClosed, None) => {}
+        }
+    }
 }
+
+/// 한 클라이언트에 보내지 못하고 쌓아 둘 수 있는 이벤트의 상한(바이트). wayland-backend의 기본값은 4 KiB라,
+/// 클라이언트가 잠깐 읽지 못하는 사이 소켓 버퍼까지 차면 그 클라이언트를 끊는다. 화면이 빠지고 붙을 때는 출력,
+/// 레이어 배치, 창 목록 이벤트가 한꺼번에 나간다.
+///
+/// 바뀐 곳(2026-12-09): 덮개를 닫아 클램쉘로 바뀌는 순간 셸이 "Error 104"(연결 재설정)로 끊겨 화면이 비었다
+/// (TB375FC). 프로토콜 오류였다면 셸은 오류 이벤트를 받아 71(EPROTO)로 끝난다. KWin처럼 1 MiB로 올린다
+/// (KDE 버그 458469, KWin MR 5984). 버퍼는 쓸 때만 두 배씩 늘어난다
+pub const CLIENT_BUFFER_MAX: usize = 1 << 20;
 
 impl CompositorHandler for BuntState {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -2731,5 +2771,74 @@ mod tests {
             fit_into(rect(300, 40, 900, 640), area),
             rect(124, 28, 900, 508)
         );
+    }
+
+    /// 클라이언트가 읽지 않는 사이 이벤트를 몰아 보낸 뒤 다 읽게 한다. 서버가 끊었으면 true.
+    /// 서버 쪽 보내기 버퍼를 줄여(커널이 두 배로 잡아 약 8 KiB) 시스템 기본값(약 200 KiB)에 기대지 않는다.
+    /// 전역 목록 청하기 한 번에 전역 수만큼의 이벤트가 나가므로, 200번이면 수십 KiB다
+    fn burst_disconnects(max_buffer_size: usize) -> bool {
+        use crate::testing::{Server, ServerOptions};
+        use wayland_client::backend::WaylandError;
+
+        let mut server = Server::new(
+            None,
+            ServerOptions {
+                dmabuf_formats: None,
+                blur: false,
+            },
+        );
+        server
+            .display
+            .handle()
+            .set_default_max_buffer_size(max_buffer_size);
+        let mut client = server.connect_with(|socket| {
+            let size: libc::c_int = 4096;
+            // SAFETY: 살아 있는 소켓에 크기가 맞는 c_int 하나를 넘긴다
+            let ret = unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_SNDBUF,
+                    (&raw const size).cast(),
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            assert_eq!(ret, 0, "SO_SNDBUF");
+        });
+        for _ in 0..200 {
+            client.conn.display().get_registry(&client.qh, ());
+        }
+        client.conn.flush().expect("client flush");
+        // 클라이언트가 읽지 않는 동안 서버가 요청을 처리하고 보낸다
+        server
+            .display
+            .dispatch_clients(&mut server.state)
+            .expect("server dispatch");
+        let _ = server.display.flush_clients();
+        // 이제 클라이언트가 읽는다. 서버는 쌓아 둔 것을 이어 보낸다
+        let mut idle = 0;
+        while idle < 3 {
+            let _ = client.queue.dispatch_pending(&mut client.data);
+            let _ = server.display.flush_clients();
+            let Some(guard) = client.conn.prepare_read() else {
+                continue;
+            };
+            match guard.read() {
+                Ok(_) => idle = 0,
+                Err(WaylandError::Io(err)) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    idle += 1
+                }
+                Err(_) => return true,
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn a_client_that_reads_late_is_kept_through_a_burst_of_events() {
+        // wayland-backend의 기본 상한(4 KiB)이면 끊는다: 덮개를 닫을 때 셸이 끊긴 것과 같은 꼴
+        assert!(burst_disconnects(4096));
+        // 컴포지터의 상한이면 쌓아 두었다가 다 보낸다
+        assert!(!burst_disconnects(CLIENT_BUFFER_MAX));
     }
 }
