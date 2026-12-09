@@ -209,7 +209,16 @@ impl Desktop {
                     return;
                 };
                 if inner.size.replace((width, height)) != (width, height) {
-                    Desktop(inner).place_items();
+                    // 칸은 배치가 끝난 뒤에 놓는다. 배치 중(layout 신호)에 칸을 옮기면 GTK가 배치를 다시 청하는데,
+                    // 컴포지터가 바탕화면 레이어를 크기가 다른 화면으로 옮기면(클램쉘, 화면 빼기) 한 프레임 안에 크기가
+                    // 여러 번 바뀌어 GTK가 "layout continuously requested"로 배치를 그만두고 창이 할당 없이 남았다
+                    // (TB375FC, 2026-12-08)
+                    let weak = Rc::downgrade(&inner);
+                    glib::idle_add_local_once(move || {
+                        if let Some(inner) = weak.upgrade() {
+                            Desktop(inner).place_items();
+                        }
+                    });
                 }
             });
         });

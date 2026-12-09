@@ -34,7 +34,7 @@ use smithay::{
         utils::with_renderer_surface_state,
     },
     desktop::{
-        WindowSurfaceType,
+        PopupKind, PopupManager, WindowSurfaceType, layer_map_for_output,
         utils::{send_frames_surface_tree, under_from_surface_tree},
     },
     output::Output,
@@ -228,6 +228,12 @@ impl SessionLock {
         Some(elements)
     }
 
+    /// 이번 프레임에 그 화면에 그리는 장면이 잠긴 장면이면 Some(잠금 화면까지 들었는지). scene 뒤에 읽는다. 미러
+    /// 텍스처(mirror.rs)가 어떤 장면을 담는지 적어 두고, 복제본이 그것을 낸 뒤 잠금 확인이 복제본도 센다
+    pub fn drawing_lock_screen(&self, output: &Output) -> Option<bool> {
+        self.locked.as_ref()?.drawing.get(&output.name()).copied()
+    }
+
     /// 그 화면의 잠금 표면에 프레임 알림을 보낸다 (udev.rs의 render_output)
     pub fn send_frames(&self, output: &Output, time: Duration) {
         let Some(surface) = self
@@ -304,6 +310,11 @@ impl BuntState {
         self.finish_switching();
         self.cancel_screenshot();
         self.screenshot_capture = None;
+        // 열린 메뉴를 앱에 닫으라고 알린다(xdg_popup.popup_done). 아래에서 잡기를 풀기만 하면 smithay의
+        // PopupPointerGrab::unset은 메뉴를 닫지 않는다. 그러면 앱(GTK)은 메뉴의 입력 잡기를 쥔 채 남아, 잠금을 푼 뒤
+        // 모든 누르기를 "메뉴 밖을 눌렀다"로 보고 버렸다: 셸의 메뉴 막대, Dock, 바탕화면이 눌리지 않고 포인터를 올린
+        // 표시만 됐다(TB375FC, 2026-12-08: 메뉴를 연 채 덮개를 닫거나 잠들어 잠갔을 때)
+        self.close_all_menus();
         // 잠금 화면(암호를 치는 화면)은 기록하지 않는다 (recording.rs)
         self.stop_recording();
         self.stop_key_repeat();
@@ -529,8 +540,26 @@ impl BuntState {
         self.confirm_lock_if_blanked();
     }
 
+    /// 미러 복제본 하나를 그린 뒤 (udev.rs의 render_replica). `locked`는 복제한 원본 장면이 잠긴 장면인지(잠금
+    /// 화면까지 들었는지)다. 복제본에는 잠금 표면이 없으므로 원본의 장면으로 센다
+    pub fn replica_frame_done(&mut self, output: &Output, locked: Option<bool>, queued: bool) {
+        if let (Some(with_lock_screen), Some(state)) = (locked, self.session_lock.locked.as_mut()) {
+            state.drawing.insert(output.name(), with_lock_screen);
+        }
+        self.lock_frame_done(output, queued);
+    }
+
     fn confirm_lock_if_blanked(&mut self) {
-        let outputs: Vec<String> = self.space.outputs().map(Output::name).collect();
+        // 미러 복제본(mirror.rs)도 센다. Space만 세면 복제본에 잠그기 전 화면이 남은 채 잠겼다고 알리고 잠들 수 있다.
+        // 덮개로 끈 화면(lid.rs)은 세지 않는다: 그리지 않고 아무것도 보이지 않는다
+        let dark = self.dark_output_names();
+        let outputs: Vec<String> = self
+            .space
+            .outputs()
+            .map(Output::name)
+            .chain(self.mirror_replica_names())
+            .filter(|name| !dark.contains(name))
+            .collect();
         let Some(locked) = self.session_lock.locked.as_mut() else {
             return;
         };
@@ -551,6 +580,45 @@ impl BuntState {
                 asked.elapsed()
             );
             self.session.release_sleep_inhibitor();
+        }
+    }
+
+    /// 모든 앱과 셸의 열린 메뉴(xdg 팝업)를 닫는다. 창과 레이어(메뉴 막대, Dock)마다 바로 아래 메뉴에 popup_done을
+    /// 보낸다(그 아래 하위 메뉴도 함께 닫힌다). 손가락으로 연 메뉴의 잡기(touch.rs)도 푼다. 입력기 후보 창은 두고, 잡기
+    /// 자체는 부른 쪽이 푼다
+    pub(crate) fn close_all_menus(&mut self) {
+        self.end_touch_menu_grab();
+        let mut roots: Vec<WlSurface> = self
+            .space
+            .elements()
+            .filter_map(|window| {
+                window
+                    .toplevel()
+                    .map(|toplevel| toplevel.wl_surface().clone())
+            })
+            .collect();
+        for output in self.space.outputs() {
+            roots.extend(
+                layer_map_for_output(output)
+                    .layers()
+                    .map(|layer| layer.wl_surface().clone()),
+            );
+        }
+        let mut closed = 0;
+        for root in &roots {
+            for (popup, _) in PopupManager::popups_for_surface(root) {
+                let PopupKind::Xdg(surface) = &popup else {
+                    continue;
+                };
+                if surface.get_parent_surface().as_ref() == Some(root)
+                    && PopupManager::dismiss_popup(root, &popup).is_ok()
+                {
+                    closed += 1;
+                }
+            }
+        }
+        if closed > 0 {
+            tracing::info!("closed {closed} open menus");
         }
     }
 

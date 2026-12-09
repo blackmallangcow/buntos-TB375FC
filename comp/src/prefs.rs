@@ -17,6 +17,9 @@ pub struct Prefs {
     /// TOML에서 표보다 앞에 와야 해서 맨 앞에 둔다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary_output: Option<String>,
+    /// 클램쉘 모드 (lid.rs): 덮개를 닫아도 바깥 화면으로 계속 쓴다. 없으면 켬. 표보다 앞에 와야 한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clamshell: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<KeyRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,6 +145,14 @@ pub struct OutputPrefs {
     /// 화면 배치에서 고른 자리: 주 디스플레이의 왼쪽 위에서 잰 논리 좌표. 없으면 오른쪽에 붙인다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<(i32, i32)>,
+    /// 이 화면이 복제하는 원본 화면의 커넥터 이름 (mirror.rs). 원본이 꽂혀 있을 때만 미러한다. 없는 옛 파일도
+    /// 그대로 읽는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_of: Option<String>,
+    /// 회전: 모니터를 시계 방향으로 돌린 각도(0, 90, 180, 270). 화면 내용은 그만큼 반대로 돌려 바로 보이게 한다.
+    /// 없는 옛 파일도 그대로 읽는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +222,8 @@ impl Prefs {
                     mode: None,
                     scale: None,
                     position: None,
+                    mirror_of: None,
+                    rotation: None,
                 });
                 self.outputs.len() - 1
             }
@@ -250,6 +263,53 @@ mod tests {
         let text = toml::to_string(&prefs).unwrap();
         assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
         assert_eq!(prefs.outputs.len(), 2);
+    }
+
+    /// 미러 설정(mirror.rs)은 화면마다 원본의 이름 하나다. 미러가 없던 옛 파일은 그대로 읽고, 미러를 끝내면 칸이
+    /// 사라진다
+    #[test]
+    fn mirrors_round_trip_and_old_files_still_load() {
+        let old = "primary_output = \"DSI-1\"\n\n[[output]]\nname = \"DP-1\"\nscale = 1.0\nposition = [2355, 0]\n";
+        let prefs: Prefs = toml::from_str(old).unwrap();
+        assert_eq!(prefs.output("DP-1").unwrap().mirror_of, None);
+        assert_eq!(prefs.output("DP-1").unwrap().position, Some((2355, 0)));
+
+        let mut prefs = prefs;
+        prefs.output_mut("DP-1").mirror_of = Some("DSI-1".into());
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(text.contains("mirror_of = \"DSI-1\""), "{text}");
+        assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
+
+        prefs.output_mut("DP-1").mirror_of = None;
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(!text.contains("mirror_of"), "{text}");
+        // 클램쉘은 꺼 둔 것만 적는다. 표([[output]]) 앞에 와야 TOML이 맞다
+        assert_eq!(prefs.clamshell, None);
+        prefs.clamshell = Some(false);
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(
+            text.find("clamshell").unwrap() < text.find("[[output]]").unwrap(),
+            "{text}"
+        );
+        assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
+        // 미러 칸이 없어도 다른 칸(배율, 자리)은 그대로 남는다
+        assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
+    }
+
+    /// 회전은 화면마다 각도 하나다. 회전이 없던 옛 파일은 그대로 읽고, 표준으로 돌리면 칸이 사라진다
+    #[test]
+    fn rotation_round_trips_and_old_files_still_load() {
+        let old = "[[output]]\nname = \"DVI-I-1\"\nscale = 1.0\n";
+        let mut prefs: Prefs = toml::from_str(old).unwrap();
+        assert_eq!(prefs.output("DVI-I-1").unwrap().rotation, None);
+        prefs.output_mut("DVI-I-1").rotation = Some(270);
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(text.contains("rotation = 270"), "{text}");
+        assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
+        prefs.output_mut("DVI-I-1").rotation = None;
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(!text.contains("rotation"), "{text}");
+        assert_eq!(prefs.output("DVI-I-1").unwrap().scale, Some(1.0));
     }
 
     #[test]

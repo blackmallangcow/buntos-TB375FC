@@ -4,7 +4,9 @@
 //
 // Smithay anvil의 udev.rs(MIT)를 바탕으로 했다.
 
-//! DRM/KMS + libinput 백엔드 (GPU 하나). Smithay anvil의 udev 백엔드 구조를 단순화했다.
+//! DRM/KMS + libinput 백엔드 (그리는 GPU 하나). Smithay anvil의 udev 백엔드 구조를 단순화했다.
+//! 화면 장치는 여럿일 수 있다: 주 장치 말고도 DisplayLink 독(EVDI) 같은 USB 화면 장치를 붙이면, 주 GPU가 그린
+//! 버퍼를 그 장치에 dmabuf로 넘겨 화면에 올린다 (`add_card`).
 //! 하드웨어 GPU가 없는 VM에서는 Mesa의 소프트웨어 렌더러(llvmpipe)로 그린다.
 
 use std::{
@@ -31,7 +33,7 @@ use smithay::{
         },
         egl::{EGLContext, EGLDisplay, context::ContextPriority},
         input::InputEvent,
-        libinput::LibinputSessionInterface,
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
             Color32F, ImportDma, ImportMemWl,
             element::{
@@ -74,7 +76,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{Display, backend::GlobalId, protocol::wl_surface::WlSurface},
     },
-    utils::{DeviceFd, IsAlive, Logical, Physical, Point, Scale, Size, Transform},
+    utils::{DeviceFd, IsAlive, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         compositor::{SurfaceAttributes, SurfaceData, with_states},
         shell::wlr_layer::Layer,
@@ -92,7 +94,8 @@ use crate::{
     gpu::{GSK_RENDERER, Rendering, renderer_name},
     handover::{self, Wanted},
     keyboard_kind::{self, KeyboardKind},
-    layout,
+    layout, lid,
+    mirror::{self, Capture},
     prefs::{ModePref, PointerPrefs, SecondaryClick, TouchpadPrefs},
     render::{self, OutputRenderElements},
     screenshot,
@@ -112,8 +115,47 @@ type CompositorError = FrameError<
 >;
 type Elements = OutputRenderElements;
 
+/// 출력이 쓰는 CRTC: 어느 화면 장치(`card`, DRM 카드의 장치 번호)의 어느 CRTC인가. CRTC 번호는 장치마다 따로
+/// 매기므로, 화면 장치가 여럿이면(DisplayLink 독의 EVDI) 번호만으로는 출력이 겹칠 수 있다. 전에는 장치가 하나라
+/// 번호만으로 찾았다
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CrtcId {
+    card: libc::dev_t,
+    handle: crtc::Handle,
+}
+
+impl CrtcId {
+    /// 출력마다 다른 수 (프레임 바닥이 화면을 구분할 때)
+    fn key(self) -> u64 {
+        self.card.rotate_left(32) ^ u64::from(u32::from(self.handle))
+    }
+}
+
+/// 화면 장치 하나. 주 장치(`UdevData::primary`)는 렌더러와 버퍼를 함께 쓴다. 다른 장치는 주 GPU가 그린 버퍼를
+/// dmabuf로 가져가 화면에 올린다(GbmFramebufferExporter가 장치가 다른 버퍼를 가져온다, `add_card`)
+struct Card {
+    drm: DrmDevice,
+    gbm: GbmDevice<DrmDeviceFd>,
+    exporter: Exporter,
+    /// 장치 노드 이름(card2). 커넥터 이름이 다른 장치와 겹칠 때 출력 이름에 붙인다
+    name: String,
+    /// 페이지 플립 이벤트 소스. 장치를 뺄 때 지운다. 주 장치의 것은 끝까지 두므로 None
+    notifier: Option<RegistrationToken>,
+}
+
+/// 렌더러가 없는 USB 화면 장치의 드라이버. 이것들은 그리지 못하므로 주 장치로 고르지 않는다: DisplayLink(evdi),
+/// 옛 DisplayLink(udl), USB 화면 가젯(gud)
+const USB_DISPLAY_DRIVERS: [&str; 3] = ["evdi", "udl", "gud"];
+
 /// 화면 버퍼의 색 형식. 앞의 것부터 시험한다
 const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Abgr8888, Fourcc::Argb8888];
+/// 다른 화면 장치(USB 화면 장치)의 색 형식. DisplayLink는 X11에서 쓰던 XRGB8888(ARGB8888의 불투명판)을 먼저
+/// 준다: Wayland 컴포지터가 ABGR8888을 주면 DisplayLink 화면이 멈추거나 다시 켜지기를 되풀이한다는 보고가 있다(EVDI
+/// 이슈 459). 주 장치처럼 ABGR8888을 주어도 TB375FC에서는 보였다
+const SECONDARY_COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
+
+/// 고를 수 있는 회전: 모니터를 시계 방향으로 돌린 각도 (SetOutputRotation)
+pub(crate) const ROTATIONS: [u32; 4] = [0, 90, 180, 270];
 
 /// 화면의 주사율을 모를 때 프레임 사이의 간격 (60Hz)
 const DEFAULT_FRAME: Duration = Duration::from_micros(16_667);
@@ -130,6 +172,8 @@ const HIDDEN_FRAME_INTERVAL: Option<Duration> = Some(Duration::from_secs(1));
 /// 설정의 배경화면을 그린다
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(5);
 const CLEAR_COLOR: [f32; 4] = [0.08, 0.08, 0.1, 1.0];
+/// 미러 복제본에서 원본 장면이 덮지 않는 띠의 색 (mirror.rs)
+const MIRROR_BARS: Color32F = Color32F::BLACK;
 const FALLBACK_TOP: [u8; 3] = [0x5b, 0x7c, 0xfa];
 const FALLBACK_BOTTOM: [u8; 3] = [0xf2, 0xa7, 0xc3];
 /// 배율을 고를 때 남겨야 하는 가장 작은 논리 화면 크기. macOS의 "더 큰 텍스트"도 1024×640보다
@@ -149,15 +193,16 @@ const EXTERNAL_PPI: f64 = 110.0;
 pub struct UdevData {
     pub session: LibSeatSession,
     renderer: GlesRenderer,
-    /// 화면 장치. 전에는 smithay의 DrmOutputManager가 가졌는데, 그것은 출력을 만들 때 검은 프레임을 바로
-    /// 화면에 올려서 앞 세션의 마지막 화면이 사라졌다 (handover.rs)
-    drm: DrmDevice,
+    /// 화면 장치들. 전에는 smithay의 DrmOutputManager가 가졌는데, 그것은 출력을 만들 때 검은 프레임을 바로
+    /// 화면에 올려서 앞 세션의 마지막 화면이 사라졌다 (handover.rs). 전에는 장치가 하나였다
+    cards: HashMap<libc::dev_t, Card>,
+    /// 렌더러와 같은 GPU 쪽 화면 장치 (`cards`의 키). 앞 세션의 화면을 넘겨받고 넘기는 장치다
+    primary: libc::dev_t,
+    /// 화면 버퍼를 주 GPU에 만든다. 다른 화면 장치의 버퍼도 여기서 만든다
     allocator: Allocator,
-    exporter: Exporter,
-    gbm: GbmDevice<DrmDeviceFd>,
     /// 렌더러가 그릴 수 있는 형식
     render_formats: Vec<Format>,
-    outputs: HashMap<crtc::Handle, OutputSurface>,
+    outputs: HashMap<CrtcId, OutputSurface>,
     cursor: Cursor,
     /// 컴포지터가 그리는 커서(기본 화살표, 앱이 모양으로 고른 커서). 모양, 출력 배율, 크기가 바뀌면
     /// 다시 만든다
@@ -203,33 +248,51 @@ impl UdevData {
     /// 그대로 있다. 형식과 모드는 커널에 시험해 보므로 쓸 수 없는 조합이면 여기서 실패한다
     fn new_compositor(
         &mut self,
-        crtc: crtc::Handle,
+        crtc: CrtcId,
         mode: DrmMode,
         connector: connector::Handle,
         output: &Output,
         planes: Option<Planes>,
     ) -> Result<Compositor, CompositorError> {
         let create = |backend: &mut Self, implicit: bool| {
-            let surface = backend
+            let primary = crtc.card == backend.primary;
+            let card = backend
+                .cards
+                .get_mut(&crtc.card)
+                .ok_or(FrameError::DrmError(DrmError::DeviceInactive))?;
+            let surface = card
                 .drm
-                .create_surface(crtc, mode, &[connector])
+                .create_surface(crtc.handle, mode, &[connector])
                 .map_err(FrameError::DrmError)?;
+            // 다른 장치는 주 GPU가 만든 버퍼를 가져가므로 두 장치가 같이 읽는 배치(선형)만 쓴다. 타일 modifier는
+            // 그 장치가 모른다
             let formats: Vec<Format> = backend
                 .render_formats
                 .iter()
                 .copied()
-                .filter(|format| !implicit || format.modifier == Modifier::Invalid)
+                .filter(|format| {
+                    if primary {
+                        !implicit || format.modifier == Modifier::Invalid
+                    } else {
+                        matches!(format.modifier, Modifier::Linear | Modifier::Invalid)
+                    }
+                })
                 .collect();
             Compositor::new(
                 output,
                 surface,
                 planes.clone(),
                 backend.allocator.clone(),
-                backend.exporter.clone(),
-                COLOR_FORMATS,
+                card.exporter.clone(),
+                if primary {
+                    COLOR_FORMATS
+                } else {
+                    SECONDARY_COLOR_FORMATS
+                },
                 formats,
-                backend.drm.cursor_size(),
-                Some(backend.gbm.clone()),
+                card.drm.cursor_size(),
+                // 커서 평면의 버퍼는 그 장치에 만든다. 다른 장치에는 커서 평면을 주지 않는다(connector_connected)
+                primary.then(|| card.gbm.clone()),
             )
         };
         create(self, false).or_else(|err| {
@@ -239,7 +302,7 @@ impl UdevData {
     }
 
     /// 출력의 모드를 바꾼다. 다음 프레임에 화면에 오른다
-    fn use_mode(&mut self, crtc: crtc::Handle, mode: DrmMode) -> Result<(), CompositorError> {
+    fn use_mode(&mut self, crtc: CrtcId, mode: DrmMode) -> Result<(), CompositorError> {
         let change = |backend: &mut Self, _implicit: bool| match backend.outputs.get_mut(&crtc) {
             Some(surface) => surface.compositor.use_mode(mode),
             None => Ok(()),
@@ -277,7 +340,14 @@ impl UdevData {
 
     /// 모든 화면의 버퍼를 암묵적 modifier로, 또는 렌더러가 고를 수 있는 modifier로 다시 만든다
     fn set_implicit_modifiers(&mut self, implicit: bool) {
-        for surface in self.outputs.values_mut() {
+        // 다른 장치의 출력은 처음부터 선형 버퍼만 쓴다 (new_compositor)
+        let primary = self.primary;
+        for surface in self
+            .outputs
+            .iter_mut()
+            .filter(|(crtc, _)| crtc.card == primary)
+            .map(|(_, surface)| surface)
+        {
             let code = surface.compositor.format();
             let modifiers: Vec<Modifier> = if implicit {
                 vec![Modifier::Invalid]
@@ -302,19 +372,24 @@ impl UdevData {
     /// 세션이 끝날 때 화면을 다음 컴포지터에 넘긴다. CRTC를 켜 둔 채 끝나고, `keep_last_frame`이면 마지막 화면도
     /// 남겨 둔다 (handover.rs). 다른 VT에 가 있으면 화면이 이미 다른 세션의 것이므로 아무것도 하지 않는다
     fn hand_over_screens(&mut self, keep_last_frame: bool) {
-        if !self.drm.is_active() {
+        if !self.cards[&self.primary].drm.is_active() {
             return;
         }
         if keep_last_frame {
-            for surface in self.outputs.values() {
+            for (crtc, surface) in &self.outputs {
+                let Some(card) = self.cards.get(&crtc.card) else {
+                    continue;
+                };
                 // 6.8보다 오래된 커널에서는 실패한다. 그때는 다음 세션이 그릴 때까지 화면이 검다
-                if let Err(err) = handover::keep_last_frame(&self.drm, surface.compositor.plane()) {
+                if let Err(err) = handover::keep_last_frame(&card.drm, surface.compositor.plane()) {
                     tracing::warn!("failed to keep the last frame: {err}");
                 }
             }
         }
         // 꺼 두면 smithay가 끝날 때 CRTC를 끄지 않고, 처음 본 상태로 되돌리지도 않는다
-        self.drm.pause();
+        for card in self.cards.values_mut() {
+            card.drm.pause();
+        }
         // 닫은 프레임버퍼를 smithay가 다시 지우면 경고만 남는다. 곧 프로세스가 끝나고 커널이 나머지를 치운다
         std::mem::forget(std::mem::take(&mut self.outputs));
     }
@@ -372,7 +447,15 @@ struct OutputSurface {
     redraw_timer: Option<(RegistrationToken, Instant)>,
     /// 셸의 첫 화면을 이때까지 기다린다. 첫 프레임을 그린 뒤에는 None이다
     first_frame_deadline: Option<Instant>,
-    global: GlobalId,
+    /// 앱과 셸에 알린 wl_output. 미러 복제본인 동안은 None이다: 앱과 셸은 그 화면을 모른다 (mirror.rs)
+    global: Option<GlobalId>,
+    /// 이 화면이 복제하는 원본 화면의 이름. Some이면 Space 밖에 있고 원본의 장면만 그린다 (mirror.rs)
+    mirror_of: Option<String>,
+    /// 이 화면을 복제하는 화면이 있으면 장면을 따로 그려 두는 텍스처 (mirror.rs)
+    mirror: Option<Capture>,
+    /// 덮개를 닫아 끈 화면 (lid.rs). 그리지 않고 CRTC를 끈다. 다른 화면이 Space에 있으면 Space에서도 빼고(wl_output
+    /// 없음), 혼자 남은 화면이면 Space에 둔 채 어둡게만 둔다
+    off: bool,
 }
 
 impl OutputSurface {
@@ -401,11 +484,13 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
 
     let udev = UdevBackend::new(&seat_name)?;
     // SoC에서는 화면 장치와 GPU가 따로라서 카드가 둘이다. 그리기만 하는 GPU(panthor 등)에는 커넥터가 없으므로
-    // 커넥터가 있는 카드를 먼저 고른다. Mesa가 화면 장치에서 렌더 노드를 찾아 준다
+    // 커넥터가 있는 카드를 먼저 고른다. Mesa가 화면 장치에서 렌더 노드를 찾아 준다. USB 화면 장치(DisplayLink 독)는
+    // 커넥터가 있어도 그리지 못하므로 주 장치로 고르지 않는다: 독을 꽂은 채 로그인하면 그것이 먼저 잡힐 수 있다
     let gpus = all_gpus(&seat_name).unwrap_or_default();
+    let can_lead = |path: &PathBuf| has_connectors(path) && !is_usb_display(path);
     let gpu = primary_gpu(&seat_name)?
-        .filter(|path| has_connectors(path))
-        .or_else(|| gpus.iter().find(|path| has_connectors(path)).cloned())
+        .filter(can_lead)
+        .or_else(|| gpus.iter().find(|path| can_lead(path)).cloned())
         .or_else(|| gpus.first().cloned())
         .and_then(|path| DrmNode::from_path(path).ok())
         .ok_or("no GPU found")?;
@@ -507,13 +592,22 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
     let cursor = Cursor::load(&config.cursor.theme, config.cursor.size);
     let (cursor_buffer, cursor_hotspot) = cursor.buffer(CursorIcon::Default, 1);
 
+    let card_name = card_name(&path);
     let backend = UdevData {
         session,
         renderer,
-        drm,
+        cards: HashMap::from([(
+            primary_id,
+            Card {
+                drm,
+                gbm,
+                exporter,
+                name: card_name,
+                notifier: None,
+            },
+        )]),
+        primary: primary_id,
         allocator,
-        exporter,
-        gbm,
         render_formats: render_formats.into_iter().collect(),
         outputs: HashMap::new(),
         cursor,
@@ -542,8 +636,11 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
 
     event_loop
         .handle()
-        .insert_source(drm_notifier, |event, _, state| match event {
-            DrmEvent::VBlank(crtc) => state.frame_finish(crtc),
+        .insert_source(drm_notifier, move |event, _, state| match event {
+            DrmEvent::VBlank(handle) => state.frame_finish(CrtcId {
+                card: primary_id,
+                handle,
+            }),
             DrmEvent::Error(err) => tracing::error!("DRM error: {err:?}"),
         })
         .map_err(|err| err.error)?;
@@ -552,17 +649,38 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
     if state.backend.outputs.is_empty() {
         return Err("no connected display".into());
     }
+    // 세션 전에 꽂혀 있던 다른 화면 장치(DisplayLink 독)
+    let others: Vec<(libc::dev_t, PathBuf)> = udev
+        .device_list()
+        .filter(|(device_id, _)| *device_id != primary_id)
+        .map(|(device_id, path)| (device_id, path.to_owned()))
+        .collect();
+    for (device_id, path) in others {
+        state.add_card(device_id, &path);
+    }
+    state.scan_connectors();
+    // 저장된 미러를 켠다 (mirror.rs). 복제본은 원본이 처음 그릴 때까지 앞 세션의 마지막 화면을 둔다
+    state.apply_mirrors();
+    // 덮개가 닫힌 채 뜨면 libinput이 장치를 붙일 때 알린다 (lid.rs). 그 전에는 열린 것으로 본다
+    state.update_lid();
     state.arrange_outputs();
     state.publish_outputs();
     // 화면을 꽂거나 빼거나, 화면이 권하는 모드가 바뀌면(VM 창 크기 변경 등) 커널이 알린다
     event_loop
         .handle()
-        .insert_source(udev, move |event, _, state| {
-            if let UdevEvent::Changed { device_id } = event
-                && device_id == primary_id
-            {
-                state.connectors_changed();
+        .insert_source(udev, move |event, _, state| match event {
+            // DisplayLink 독을 꽂으면 DisplayLinkManager가 EVDI 장치를 만든다
+            UdevEvent::Added { device_id, path } => {
+                if state.add_card(device_id, &path) {
+                    state.connectors_changed();
+                }
             }
+            UdevEvent::Changed { device_id } => {
+                if state.backend.cards.contains_key(&device_id) {
+                    state.connectors_changed();
+                }
+            }
+            UdevEvent::Removed { device_id } => state.remove_card(device_id),
         })
         .map_err(|err| err.error)?;
 
@@ -585,12 +703,19 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
                 InputEvent::DeviceAdded { device } => {
                     state.pointer_device_added(device);
                     state.keyboard_device_added(device);
+                    state.lid_device_added(device);
                 }
                 InputEvent::DeviceRemoved { device } => {
                     state.pointer_device_removed(device);
                     state.keyboard_device_removed(device);
+                    state.lid_device_removed(device);
                 }
                 _ => {}
+            }
+            // 덮개 스위치와, 덮개가 닫힌 동안의 내장 입력 (lid.rs). 사람의 입력으로 세기(process_input_event의
+            // agent_guard) 전에 거른다: 닫힌 덮개 밑에서 눌린 것은 사람이 한 일이 아니다
+            if state.lid_event(&event) {
+                return;
             }
             state.process_input_event(event);
             // 키와 단추는 컴포지터가 그리는 것(스크린샷 영역, 막대, 창 자리)도 바꾼다
@@ -603,7 +728,9 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
         .insert_source(session_notifier, move |event, _, state| match event {
             SessionEvent::PauseSession => {
                 libinput.suspend();
-                state.backend.drm.pause();
+                for card in state.backend.cards.values_mut() {
+                    card.drm.pause();
+                }
                 // 다른 가상 터미널로 가면 누르고 있던 키와 단추를 떼는 이벤트가 오지 않는다 (agent_guard.rs)
                 state.agent_guard.human.release_all();
                 state.caps_key.forget();
@@ -616,8 +743,10 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
                     tracing::warn!("failed to resume libinput");
                 }
                 wake_input.ping();
-                if let Err(err) = state.backend.drm.activate(false) {
-                    tracing::warn!("failed to activate DRM device: {err}");
+                for card in state.backend.cards.values_mut() {
+                    if let Err(err) = card.drm.activate(false) {
+                        tracing::warn!("failed to activate DRM device {}: {err}", card.name);
+                    }
                 }
                 for surface in state.backend.outputs.values_mut() {
                     if let Err(err) = surface.compositor.reset_state() {
@@ -669,21 +798,27 @@ impl BuntState {
 
     /// 컴포지터가 뜰 때: 앞 컴포지터가 켜 둔 화면을 끄지 않고 넘겨받고, 쓰지 않을 것만 끈다 (handover.rs)
     fn take_over_screens(&mut self) {
-        let connected = self.connected_screens();
-        let UdevData { drm, .. } = &mut self.backend;
+        let primary = self.backend.primary;
+        let connected = self.connected_screens(primary);
+        let drm = &mut self
+            .backend
+            .cards
+            .get_mut(&primary)
+            .expect("the primary card")
+            .drm;
         let result = if drm.is_atomic() {
             let mut kept: Vec<plane::Handle> = Vec::new();
             let keep: Vec<_> = connected
                 .iter()
                 .filter_map(|(info, crtc)| {
-                    let planes = drm.planes(crtc).ok()?;
+                    let planes = drm.planes(&crtc.handle).ok()?;
                     let primary = planes
                         .primary
                         .iter()
                         .map(|plane| plane.handle)
                         .find(|plane| !kept.contains(plane))?;
                     kept.push(primary);
-                    Some((info.handle(), *crtc, primary))
+                    Some((info.handle(), crtc.handle, primary))
                 })
                 .collect();
             handover::turn_off_unused(drm, &keep).map_err(|err| err.to_string())
@@ -712,16 +847,23 @@ impl BuntState {
         }
     }
 
-    /// 연결된 커넥터 가운데 아직 출력이 없는 것에 출력을 만든다
+    /// 연결된 커넥터 가운데 아직 출력이 없는 것에 출력을 만든다. 주 장치의 것부터 만든다
     fn scan_connectors(&mut self) {
-        for (info, crtc) in self.connected_screens() {
-            self.connector_connected(info, crtc);
+        let primary = self.backend.primary;
+        let mut cards: Vec<libc::dev_t> = self.backend.cards.keys().copied().collect();
+        cards.sort_by_key(|card| (*card != primary, *card));
+        for card in cards {
+            for (info, crtc) in self.connected_screens(card) {
+                self.connector_connected(info, crtc);
+            }
         }
     }
 
-    /// 연결된 커넥터 가운데 아직 출력이 없는 것과 쓸 CRTC
-    fn connected_screens(&self) -> Vec<(connector::Info, crtc::Handle)> {
-        let device = &self.backend.drm;
+    /// 화면 장치 `card`의 연결된 커넥터 가운데 아직 출력이 없는 것과 쓸 CRTC
+    fn connected_screens(&self, card: libc::dev_t) -> Vec<(connector::Info, CrtcId)> {
+        let Some(device) = self.backend.cards.get(&card).map(|card| &card.drm) else {
+            return Vec::new();
+        };
         let resources = match device.resource_handles() {
             Ok(resources) => resources,
             Err(err) => {
@@ -729,13 +871,15 @@ impl BuntState {
                 return Vec::new();
             }
         };
-        let used: Vec<crtc::Handle> = self.backend.outputs.keys().copied().collect();
-        let known: Vec<connector::Handle> = self
-            .backend
-            .outputs
-            .values()
-            .map(|surface| surface.connector)
-            .collect();
+        let on_card = || {
+            self.backend
+                .outputs
+                .iter()
+                .filter(move |(crtc, _)| crtc.card == card)
+        };
+        let used: Vec<crtc::Handle> = on_card().map(|(crtc, _)| crtc.handle).collect();
+        let known: Vec<connector::Handle> =
+            on_card().map(|(_, surface)| surface.connector).collect();
         let mut infos = Vec::new();
         let mut wanted = Vec::new();
         for handle in resources.connectors() {
@@ -762,15 +906,45 @@ impl BuntState {
         }
         handover::assign_crtcs(&wanted, &used)
             .into_iter()
-            .map(|(index, crtc)| (infos[index].clone(), crtc))
+            .map(|(index, handle)| (infos[index].clone(), CrtcId { card, handle }))
             .collect()
     }
 
-    fn connector_connected(&mut self, info: connector::Info, crtc: crtc::Handle) {
+    fn connector_connected(&mut self, info: connector::Info, crtc: CrtcId) {
+        let Some(card) = self.backend.cards.get(&crtc.card) else {
+            return;
+        };
+        let primary = crtc.card == self.backend.primary;
+        let card_name = card.name.clone();
+        let edid = edid_blob(&card.drm, info.handle());
+        // 다른 장치에는 주 평면만 쓴다. 커서와 앱 창은 주 GPU가 화면 버퍼에 함께 그린다: 커서 버퍼를 그 장치에
+        // 따로 만들 필요가 없고, 앱 버퍼를 그 장치에 바로 올리지도 않는다
+        let planes = card.drm.planes(&crtc.handle).ok().map(|planes| {
+            if primary {
+                planes
+            } else {
+                Planes {
+                    primary: planes.primary,
+                    cursor: Vec::new(),
+                    overlay: Vec::new(),
+                }
+            }
+        });
+        let cursor_size = card.drm.cursor_size();
         let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+        // 커넥터 이름은 장치마다 따로 매긴다. 다른 장치의 출력과 겹치면 장치 이름을 붙인다(설정이 이름으로 기억한다)
+        let name = unique_output_name(
+            name,
+            &card_name,
+            self.backend
+                .outputs
+                .values()
+                .map(|surface| surface.output.name()),
+        );
         let modes = sorted_modes(&info);
         // 사용자가 고정한 모드가 있으면 그것을, 없으면 화면이 권하는 모드를 쓴다
         let saved = self.prefs.output(&name).cloned();
+        let saved_rotation = saved.as_ref().and_then(|prefs| prefs.rotation);
         let drm_mode = saved
             .as_ref()
             .and_then(|prefs| prefs.mode)
@@ -794,9 +968,9 @@ impl BuntState {
             .and_then(|prefs| prefs.scale)
             .unwrap_or(preferred_scale);
         let scale = nearest_scale(&scales_for(wl_mode.size.w, wl_mode.size.h), scale);
-        let (make, model) = edid_blob(&self.backend.drm, info.handle())
-            .map(|edid| parse_edid(&edid))
-            .unwrap_or_default();
+        // 시스템 설정에서 고른 회전 (모니터를 세워 쓴다)
+        let transform = saved_rotation.map_or(Transform::Normal, rotation_transform);
+        let (make, model) = edid.map(|edid| parse_edid(&edid)).unwrap_or_default();
         let description = if model.is_empty() {
             make.clone()
         } else {
@@ -831,20 +1005,24 @@ impl BuntState {
         output.set_preferred(WlMode::from(modes[0]));
         output.change_current_state(
             Some(wl_mode),
-            None,
+            Some(transform),
             Some(output_scale(scale)),
             Some((x, 0).into()),
         );
         self.space.map_output(&output, (x, 0));
 
-        let planes = self.backend.drm.planes(&crtc).ok();
         if let Some(planes) = &planes {
             tracing::info!(
-                "output {name}: planes primary {}, cursor {}, overlay {}; cursor size {:?}",
+                "output {name}: {}planes primary {}, cursor {}, overlay {}; cursor size {:?}",
+                if primary {
+                    String::new()
+                } else {
+                    format!("on {card_name}, drawn by the main GPU; ")
+                },
                 planes.primary.len(),
                 planes.cursor.len(),
                 planes.overlay.len(),
-                self.backend.drm.cursor_size()
+                cursor_size
             );
         }
         let compositor =
@@ -870,7 +1048,7 @@ impl BuntState {
             }
         );
 
-        let wallpaper = self.config.wallpaper_buffer(wl_mode);
+        let wallpaper = self.config.wallpaper_buffer(wl_mode, transform);
         tracing::info!(
             "output {name}: {}x{} @ {} mHz, scale {scale}",
             wl_mode.size.w,
@@ -895,7 +1073,10 @@ impl BuntState {
                 idle_frames: 0,
                 redraw_timer: None,
                 first_frame_deadline: Some(Instant::now() + FIRST_FRAME_WAIT),
-                global,
+                global: Some(global),
+                mirror_of: None,
+                mirror: None,
+                off: false,
             },
         );
     }
@@ -905,11 +1086,16 @@ impl BuntState {
     fn connectors_changed(&mut self) {
         let mut removed = Vec::new();
         let mut changed = false;
-        let crtcs: Vec<crtc::Handle> = self.backend.outputs.keys().copied().collect();
+        let crtcs: Vec<CrtcId> = self.backend.outputs.keys().copied().collect();
         for crtc in crtcs {
             let connector = self.backend.outputs[&crtc].connector;
-            let info = match self.backend.drm.get_connector(connector, true) {
-                Ok(info)
+            let info = match self
+                .backend
+                .cards
+                .get(&crtc.card)
+                .map(|card| card.drm.get_connector(connector, true))
+            {
+                Some(Ok(info))
                     if info.state() == connector::State::Connected && !info.modes().is_empty() =>
                 {
                     info
@@ -947,16 +1133,107 @@ impl BuntState {
         }
         let before = self.backend.outputs.len();
         self.scan_connectors();
+        // 꽂은 화면이 저장된 미러의 복제본이거나 원본이면 미러로 돌아가고, 원본이 빠진 복제본은 혼자 켜진다
+        // (mirror.rs). 배치는 아래에서 다시 한다
+        let mirrors_changed = self.apply_mirrors();
         // 새로 꽂은 화면은 아직 그린 적이 없다
         self.queue_redraw_all();
-        if changed || self.backend.outputs.len() != before {
+        if changed || mirrors_changed || self.backend.outputs.len() != before {
             self.arrange_outputs();
             self.refit_windows();
             self.publish_outputs();
         }
     }
 
-    fn remove_output(&mut self, crtc: crtc::Handle) {
+    /// 화면 장치가 늘었을 때: DisplayLink 독을 꽂아 DisplayLinkManager가 EVDI 장치를 만들었다. 장치를 열어 두고
+    /// 출력은 부른 쪽이 만든다(connectors_changed, scan_connectors). 커넥터가 없는 장치(그리기만 하는 GPU)와 이미 연
+    /// 장치는 건너뛴다. 장치를 열었으면 true
+    fn add_card(&mut self, card: libc::dev_t, path: &Path) -> bool {
+        if self.backend.cards.contains_key(&card) || !has_connectors(path) {
+            return false;
+        }
+        match self.open_card(card, path) {
+            Ok(()) => {
+                tracing::info!(
+                    "display device {}: frames drawn by the main GPU",
+                    path.display()
+                );
+                true
+            }
+            Err(err) => {
+                tracing::warn!("failed to open display device {}: {err}", path.display());
+                false
+            }
+        }
+    }
+
+    fn open_card(&mut self, card: libc::dev_t, path: &Path) -> Result<(), Box<dyn Error>> {
+        let fd = self.backend.session.open(
+            path,
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+        )?;
+        let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+        let (drm, notifier) = DrmDevice::new(fd.clone(), false)?;
+        // 이 장치의 GBM은 주 GPU가 만든 버퍼를 dmabuf로 가져오는 데만 쓴다. 그리는 것은 주 GPU다
+        let gbm = GbmDevice::new(fd)?;
+        let exporter = GbmFramebufferExporter::new(gbm.clone(), None);
+        let token = self
+            .loop_handle
+            .insert_source(notifier, move |event, _, state| match event {
+                DrmEvent::VBlank(handle) => state.frame_finish(CrtcId { card, handle }),
+                DrmEvent::Error(err) => tracing::error!("DRM error: {err:?}"),
+            })
+            .map_err(|err| err.error)?;
+        self.backend.cards.insert(
+            card,
+            Card {
+                drm,
+                gbm,
+                exporter,
+                name: card_name(path),
+                notifier: Some(token),
+            },
+        );
+        Ok(())
+    }
+
+    /// 화면 장치가 빠졌을 때: DisplayLink 독을 뽑아 EVDI 장치가 사라졌다. 그 장치의 출력을 지우고 장치를 닫는다.
+    /// 주 장치는 빠지지 않는 것으로 본다
+    fn remove_card(&mut self, card: libc::dev_t) {
+        if card == self.backend.primary || !self.backend.cards.contains_key(&card) {
+            return;
+        }
+        let crtcs: Vec<CrtcId> = self
+            .backend
+            .outputs
+            .keys()
+            .filter(|crtc| crtc.card == card)
+            .copied()
+            .collect();
+        let removed = !crtcs.is_empty();
+        for crtc in crtcs {
+            self.remove_output(crtc);
+        }
+        // 출력(DrmCompositor)이 장치의 fd를 함께 쥐므로 출력을 먼저 지운다
+        if let Some(Card {
+            name,
+            notifier: Some(token),
+            ..
+        }) = self.backend.cards.remove(&card)
+        {
+            self.loop_handle.remove(token);
+            tracing::info!("display device {name} removed");
+        }
+        if removed {
+            self.apply_mirrors();
+            self.queue_redraw_all();
+            self.arrange_outputs();
+            self.refit_windows();
+            self.publish_outputs();
+        }
+    }
+
+    fn remove_output(&mut self, crtc: CrtcId) {
         let Some(surface) = self.backend.outputs.remove(&crtc) else {
             return;
         };
@@ -964,15 +1241,28 @@ impl BuntState {
         if let Some((token, _)) = surface.redraw_timer {
             self.loop_handle.remove(token);
         }
-        // 메뉴 막대와 Dock은 남은 화면으로 옮긴다 (arrange_outputs가 주 디스플레이로 다시 옮긴다).
-        // 출력을 고른 레이어는 닫는다
-        let (moved, closed): (Vec<LayerSurface>, Vec<LayerSurface>) =
-            layer_map_for_output(&surface.output)
-                .layers()
-                .cloned()
-                .partition(follows_primary);
+        // 마지막으로 Space에 남은 화면을 빼면 메뉴 막대와 Dock이 갈 곳이 없어 닫힌다. 덮개로 꺼 둔 화면이 있으면 먼저
+        // 어두운 채로 Space에 돌려 놓는다 (lid.rs: 클램쉘 중 바깥 화면을 뽑았다)
+        if surface.global.is_some() && self.active_outputs().next().is_none() {
+            self.attach_dark_output();
+        }
+        self.detach_output(&surface.output);
+        // 미러 복제본이던 화면은 알린 wl_output이 없다
+        if let Some(global) = surface.global {
+            self.display_handle.remove_global::<BuntState>(global);
+        }
+    }
+
+    /// 화면 하나를 Space에서 뺀다: 화면을 뺐을 때(remove_output)와 미러 복제본이 될 때(start_mirror). 메뉴 막대와
+    /// Dock은 남은 화면으로 옮기고(arrange_outputs가 주 디스플레이로 다시 옮긴다) 출력을 고른 레이어는 닫는다.
+    /// wl_output은 부른 쪽이 지운다
+    fn detach_output(&mut self, output: &Output) {
+        let (moved, closed): (Vec<LayerSurface>, Vec<LayerSurface>) = layer_map_for_output(output)
+            .layers()
+            .cloned()
+            .partition(follows_primary);
         {
-            let mut map = layer_map_for_output(&surface.output);
+            let mut map = layer_map_for_output(output);
             for layer in moved.iter().chain(&closed) {
                 map.unmap_layer(layer);
             }
@@ -980,7 +1270,7 @@ impl BuntState {
         for layer in &closed {
             layer.layer_surface().send_close();
         }
-        self.space.unmap_output(&surface.output);
+        self.space.unmap_output(output);
         match self.space.outputs().next().cloned() {
             Some(next) => {
                 let mut map = layer_map_for_output(&next);
@@ -996,12 +1286,10 @@ impl BuntState {
                 }
             }
         }
-        self.display_handle
-            .remove_global::<BuntState>(surface.global);
     }
 
     /// 출력의 모드를 바꾼다. 실패하면 false
-    fn apply_mode(&mut self, crtc: crtc::Handle, mode: DrmMode) -> bool {
+    fn apply_mode(&mut self, crtc: CrtcId, mode: DrmMode) -> bool {
         let Some(name) = self
             .backend
             .outputs
@@ -1042,13 +1330,15 @@ impl BuntState {
     }
 
     /// 출력의 모드나 배율이 바뀐 뒤 배경화면, 레이어(메뉴바, Dock), 창을 새 크기에 맞춘다
-    fn output_resized(&mut self, crtc: crtc::Handle) {
+    fn output_resized(&mut self, crtc: CrtcId) {
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
         };
         let output = surface.output.clone();
         if let Some(mode) = output.current_mode() {
-            surface.wallpaper = self.config.wallpaper_buffer(mode);
+            surface.wallpaper = self
+                .config
+                .wallpaper_buffer(mode, output.current_transform());
         }
         // 크기가 바뀌면 화면들이 겹치거나 떨어진다. 다시 맞춰 놓는다 (Space도 새 크기를 읽는다)
         self.arrange_outputs();
@@ -1109,12 +1399,32 @@ impl BuntState {
         self.publish_outputs();
     }
 
-    /// 주 디스플레이: 고른 화면이 꽂혀 있으면 그것, 아니면 기기에 붙은 화면, 그것도 없으면 이름순 첫 화면
-    fn primary_output_name(&self) -> Option<String> {
-        let names: Vec<(String, bool)> = self
+    /// 시스템 설정이 고른 회전으로 화면을 돌리고 기억한다. `degrees`는 모니터를 시계 방향으로 돌린 각도다
+    pub fn set_output_rotation(&mut self, name: &str, degrees: u32) {
+        let Some(crtc) = self
             .backend
             .outputs
-            .values()
+            .iter()
+            .find_map(|(crtc, surface)| (surface.output.name() == name).then_some(*crtc))
+        else {
+            tracing::warn!("no output named {name}");
+            return;
+        };
+        let output = self.backend.outputs[&crtc].output.clone();
+        output.change_current_state(None, Some(rotation_transform(degrees)), None, None);
+        tracing::info!("output {name}: rotated {degrees} degrees");
+        self.prefs.output_mut(name).rotation = (degrees != 0).then_some(degrees);
+        self.prefs.save();
+        // 가로세로가 바뀌므로 배치, 레이어, 창, 앱에 알리는 회전을 다시 맞춘다
+        self.output_resized(crtc);
+        self.publish_outputs();
+    }
+
+    /// 주 디스플레이: 고른 화면이 꽂혀 있으면 그것, 아니면 기기에 붙은 화면, 그것도 없으면 이름순 첫 화면.
+    /// 미러 복제본은 주 디스플레이가 되지 않는다(고른 화면이 복제본이면 미러를 끝낼 때 돌아온다)
+    fn primary_output_name(&self) -> Option<String> {
+        let names: Vec<(String, bool)> = self
+            .active_outputs()
             .map(|surface| (surface.output.name(), surface.builtin))
             .collect();
         self.prefs
@@ -1137,10 +1447,9 @@ impl BuntState {
         let Some(primary) = self.primary_output_name() else {
             return;
         };
+        // 미러 복제본은 Space 밖에 있다 (mirror.rs)
         let mut outputs: Vec<Output> = self
-            .backend
-            .outputs
-            .values()
+            .active_outputs()
             .map(|surface| surface.output.clone())
             .collect();
         outputs.sort_by_key(|output| (output.name() != primary, output.name()));
@@ -1302,6 +1611,18 @@ impl BuntState {
             return;
         }
         self.prefs.primary_output = Some(name.to_owned());
+        // 미러 복제본이면 기억만 한다: 미러를 끝내면 주 디스플레이가 된다 (primary_output_name은 복제본을 건너뛴다).
+        // 시스템 설정은 미러를 끝내는 요청 뒤에 이것을 보내므로 보통은 이미 Space에 돌아와 있다
+        if self
+            .backend
+            .outputs
+            .values()
+            .any(|surface| surface.output.name() == name && surface.mirror_of.is_some())
+        {
+            self.prefs.save();
+            self.publish_outputs();
+            return;
+        }
         self.remember_positions(name);
         self.arrange_outputs();
         self.refit_windows();
@@ -1322,10 +1643,20 @@ impl BuntState {
                 let scale = surface.output.current_scale().fractional_scale();
                 let scales = scales_for(mode.size.w, mode.size.h);
                 let preferred_scale = nearest_scale(&scales, surface.preferred_scale);
-                let geo = self
-                    .space
-                    .output_geometry(&surface.output)
-                    .unwrap_or_default();
+                // 미러 복제본은 Space 밖에 있다. 배치 판에는 원본 자리에 겹쳐 보인다 (mirror.rs)
+                let geo = match &surface.mirror_of {
+                    Some(source) => Rectangle::new(
+                        self.output_named(source)
+                            .and_then(|source| self.space.output_geometry(source))
+                            .unwrap_or_default()
+                            .loc,
+                        logical_size(&surface.output),
+                    ),
+                    None => self
+                        .space
+                        .output_geometry(&surface.output)
+                        .unwrap_or_default(),
+                };
                 OutputInfo {
                     name: surface.output.name(),
                     description: surface.description.clone(),
@@ -1344,12 +1675,590 @@ impl BuntState {
                     logical_width: geo.size.w,
                     logical_height: geo.size.h,
                     primary: primary.as_deref() == Some(surface.output.name().as_str()),
+                    mirror_of: surface.mirror_of.clone().unwrap_or_default(),
+                    active: !surface.off,
+                    rotation: transform_degrees(surface.output.current_transform()),
                 }
             })
             .collect();
         outputs.sort_by(|a, b| a.name.cmp(&b.name));
         self.dbus.update(|snapshot| snapshot.outputs = outputs);
         self.dbus.send(Command::OutputsChanged);
+    }
+
+    /// Space에 놓인 화면: wl_output을 알린 화면. 미러 복제본(mirror.rs)과 덮개로 끄며 Space에서 뺀 화면(lid.rs)은
+    /// 빠진다
+    fn active_outputs(&self) -> impl Iterator<Item = &OutputSurface> {
+        self.backend
+            .outputs
+            .values()
+            .filter(|surface| surface.global.is_some())
+    }
+
+    fn output_named(&self, name: &str) -> Option<&Output> {
+        self.backend
+            .outputs
+            .values()
+            .map(|surface| &surface.output)
+            .find(|output| output.name() == name)
+    }
+
+    /// 이 화면(`crtc`)을 복제하는 화면들
+    fn replicas_of(&self, crtc: CrtcId) -> Vec<CrtcId> {
+        let Some(name) = self
+            .backend
+            .outputs
+            .get(&crtc)
+            .map(|surface| surface.output.name())
+        else {
+            return Vec::new();
+        };
+        self.backend
+            .outputs
+            .iter()
+            .filter(|(_, surface)| surface.mirror_of.as_deref() == Some(name.as_str()))
+            .map(|(crtc, _)| *crtc)
+            .collect()
+    }
+
+    /// 미러 복제본의 이름. 잠금 확인은 Space의 화면과 함께 이 화면들도 잠긴 장면을 냈는지 센다 (session_lock.rs)
+    pub(crate) fn mirror_replica_names(&self) -> Vec<String> {
+        self.backend
+            .outputs
+            .values()
+            .filter(|surface| surface.mirror_of.is_some())
+            .map(|surface| surface.output.name())
+            .collect()
+    }
+
+    /// 기기에 붙은 화면이 미러 복제본이면 (그 화면, 원본 화면). 그 화면의 터치는 원본의 자리로 간다 (touch.rs)
+    pub(crate) fn builtin_replica(&self) -> Option<(Output, Output)> {
+        let replica = self
+            .backend
+            .outputs
+            .values()
+            .find(|surface| surface.builtin && surface.mirror_of.is_some())?;
+        let source = self.output_named(replica.mirror_of.as_deref()?)?;
+        Some((replica.output.clone(), source.clone()))
+    }
+
+    /// 시스템 설정이 고른 미러 (SetOutputMirror): `name` 화면이 `source` 화면을 복제한다. `source`가 비면 미러를
+    /// 끝낸다. 다음 로그인에도 쓴다. D-Bus가 이미 확인했지만 그 사이에 화면이 빠졌을 수 있어 다시 본다
+    pub fn set_output_mirror(&mut self, name: &str, source: &str) {
+        if source.is_empty() {
+            if self.output_named(name).is_none() {
+                tracing::warn!("no output named {name}");
+                return;
+            }
+        } else {
+            let links: Vec<(String, Option<String>)> = self
+                .backend
+                .outputs
+                .values()
+                .map(|surface| (surface.output.name(), surface.mirror_of.clone()))
+                .collect();
+            if let Err(err) = mirror::check(&links, name, source) {
+                tracing::warn!("not mirroring: {err}");
+                return;
+            }
+        }
+        self.prefs.output_mut(name).mirror_of = (!source.is_empty()).then(|| source.to_owned());
+        self.prefs.save();
+        if self.apply_mirrors() {
+            self.arrange_outputs();
+            self.refit_windows();
+            self.keep_pointer_on_screens();
+            self.queue_redraw_all();
+        }
+        self.publish_outputs();
+    }
+
+    /// 저장된 미러 설정을 꽂힌 화면에 맞춘다 (mirror::plan). 바뀐 것이 있으면 true이고, 그때 부른 쪽이 배치를 다시
+    /// 한다(arrange_outputs). 미러를 끝낼 화면을 먼저 Space에 돌려, 복제본이 될 화면의 메뉴 막대가 옮겨 갈 곳을 둔다
+    fn apply_mirrors(&mut self) -> bool {
+        // 덮개로 끈 화면은 없는 화면으로 본다: 그 화면을 복제하던 화면은 혼자 켜지고, 덮개를 열면 미러로 돌아간다
+        let connected: Vec<String> = self
+            .backend
+            .outputs
+            .values()
+            .filter(|surface| !surface.off)
+            .map(|surface| surface.output.name())
+            .collect();
+        let plan = mirror::plan(&connected, |name| {
+            self.prefs
+                .output(name)
+                .and_then(|prefs| prefs.mirror_of.clone())
+        });
+        let mut stop = Vec::new();
+        let mut start = Vec::new();
+        for (crtc, surface) in &mut self.backend.outputs {
+            if surface.off {
+                continue;
+            }
+            let wanted = plan.get(&surface.output.name()).cloned();
+            match (surface.mirror_of.clone(), wanted) {
+                (None, None) => {}
+                (Some(now), Some(source)) if now == source => {}
+                (Some(_), None) => stop.push(*crtc),
+                (None, Some(source)) => start.push((*crtc, source)),
+                // 원본만 바꾼다. Space 밖에 그대로 있다
+                (Some(_), Some(source)) => {
+                    tracing::info!("output {} mirrors {source}", surface.output.name());
+                    surface.mirror_of = Some(source);
+                    surface.idle_frames = 0;
+                }
+            }
+        }
+        let changed = !stop.is_empty() || !start.is_empty();
+        for crtc in stop {
+            self.stop_mirror(crtc);
+        }
+        for (crtc, source) in start {
+            self.start_mirror(crtc, source);
+        }
+        changed
+    }
+
+    /// 화면을 미러 복제본으로 바꾼다: Space에서 빼고(화면을 뺀 것과 같다) wl_output을 지운다. 셸은 그 화면의 막대를
+    /// 닫고, 그 화면에 있던 창은 refit_windows가 주 디스플레이로 데려온다. DRM 출력은 그대로 둔다
+    fn start_mirror(&mut self, crtc: CrtcId, source: String) {
+        let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
+            return;
+        };
+        let output = surface.output.clone();
+        tracing::info!("output {} mirrors {source}", output.name());
+        surface.mirror_of = Some(source);
+        // 복제본은 원본이 되지 않는다 (mirror::plan)
+        surface.mirror = None;
+        let global = surface.global.take();
+        self.detach_output(&output);
+        if let Some(global) = global {
+            self.display_handle.remove_global::<BuntState>(global);
+        }
+        // 그 화면을 찍으려던 스크린샷은 그만둔다(잠글 때와 같다). 화면 기록은 check_recording이 멈춘다
+        if self
+            .screenshot_capture
+            .as_ref()
+            .is_some_and(|capture| capture.output == output)
+        {
+            self.screenshot_capture = None;
+        }
+    }
+
+    /// 미러를 끝낸다: wl_output을 다시 알린다. Space에는 부른 쪽의 arrange_outputs가 저장된 자리에 놓는다. 셸이 새
+    /// 화면을 보고 막대를 연다
+    fn stop_mirror(&mut self, crtc: CrtcId) {
+        let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
+            return;
+        };
+        tracing::info!("output {} no longer mirrors", surface.output.name());
+        surface.mirror_of = None;
+        surface.idle_frames = 0;
+        if surface.global.is_none() {
+            surface.global = Some(
+                surface
+                    .output
+                    .create_global::<BuntState>(&self.display_handle),
+            );
+        }
+    }
+
+    /// 덮개 스위치, 화면, 입력 장치, 설정으로 내장 화면을 끄거나 켜고 잠근다 (lid.rs). 덮개가 움직이거나, 화면이나
+    /// 입력 장치가 붙고 떨어지거나, 클램쉘 설정이 바뀔 때 부른다
+    pub(crate) fn update_lid(&mut self) {
+        let inputs = lid::Inputs {
+            closed: self.lid.closed,
+            external_display: self
+                .backend
+                .outputs
+                .values()
+                .any(|surface| !surface.builtin),
+            external_input: !self.lid.external_devices.is_empty(),
+            clamshell: self.prefs.clamshell.unwrap_or(true),
+        };
+        let outcome = lid::decide(inputs);
+        // 세션이 막 떠 입력 장치가 붙는 중이면 잠그는 결정을 미뤘다가 다시 정한다 (lid.rs의 SETTLE)
+        if let Some(until) = self.lid.defer(outcome, Instant::now()) {
+            if !self.lid.recheck_pending {
+                tracing::info!("lid: {inputs:?} -> waiting for the input devices before locking");
+                let token =
+                    self.loop_handle
+                        .insert_source(Timer::from_deadline(until), |_, _, state| {
+                            state.lid.recheck_pending = false;
+                            state.update_lid();
+                            TimeoutAction::Drop
+                        });
+                match token {
+                    Ok(_) => self.lid.recheck_pending = true,
+                    Err(err) => tracing::warn!("failed to wait for the lid: {}", err.error),
+                }
+            }
+            if self.lid.recheck_pending {
+                self.publish_clamshell();
+                return;
+            }
+        }
+        let change = self.lid.update(outcome);
+        if let Some(change) = change {
+            tracing::info!("lid: {inputs:?} -> {outcome:?}");
+            let builtin = self
+                .backend
+                .outputs
+                .iter()
+                .find(|(_, surface)| surface.builtin)
+                .map(|(crtc, _)| *crtc);
+            if let Some(crtc) = builtin {
+                self.set_output_power(crtc, change.builtin_on);
+            }
+            // 덮개를 닫는 순간 화면에 닿아 있던 손가락은 앱에서 거둔다
+            if !change.builtin_on {
+                self.cancel_touches();
+            }
+        }
+        // 바깥 화면이 붙거나 빠져도 다시 맞춘다: 꺼 둔 내장 화면이 혼자면 Space에 두고, 다른 화면이 있으면 뺀다
+        let settled = self.settle_dark_outputs();
+        if change.is_some() || settled {
+            self.apply_mirrors();
+            self.arrange_outputs();
+            self.refit_windows();
+            self.keep_pointer_on_screens();
+            self.queue_redraw_all();
+            self.publish_outputs();
+        }
+        if change.is_some_and(|change| change.lock) {
+            self.lock_screen("the lid is closed");
+        }
+        self.publish_clamshell();
+    }
+
+    /// 덮개로 화면을 끄거나 켠다. 끌 때는 CRTC를 끄고 그리지 않는다(Space의 처리는 settle_dark_outputs). 켤 때는
+    /// 다음 프레임이 CRTC를 켠다. 미러 복제본이던 화면은 미러를 끊어 두고, 켠 뒤 apply_mirrors가 되돌린다
+    fn set_output_power(&mut self, crtc: CrtcId, on: bool) {
+        let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
+            return;
+        };
+        if surface.off != on {
+            return;
+        }
+        surface.off = !on;
+        surface.idle_frames = 0;
+        let name = surface.output.name();
+        if on {
+            tracing::info!("output {name} turns on (lid)");
+            surface.first_frame_deadline = None;
+            return;
+        }
+        tracing::info!("output {name} turns off (lid)");
+        if let Some((token, _)) = surface.redraw_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        surface.mirror = None;
+        surface.mirror_of = None;
+        // 미루어 둔 페이지 플립은 버린다. 끄는 커밋은 smithay가 바로 한다
+        surface.frame_pending = false;
+        if let Err(err) = surface.compositor.clear() {
+            tracing::warn!("failed to turn off {name}: {err}");
+        }
+    }
+
+    /// 덮개로 끈 화면이 Space에 있어야 하는지 다시 맞춘다. 클램쉘로 쓰는 중이면 화면을 뺀 것처럼 Space에서 빼
+    /// (메뉴 막대, Dock, 창이 바깥 화면으로 간다), 아니면 어두운 채로 Space에 둔다. 켠 화면은 wl_output을 다시 알린다.
+    /// 바뀐 것이 있으면 true
+    ///
+    /// 잠그는 경우(바깥 입력 장치가 없거나 클램쉘을 껐다)에도 처음에는 빼서 막대와 Dock을 바깥 화면으로 옮겼다. 덮개를
+    /// 열면 다시 옮겨 와, 몇 초 사이에 셸의 레이어가 배율이 다른 화면을 오가며 GTK가 배치를 되풀이하다 그만두었고 그
+    /// 뒤 Dock이 눌리지 않았다(TB375FC, 2026-12-08). 잠긴 동안에는 쓸 수 없으므로 옮기지 않는다
+    fn settle_dark_outputs(&mut self) -> bool {
+        let mut changed = false;
+        let clamshell = self
+            .lid
+            .applied
+            .is_some_and(|outcome| outcome.is_clamshell());
+        let crtcs: Vec<CrtcId> = self.backend.outputs.keys().copied().collect();
+        for crtc in crtcs {
+            let others =
+                self.backend.outputs.iter().any(|(other, surface)| {
+                    *other != crtc && !surface.off && surface.global.is_some()
+                });
+            let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
+                continue;
+            };
+            let wanted = !surface.off || !others || !clamshell;
+            match (surface.global.is_some(), wanted) {
+                (false, true) if surface.mirror_of.is_none() => {
+                    surface.global = Some(
+                        surface
+                            .output
+                            .create_global::<BuntState>(&self.display_handle),
+                    );
+                    changed = true;
+                }
+                (true, false) => {
+                    let output = surface.output.clone();
+                    let global = surface.global.take();
+                    self.detach_output(&output);
+                    if let Some(global) = global {
+                        self.display_handle.remove_global::<BuntState>(global);
+                    }
+                    if self
+                        .screenshot_capture
+                        .as_ref()
+                        .is_some_and(|capture| capture.output == output)
+                    {
+                        self.screenshot_capture = None;
+                    }
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+
+    /// 덮개로 꺼 둔 화면 하나를 어두운 채로 Space에 돌려 놓는다. 마지막 켜진 화면이 빠지기 직전에 부른다
+    fn attach_dark_output(&mut self) {
+        let Some(surface) = self
+            .backend
+            .outputs
+            .values_mut()
+            .find(|surface| surface.off && surface.global.is_none())
+        else {
+            return;
+        };
+        let output = surface.output.clone();
+        surface.global = Some(output.create_global::<BuntState>(&self.display_handle));
+        let location = output.current_location();
+        self.space.map_output(&output, location);
+        tracing::info!("keeping {} in the layout while it is dark", output.name());
+    }
+
+    /// 덮개로 꺼서 그리지 않는 화면. 잠금 확인은 이 화면을 세지 않는다: 아무것도 보이지 않는다 (session_lock.rs)
+    pub(crate) fn dark_output_names(&self) -> Vec<String> {
+        self.backend
+            .outputs
+            .values()
+            .filter(|surface| surface.off)
+            .map(|surface| surface.output.name())
+            .collect()
+    }
+
+    /// 클램쉘 상태를 시스템 설정에 알린다
+    fn publish_clamshell(&self) {
+        let state = crate::dbus::Clamshell {
+            enabled: self.prefs.clamshell.unwrap_or(true),
+            available: self.lid.present,
+            lid_closed: self.lid.closed,
+            active: self
+                .lid
+                .applied
+                .is_some_and(|outcome| outcome.is_clamshell()),
+        };
+        if self.dbus.snapshot(|snapshot| snapshot.clamshell) != state {
+            self.dbus.update(|snapshot| snapshot.clamshell = state);
+            self.dbus.send(Command::ClamshellChanged);
+        }
+    }
+
+    /// 시스템 설정의 클램쉘 모드. 다음 로그인에도 쓴다
+    pub fn set_clamshell(&mut self, enabled: bool) {
+        self.prefs.clamshell = (!enabled).then_some(false);
+        self.prefs.save();
+        tracing::info!("clamshell mode {}", if enabled { "on" } else { "off" });
+        self.update_lid();
+        self.publish_clamshell();
+    }
+
+    /// 입력 장치가 붙었다: 덮개 스위치, 내장 장치(INTERNAL_PROPERTY), 바깥 키보드·포인터를 가린다 (lid.rs)
+    fn lid_device_added(&mut self, device: &InputDevice) {
+        use smithay::reexports::input::event::switch::Switch;
+        let name = device.sysname().to_owned();
+        if device.has_capability(DeviceCapability::Switch)
+            && device.switch_has_switch(Switch::Lid) == Ok(true)
+        {
+            tracing::info!("lid switch: {} ({name})", device.name());
+            self.lid.present = true;
+            self.lid.switch_added(Instant::now());
+            self.publish_clamshell();
+        }
+        // 안전: udev 장치는 libinput 장치(device)가 사는 동안 쓴다
+        let udev = unsafe { device.udev_device() };
+        let property = |key: &str| {
+            udev.as_ref()
+                .and_then(|udev| udev.property_value(key))
+                .is_some_and(|value| value == "1")
+        };
+        if property(lid::INTERNAL_PROPERTY) {
+            tracing::info!("internal input device: {} ({name})", device.name());
+            self.lid.internal_devices.push(name);
+            return;
+        }
+        // 전원 키·음량 키도 키보드 능력을 알린다. 글자판이 있는 키보드만 센다(udev의 ID_INPUT_KEYBOARD)
+        let keyboard =
+            device.has_capability(DeviceCapability::Keyboard) && property("ID_INPUT_KEYBOARD");
+        let pointer = device.has_capability(DeviceCapability::Pointer)
+            && !device.has_capability(DeviceCapability::Touch);
+        if keyboard || pointer {
+            tracing::info!("external input device: {} ({name})", device.name());
+            self.lid.external_devices.push(name);
+            self.update_lid();
+        }
+    }
+
+    fn lid_device_removed(&mut self, device: &InputDevice) {
+        let name = device.sysname();
+        self.lid.internal_devices.retain(|known| known != name);
+        let before = self.lid.external_devices.len();
+        self.lid.external_devices.retain(|known| known != name);
+        if self.lid.external_devices.len() != before {
+            self.update_lid();
+        }
+    }
+
+    /// 덮개 스위치를 받고, 덮개가 닫힌 동안 내장 장치의 입력을 버린다. 버렸으면 true. 떼는 이벤트(키·단추를 놓기,
+    /// 손가락 떼기, 제스처 끝)는 그대로 보낸다: 닫기 전에 누른 것이 눌린 채로 남지 않게 한다
+    fn lid_event(&mut self, event: &InputEvent<LibinputInputBackend>) -> bool {
+        use smithay::{
+            backend::input::{ButtonState, Event, KeyState, KeyboardKeyEvent, PointerButtonEvent},
+            reexports::input::event::switch::{Switch, SwitchState},
+        };
+        if let InputEvent::SwitchToggle { event } = event {
+            if event.switch() == Some(Switch::Lid) {
+                let closed = event.switch_state() == SwitchState::On;
+                tracing::info!("lid {}", if closed { "closed" } else { "opened" });
+                self.lid.present = true;
+                self.lid.closed = closed;
+                self.update_lid();
+            }
+            return true;
+        }
+        if !self.lid.blocks_internal_input() || self.lid.internal_devices.is_empty() {
+            return false;
+        }
+        let device = match event {
+            InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => event.device(),
+            InputEvent::PointerMotion { event } => event.device(),
+            InputEvent::PointerMotionAbsolute { event } => event.device(),
+            InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => {
+                event.device()
+            }
+            InputEvent::PointerAxis { event } => event.device(),
+            InputEvent::TouchDown { event } => event.device(),
+            InputEvent::TouchMotion { event } => event.device(),
+            // 제스처는 끝까지 버린다: 앱은 시작 없이 끝만 받으면 안 된다
+            InputEvent::GestureSwipeBegin { event } => event.device(),
+            InputEvent::GestureSwipeUpdate { event } => event.device(),
+            InputEvent::GestureSwipeEnd { event } => event.device(),
+            InputEvent::GesturePinchBegin { event } => event.device(),
+            InputEvent::GesturePinchUpdate { event } => event.device(),
+            InputEvent::GesturePinchEnd { event } => event.device(),
+            InputEvent::GestureHoldBegin { event } => event.device(),
+            InputEvent::GestureHoldEnd { event } => event.device(),
+            _ => return false,
+        };
+        let name = device.sysname();
+        self.lid.internal_devices.iter().any(|known| known == name)
+    }
+
+    /// 포인터가 놓인 화면이 복제본이 되어 어느 화면에도 없으면 가장 가까운 화면으로 옮긴다. 두면 다음에 움직일
+    /// 때까지 커서가 보이지 않는다
+    fn keep_pointer_on_screens(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let from = pointer.current_location();
+        let screens: Vec<(i32, i32, i32, i32)> = self
+            .space
+            .outputs()
+            .filter_map(|output| self.space.output_geometry(output))
+            .map(|geo| (geo.loc.x, geo.loc.y, geo.size.w, geo.size.h))
+            .collect();
+        let to = layout::clamp_motion(&screens, (from.x, from.y), (from.x, from.y));
+        if to != (from.x, from.y) {
+            let time = self.start_time.elapsed().as_millis() as u32;
+            self.pointer_moved(to.into(), time);
+        }
+    }
+
+    /// 미러 복제본을 그린다: 원본이 그려 둔 텍스처를 비율을 지켜 가운데에 두고 남는 곳은 검게 둔다 (mirror.rs).
+    /// 원본이 아직 그리지 않았으면 앞 화면(앞 세션의 마지막 화면)을 그대로 둔다. 원본이 텍스처를 바꾸면 다시 부른다
+    fn render_replica(&mut self, crtc: CrtcId, source: &str) {
+        let UdevData {
+            renderer,
+            outputs,
+            rendering,
+            ..
+        } = &mut self.backend;
+        let Some(screen) = outputs.get(&crtc).map(|surface| {
+            surface
+                .output
+                .current_transform()
+                .transform_size(WlMode::from(surface.mode).size)
+        }) else {
+            return;
+        };
+        let Some((element, locked)) = outputs
+            .values()
+            .find(|surface| surface.output.name() == source)
+            .and_then(|surface| surface.mirror.as_ref())
+            .filter(|capture| !capture.is_empty())
+            .map(|capture| (capture.element(screen), capture.locked()))
+        else {
+            return;
+        };
+        let Some(surface) = outputs.get_mut(&crtc) else {
+            return;
+        };
+        if surface.frame_pending {
+            return;
+        }
+        surface.first_frame_deadline = None;
+        let output = surface.output.clone();
+        let interval = surface.frame_interval(rendering.cpu_composited);
+        let elements = [Elements::Mirror(element)];
+        // 원본과 같은 셰이더로 그린다 (texture_shader.rs: Panfrost에서 큰 텍스처 좌표의 정밀도)
+        let elements = texture_shader::precise(renderer, &elements);
+        let rendered =
+            surface
+                .compositor
+                .render_frame(renderer, &elements, MIRROR_BARS, FrameFlags::DEFAULT);
+        // render_output과 같다: 렌더 펜스를 커밋에 실을 수 없는 드라이버에서는 다 그릴 때까지 기다린다
+        if let Ok(frame) = &rendered
+            && frame.needs_sync()
+            && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
+            && let Err(err) = primary.sync.wait()
+        {
+            tracing::warn!("failed to wait for rendering: {err:?}");
+        }
+        let queued = match rendered {
+            Ok(frame) => {
+                !frame.is_empty
+                    && match surface.compositor.queue_frame(()) {
+                        Ok(()) => true,
+                        Err(err) => {
+                            tracing::warn!("failed to queue a mirrored frame: {err:?}");
+                            false
+                        }
+                    }
+            }
+            Err(err) => {
+                tracing::warn!("failed to render a mirrored frame: {err:?}");
+                false
+            }
+        };
+        surface.frame_pending = queued;
+        surface.tried_at = Some(Instant::now());
+        if queued {
+            surface.rendered_at = surface.tried_at;
+            surface.idle_frames = 0;
+        } else {
+            surface.idle_frames = surface.idle_frames.saturating_add(1);
+        }
+        let idle_frames = surface.idle_frames;
+        // 잠긴 장면을 복제해 냈으면 잠금 확인이 이 화면도 센다 (session_lock.rs)
+        self.replica_frame_done(&output, locked, queued);
+        if !queued && (self.is_animating() || idle_frames < IDLE_AFTER) {
+            self.schedule_redraw_after(crtc, interval);
+        }
     }
 
     fn render_all(&mut self) {
@@ -1359,7 +2268,7 @@ impl BuntState {
         }
     }
 
-    fn frame_finish(&mut self, crtc: crtc::Handle) {
+    fn frame_finish(&mut self, crtc: CrtcId) {
         self.frame_floor_frame(crtc);
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
@@ -1383,7 +2292,7 @@ impl BuntState {
 
     /// 프레임이 화면에 나갔다: 프레임 바닥에 알린다. 사람이 방금 입력했거나 컴포지터 애니메이션이 도는 동안만
     /// 프레임을 지킨다 (frame_floor.rs)
-    fn frame_floor_frame(&mut self, crtc: crtc::Handle) {
+    fn frame_floor_frame(&mut self, crtc: CrtcId) {
         if self.backend.frame_floor.is_none() {
             return;
         }
@@ -1401,7 +2310,7 @@ impl BuntState {
         let Some(floor) = &mut self.backend.frame_floor else {
             return;
         };
-        let held = floor.frame(u64::from(u32::from(crtc)), refresh, now, interactive);
+        let held = floor.frame(crtc.key(), refresh, now, interactive);
         if !held || self.backend.frame_floor_timer.is_some() {
             return;
         }
@@ -1430,7 +2339,7 @@ impl BuntState {
 
     /// `delay` 뒤에 그 화면을 그린다. 그보다 이르게 잡아 둔 다시 그리기가 있으면 그것을 쓰고, 늦게 잡아 둔
     /// 것(가려진 창의 프레임 알림)은 앞당긴다
-    fn schedule_redraw_after(&mut self, crtc: crtc::Handle, delay: Duration) {
+    fn schedule_redraw_after(&mut self, crtc: CrtcId, delay: Duration) {
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
         };
@@ -1622,7 +2531,7 @@ impl BuntState {
     }
 
     /// 이 화면을 지금 그릴지 정한다. 기다리는 동안 앞 세션이 남긴 화면이나 부팅 화면이 그대로 있다
-    fn hold_decision(&mut self, crtc: crtc::Handle) -> Hold {
+    fn hold_decision(&mut self, crtc: CrtcId) -> Hold {
         let Some(output) = self
             .backend
             .outputs
@@ -1648,8 +2557,27 @@ impl BuntState {
         hold
     }
 
-    fn render_output(&mut self, crtc: crtc::Handle) {
+    fn render_output(&mut self, crtc: CrtcId) {
         if !self.backend.session.is_active() {
+            return;
+        }
+        // 덮개로 끈 화면은 그리지 않는다 (lid.rs). 다시 켤 때 첫 프레임이 CRTC를 켠다
+        if self
+            .backend
+            .outputs
+            .get(&crtc)
+            .is_none_or(|surface| surface.off)
+        {
+            return;
+        }
+        // 미러 복제본은 원본이 그려 둔 텍스처만 낸다 (mirror.rs)
+        if let Some(source) = self
+            .backend
+            .outputs
+            .get(&crtc)
+            .and_then(|surface| surface.mirror_of.clone())
+        {
+            self.render_replica(crtc, &source);
             return;
         }
         match self.hold_decision(crtc) {
@@ -1715,6 +2643,9 @@ impl BuntState {
         };
         // 끌기 아이콘의 자리 (dnd.rs). 아래에서 backend를 빌리기 전에 읽는다
         let dnd_icon = self.dnd_icon_place();
+        // 이 화면을 복제하는 화면 (mirror.rs). 있으면 장면을 텍스처에도 그리고, 바뀌었으면 그 화면들을 다시 그린다
+        let replicas = self.replicas_of(crtc);
+        let primary_card = self.backend.primary;
 
         let UdevData {
             renderer,
@@ -1839,6 +2770,8 @@ impl BuntState {
             .session_lock
             .scene(renderer, &output, output_geo.size, scale);
         let locked = lock_scene.is_some();
+        // 미러 텍스처가 어떤 장면을 담는지 (잠금 확인이 복제본까지 세게 한다, session_lock.rs)
+        let mirror_lock = self.session_lock.drawing_lock_screen(&output);
         elements.extend(lock_scene.into_iter().flatten());
         // 최소화 효과 (minimize.rs): 창과 막대 위. 잠긴 동안에는 그리지 않는다
         if !locked {
@@ -1925,6 +2858,36 @@ impl BuntState {
             let scene: Vec<&Elements> = elements.iter().collect();
             recording.capture(renderer, &scene);
         }
+        // 미러링 (mirror.rs): 이 화면을 복제하는 화면이 있으면 커서까지 넣은 같은 장면을 텍스처에 그린다. 화면
+        // 기록과 같은 자리, 같은 방식이고 바뀐 곳만 다시 그린다. 복제본이 없으면 텍스처를 버린다
+        let mut mirrored = false;
+        if replicas.is_empty() {
+            surface.mirror = None;
+        } else {
+            let size = output
+                .current_transform()
+                .transform_size(WlMode::from(surface.mode).size);
+            if !surface
+                .mirror
+                .as_ref()
+                .is_some_and(|capture| capture.fits(size, scale.x))
+            {
+                surface.mirror = Capture::new(renderer, size, scale.x)
+                    .inspect_err(|err| tracing::warn!("failed to set up mirroring: {err}"))
+                    .ok();
+            }
+            if let Some(capture) = &mut surface.mirror {
+                let scene: Vec<&Elements> = elements.iter().collect();
+                match capture.draw(renderer, &scene, CLEAR_COLOR, mirror_lock) {
+                    Ok(changed) => mirrored = changed,
+                    Err(err) => {
+                        // 다음 프레임에 텍스처를 새로 만든다
+                        tracing::warn!("failed to draw the mirrored scene: {err}");
+                        surface.mirror = None;
+                    }
+                }
+            }
+        }
 
         let elements = texture_shader::precise(renderer, &elements);
 
@@ -1936,9 +2899,10 @@ impl BuntState {
             .render_frame(renderer, &elements, CLEAR_COLOR, flags);
         // 렌더 펜스를 커밋에 실을 수 없으면(simpledrm처럼 DRM syncobj가 없는 드라이버) 커널이 렌더링을
         // 기다려 주지 않는다. llvmpipe는 스레드에서 그리고 simpledrm은 커밋 때 버퍼를 화면으로 한 번 복사하므로,
-        // 기다리지 않으면 덜 그린 버퍼가 화면에 남는다
+        // 기다리지 않으면 덜 그린 버퍼가 화면에 남는다. 다른 화면 장치(EVDI)도 기다린다: 펜스를 받아도 커밋 때
+        // 기다리지 않고 버퍼를 CPU로 읽어 간다
         if let Ok(frame) = &rendered
-            && frame.needs_sync()
+            && (frame.needs_sync() || crtc.card != primary_card)
             && let PrimaryPlaneElement::Swapchain(primary) = &frame.primary_element
             && let Err(err) = primary.sync.wait()
         {
@@ -1983,6 +2947,11 @@ impl BuntState {
         }
         // 잠긴 장면을 모든 화면에 낸 뒤에야 잠금 화면에 잠겼다고 알린다 (session_lock.rs)
         self.lock_frame_done(&output, queued);
+        if mirrored {
+            for replica in &replicas {
+                self.queue_redraw(*replica);
+            }
+        }
         if let Some((clipboard, image)) = screenshot {
             self.screenshot_taken(clipboard, image);
         }
@@ -2093,10 +3062,11 @@ impl BuntState {
 
 impl Config {
     /// 출력 모드 크기(물리 픽셀)의 그라데이션 배경화면
-    fn wallpaper_buffer(&self, mode: WlMode) -> MemoryRenderBuffer {
+    /// 화면의 배경화면. 돌린 화면(`transform`)은 보이는 방향의 위에서 아래로 그라데이션을 그린다
+    fn wallpaper_buffer(&self, mode: WlMode, transform: Transform) -> MemoryRenderBuffer {
         let top = parse_hex_color(&self.wallpaper.top).unwrap_or(FALLBACK_TOP);
         let bottom = parse_hex_color(&self.wallpaper.bottom).unwrap_or(FALLBACK_BOTTOM);
-        render::wallpaper(top, bottom, mode.size)
+        render::wallpaper(top, bottom, transform.transform_size(mode.size))
     }
 }
 
@@ -2203,6 +3173,60 @@ fn nearest_scale(scales: &[f64], scale: f64) -> f64 {
 }
 
 /// 이 카드 노드(`/dev/dri/cardN`)에 커넥터가 있는지. 커널은 sysfs의 `cardN/cardN-<커넥터>`로 알린다. 장치를 열지 않고 본다
+/// 모니터를 시계 방향으로 `degrees`만큼 돌렸을 때 출력의 회전. Wayland의 출력 회전은 화면 내용을 반시계 방향으로
+/// 돌리는 각도라 같은 숫자다: 시계 방향으로 90° 세운 모니터는 패널의 왼쪽 끝이 위가 되므로, 내용을 반시계 방향으로
+/// 90° 돌려 그 끝에 내용의 위를 둔다. 없는 각도는 표준
+fn rotation_transform(degrees: u32) -> Transform {
+    match degrees {
+        90 => Transform::_90,
+        180 => Transform::_180,
+        270 => Transform::_270,
+        _ => Transform::Normal,
+    }
+}
+
+/// `rotation_transform`의 반대. 뒤집힌 회전(시스템 설정에서 고를 수 없다)은 뒤집기를 뺀 각도
+fn transform_degrees(transform: Transform) -> u32 {
+    match transform {
+        Transform::_90 | Transform::Flipped90 => 90,
+        Transform::_180 | Transform::Flipped180 => 180,
+        Transform::_270 | Transform::Flipped270 => 270,
+        Transform::Normal | Transform::Flipped => 0,
+    }
+}
+
+/// 장치 노드의 이름 (/dev/dri/card2 → card2)
+fn card_name(card: &Path) -> String {
+    card.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// 렌더러가 없는 USB 화면 장치인가 (USB_DISPLAY_DRIVERS)
+fn is_usb_display(card: &Path) -> bool {
+    is_usb_display_in(Path::new("/sys/class/drm"), card)
+}
+
+fn is_usb_display_in(class_drm: &Path, card: &Path) -> bool {
+    let driver = std::fs::read_link(class_drm.join(card_name(card)).join("device/driver"));
+    driver.is_ok_and(|driver| {
+        driver
+            .file_name()
+            .is_some_and(|name| USB_DISPLAY_DRIVERS.iter().any(|usb| name == *usb))
+    })
+}
+
+/// 출력 이름. 커넥터 이름(DP-1)은 장치마다 따로 매기므로, 다른 장치의 출력이 이미 그 이름을 쓰면 장치 이름을
+/// 붙인다(DP-1-card2). 설정(화면 배치, 배율, 미러)이 출력 이름으로 기억하므로 이름이 겹치면 안 된다
+fn unique_output_name(name: String, card: &str, taken: impl IntoIterator<Item = String>) -> String {
+    let taken: Vec<String> = taken.into_iter().collect();
+    if taken.contains(&name) {
+        format!("{name}-{card}")
+    } else {
+        name
+    }
+}
+
 fn has_connectors(card: &Path) -> bool {
     has_connectors_in(Path::new("/sys/class/drm"), card)
 }
@@ -2366,7 +3390,7 @@ impl BuntState {
         }
     }
 
-    fn queue_redraw(&mut self, crtc: crtc::Handle) {
+    fn queue_redraw(&mut self, crtc: CrtcId) {
         let cpu_composited = self.backend.rendering.cpu_composited;
         let Some(surface) = self.backend.outputs.get_mut(&crtc) else {
             return;
@@ -2511,6 +3535,104 @@ mod tests {
         assert!(!has_connectors_in(&sys, Path::new("/dev/dri/card1")));
         assert!(!has_connectors_in(&sys, Path::new("/dev/dri/card9")));
         std::fs::remove_dir_all(&sys).unwrap();
+    }
+
+    #[test]
+    fn a_usb_display_is_never_the_main_card() {
+        let sys = std::env::temp_dir().join(format!("bunt-comp-usb-drm-{}", std::process::id()));
+        let drivers = sys.join("bus");
+        for driver in ["mediatek-drm", "evdi", "udl", "gud", "evdi-like"] {
+            std::fs::create_dir_all(drivers.join(driver)).unwrap();
+        }
+        // sysfs처럼 카드의 device/driver가 드라이버 폴더를 가리킨다
+        let card = |name: &str, driver: &str| {
+            std::fs::create_dir_all(sys.join(name).join("device")).unwrap();
+            std::os::unix::fs::symlink(drivers.join(driver), sys.join(name).join("device/driver"))
+                .unwrap();
+        };
+        card("card1", "mediatek-drm");
+        card("card2", "evdi");
+        card("card3", "udl");
+        card("card4", "gud");
+        card("card5", "evdi-like");
+        assert!(!is_usb_display_in(&sys, Path::new("/dev/dri/card1")));
+        assert!(is_usb_display_in(&sys, Path::new("/dev/dri/card2")));
+        assert!(is_usb_display_in(&sys, Path::new("/dev/dri/card3")));
+        assert!(is_usb_display_in(&sys, Path::new("/dev/dri/card4")));
+        // 이름이 앞부분만 같은 드라이버와, 드라이버를 모르는 카드(없는 카드)는 USB 화면 장치가 아니다
+        assert!(!is_usb_display_in(&sys, Path::new("/dev/dri/card5")));
+        assert!(!is_usb_display_in(&sys, Path::new("/dev/dri/card9")));
+        std::fs::remove_dir_all(&sys).unwrap();
+    }
+
+    #[test]
+    fn rotations_map_to_output_transforms_and_back() {
+        for degrees in ROTATIONS {
+            assert_eq!(transform_degrees(rotation_transform(degrees)), degrees);
+        }
+        // 시계 방향으로 90° 세운 모니터: 내용의 위가 패널의 왼쪽 끝으로 간다(반시계 방향 90°)
+        assert_eq!(rotation_transform(90), Transform::_90);
+        assert_eq!(rotation_transform(270), Transform::_270);
+        // 고를 수 없는 각도는 표준
+        assert_eq!(rotation_transform(45), Transform::Normal);
+        assert_eq!(rotation_transform(360), Transform::Normal);
+        // 세운 화면은 논리 크기의 가로세로가 바뀐다 (배치 판과 배경화면이 이 크기를 쓴다)
+        let size: Size<i32, Physical> = (1920, 1080).into();
+        assert_eq!(
+            rotation_transform(90).transform_size(size),
+            (1080, 1920).into()
+        );
+        assert_eq!(rotation_transform(180).transform_size(size), size);
+        assert_eq!(transform_degrees(Transform::Flipped270), 270);
+    }
+
+    #[test]
+    fn output_names_stay_unique_across_cards() {
+        let taken = || ["DSI-1".to_owned(), "DP-1".to_owned()];
+        // 겹치지 않으면 커넥터 이름 그대로 (설정에 저장된 이름이 바뀌지 않는다)
+        assert_eq!(
+            unique_output_name("DVI-I-1".into(), "card2", taken()),
+            "DVI-I-1"
+        );
+        assert_eq!(unique_output_name("DP-2".into(), "card2", taken()), "DP-2");
+        // 다른 장치에 같은 이름이 있으면 장치 이름을 붙인다
+        assert_eq!(
+            unique_output_name("DP-1".into(), "card2", taken()),
+            "DP-1-card2"
+        );
+        assert_eq!(
+            unique_output_name("DP-1".into(), "card2", Vec::new()),
+            "DP-1"
+        );
+        assert_eq!(card_name(Path::new("/dev/dri/card2")), "card2");
+    }
+
+    #[test]
+    fn crtcs_of_different_cards_are_different_outputs() {
+        let handle =
+            |raw: u32| -> crtc::Handle { smithay::reexports::drm::control::from_u32(raw).unwrap() };
+        let main = CrtcId {
+            card: 0xe201,
+            handle: handle(80),
+        };
+        // DisplayLink의 EVDI도 CRTC 번호를 1부터 매기므로 주 장치의 번호와 겹칠 수 있다
+        let usb = CrtcId {
+            card: 0xe202,
+            handle: handle(80),
+        };
+        assert_ne!(main, usb);
+        assert_ne!(main.key(), usb.key());
+        let mut outputs = HashMap::new();
+        outputs.insert(main, "DSI-1");
+        outputs.insert(usb, "DVI-I-1");
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[&usb], "DVI-I-1");
+        // 같은 장치의 다른 CRTC도 다르다
+        let other = CrtcId {
+            card: 0xe201,
+            handle: handle(81),
+        };
+        assert_ne!(main.key(), other.key());
     }
 
     #[test]

@@ -337,6 +337,24 @@ display-resolution = { $width } × { $height }
 display-resolution-preferred = { $width } × { $height } (권장)
 display-refresh = 주사율
 display-refresh-value = { $refresh } Hz
+# 회전: 모니터를 시계 방향으로 돌린 각도를 고른다. 돌린 뒤 「유지」를 누르지 않으면 되돌린다
+display-rotation = 회전
+display-rotation-standard = 표준
+display-rotation-degrees = { $degrees }°
+display-keep-title = 이 디스플레이 설정을 유지하겠습니까?
+display-keep-rotated =
+    { $name }{ $final ->
+        [yes] 을
+       *[no] 를
+    } { $degrees }°로 돌렸습니다.
+display-keep-standard =
+    { $name }{ $final ->
+        [yes] 을
+       *[no] 를
+    } 표준 방향으로 돌렸습니다.
+display-keep-countdown = { $seconds }초 후에 이전 설정으로 되돌립니다.
+display-keep-revert = 되돌리기
+display-keep = 유지
 display-brightness = 밝기
 display-error = 디스플레이 설정을 바꾸지 못했습니다: { $error }
 display-unavailable-title = 디스플레이 설정을 사용할 수 없습니다
@@ -348,8 +366,32 @@ display-arrange-done = 완료
 display-use-as = 다음으로 사용
 display-use-main = 주 디스플레이
 display-use-extended = 확장 디스플레이
+# 미러링: 한 디스플레이가 다른 디스플레이의 화면을 그대로 보인다. $final은 이름의 마지막 글자에 받침이 있으면 yes
+display-use-mirror = { $name } 미러링
+display-mirroring =
+    { $name }{ $final ->
+        [yes] 을
+       *[no] 를
+    } 미러링하는 중
+display-mirror-caption =
+    { $replica }{ $replica-final ->
+        [yes] 이
+       *[no] 가
+    } { $source }{ $source-final ->
+        [yes] 을
+       *[no] 를
+    } 미러링하는 중
+display-mirror-title = 미러링
+display-mirrored-by = { $name }에서 이 디스플레이를 미러링하고 있습니다.
+display-stop-mirroring = 미러링 중지
+display-mirror-size =
+    미러링하는 동안 화면 크기는 { $name }{ $final ->
+        [yes] 을
+       *[no] 를
+    } 따릅니다.
+display-mirror-description = { $name }의 화면을 비율을 지켜 가운데에 보이고, 남는 곳은 검게 둡니다.
 display-clamshell = 클램쉘 모드
-display-clamshell-description = 다음 업데이트에서 지원
+display-clamshell-description = 덮개를 닫아도 바깥 디스플레이로 계속 씁니다. 바깥 키보드나 마우스가 있어야 합니다.
 display-size = 화면 크기
 
 keyboard-description = 키 반복과 입력 소스(한글, 영문 등)를 바꿉니다.

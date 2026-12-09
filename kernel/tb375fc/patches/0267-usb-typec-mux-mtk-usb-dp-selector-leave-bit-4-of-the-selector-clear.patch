@@ -1,0 +1,47 @@
+From: buntOS contributors
+Subject: [PATCH] usb: typec: mux: mtk-usb-dp-selector: leave bit 4 of the selector clear
+
+The selector wrote 0x13 to its low bits for the USB path. With bit 4 set
+the CPU reads the IPPC of the USB controller (0x11203e00) as zeros, and
+its writes go nowhere: mtu3 found IP version 0x1007 at boot, the IPPC
+went dark the moment this driver wrote 0x13 (6.7 s into the boot), and
+it came back when the bit was cleared. Without the IPPC the controller
+cannot switch to host, so nothing behind the port was seen as a host:
+a dock's hubs, a DisplayLink chip, an Ethernet adapter. Writing the
+low bits one at a time on the device, only bit 4 hid the IPPC; bits 0
+and 1 did not.
+
+Set 0x03 for the USB path. With it, and the controller switched to host,
+the dock's devices enumerated at once.
+
+---
+diff --git a/drivers/usb/typec/mux/mtk-usb-dp-selector.c b/drivers/usb/typec/mux/mtk-usb-dp-selector.c
+--- a/drivers/usb/typec/mux/mtk-usb-dp-selector.c
++++ b/drivers/usb/typec/mux/mtk-usb-dp-selector.c
+@@ -11,9 +11,13 @@
+  * mode switch it gives all four lanes to DisplayPort for pin assignments C and
+  * E, and two of them for D, where USB 3 keeps the other two.
+  *
+- * No documentation is public. The values are those the vendor kernel writes on
+- * the same device (register version 2): 0x13 for the USB path, bit 18 for a
+- * reversed plug (bit 11 on version 1), bit 19 for four DisplayPort lanes.
++ * No documentation is public. Bit 18 marks a reversed plug (bit 11 on version
++ * 1) and bit 19 four DisplayPort lanes, as in the vendor kernel. Of the low bits
++ * the USB path sets 0 and 1. Bit 4 is left clear: with it set the CPU reads the
++ * IPPC of the USB controller (0x11203e00) as zeros and its writes go nowhere, so
++ * the controller can no longer switch to host and a hub behind the port was
++ * never seen (read on the device: the IPPC went dark the moment this driver
++ * wrote 0x13, and back with 0x03).
+  */
+ #include <linux/bits.h>
+ #include <linux/io.h>
+@@ -24,7 +28,8 @@
+ #include <linux/usb/typec_dp.h>
+ #include <linux/usb/typec_mux.h>
+ 
+-#define UDS_USB_PATH	0x13
++#define UDS_USB_PATH	0x03
++/* Bit 4 is cleared with the others: it hides the IPPC of the USB controller */
+ #define UDS_USB_MASK	GENMASK(4, 0)
+ #define UDS_FLIP	BIT(18)
+ #define UDS_DP_4LANE	BIT(19)

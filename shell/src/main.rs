@@ -101,6 +101,11 @@ fn main() -> glib::ExitCode {
         let config = Config::load();
         let tr = Rc::new(Translations::load(TRANSLATIONS));
         load_style();
+        // 화면이 붙거나 빠지면 떠 있는 메뉴를 닫는다. gtk4-layer-shell이 레이어 창을 다시 띄우기 전에 닫아야 하므로
+        // 레이어 창을 만들기 전에 듣기 시작한다 (popups.rs)
+        if let Some(display) = gtk::gdk::Display::default() {
+            popups::close_on_monitor_changes(&display);
+        }
         // 터치 모드면 창에 touch 클래스를 단다. 창을 만들기 전에 불러 뒤에 뜨는 창도 모두 따르게 한다
         input_mode::follow();
         let toplevels =

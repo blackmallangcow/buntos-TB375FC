@@ -237,6 +237,7 @@ impl PointerGrab<BuntState> for MoveSurfaceGrab {
             &self.window,
             self.initial_window_location,
             event.location - self.start_data.location,
+            event.location,
         );
     }
 
@@ -282,6 +283,7 @@ impl TouchGrab<BuntState> for TouchMoveSurfaceGrab {
             &self.window,
             self.initial_window_location,
             event.location - self.start_data.location,
+            event.location,
         );
     }
 
@@ -291,14 +293,16 @@ impl TouchGrab<BuntState> for TouchMoveSurfaceGrab {
 }
 
 /// 창을 처음 자리(`initial`)에서 끈 만큼(`delta`) 옮긴다. 포인터와 손가락의 옮기기가 함께 쓴다. 전에는
-/// MoveSurfaceGrab::motion 안에 있었다
+/// MoveSurfaceGrab::motion 안에 있었다. `at`은 끄는 포인터나 손가락의 자리다: 그랩 안에서는 포인터의 자리를 다시 읽지
+/// 않는다(state.rs의 window_top)
 fn drag_window(
     data: &mut BuntState,
     window: &Window,
     initial: Point<i32, Logical>,
     delta: Point<f64, Logical>,
+    at: Point<f64, Logical>,
 ) {
-    let location = dragged_location(initial, delta, data.window_top());
+    let location = dragged_location(initial, delta, data.window_top(at));
     data.space.map_element(window.clone(), location, true);
 }
 
@@ -373,8 +377,8 @@ impl Resize {
         })
     }
 
-    /// 누른 자리에서 `delta`만큼 끌었을 때의 크기를 창에 청한다
-    fn update(&mut self, data: &BuntState, delta: Point<f64, Logical>) {
+    /// 누른 자리에서 `delta`만큼 끌었을 때의 크기를 창에 청한다. `at`은 끄는 포인터나 손가락의 자리다
+    fn update(&mut self, data: &BuntState, delta: Point<f64, Logical>, at: Point<f64, Logical>) {
         let Some(toplevel) = self.window.toplevel() else {
             return;
         };
@@ -388,7 +392,7 @@ impl Resize {
             self.edges,
             delta,
             limits,
-            data.window_top(),
+            data.window_top(at),
         );
         toplevel.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Resizing);
@@ -486,8 +490,11 @@ impl PointerGrab<BuntState> for ResizeSurfaceGrab {
         event: &MotionEvent,
     ) {
         handle.motion(data, None, event);
-        self.resize
-            .update(data, event.location - self.start_data.location);
+        self.resize.update(
+            data,
+            event.location - self.start_data.location,
+            event.location,
+        );
     }
 
     fn button(
@@ -544,8 +551,11 @@ impl TouchGrab<BuntState> for TouchResizeSurfaceGrab {
             handle.motion(data, focus, event, seq);
             return;
         }
-        self.resize
-            .update(data, event.location - self.start_data.location);
+        self.resize.update(
+            data,
+            event.location - self.start_data.location,
+            event.location,
+        );
     }
 
     forward_other_touch_events!();

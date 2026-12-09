@@ -185,6 +185,8 @@ pub struct BuntState {
     pub caps_timer: Option<RegistrationToken>,
     /// 붙어 있는 키보드의 종류. 지구본 키를 ⌘로 쓰는 키보드를 가린다 (keyboard_kind.rs)
     pub keyboard_kinds: crate::keyboard_kind::KeyboardKinds,
+    /// 덮개와 클램쉘 모드 (lid.rs)
+    pub lid: crate::lid::Lid,
     /// 수정 키만 누르는 중 (⌃⇧ 같은 조합 단축키)
     pub modifier_chord: Option<ModifierChord>,
     /// 키 처리가 끝난 뒤 할 수정 키 조합 단축키
@@ -400,6 +402,7 @@ impl BuntState {
             caps_key: crate::caps_lock::CapsKey::default(),
             caps_timer: None,
             keyboard_kinds: crate::keyboard_kind::KeyboardKinds::default(),
+            lid: crate::lid::Lid::default(),
             modifier_chord: None,
             chord_hit: None,
             keyboard_shortcuts_inhibit_state,
@@ -920,12 +923,15 @@ impl BuntState {
     }
 
     /// 창을 옮기거나 크기를 바꿀 때 창의 위쪽 끝이 올라갈 수 있는 가장 높은 곳 (메뉴 막대 아래 끝.
-    /// 메뉴 막대가 늘 숨으면 화면 위 끝). 포인터가 있는 화면의 것이다: 화면마다 메뉴 막대가 있다
-    pub fn window_top(&self) -> Option<i32> {
-        let pointer = self.seat.get_pointer()?.current_location();
+    /// 메뉴 막대가 늘 숨으면 화면 위 끝). 끄는 포인터나 손가락이 있는 화면(`at`)의 것이다: 화면마다 메뉴 막대가 있다.
+    ///
+    /// 자리는 부르는 쪽이 넘긴다. 전에는 여기서 포인터의 지금 자리를 읽었는데, 마우스로 창을 끄는 그랩(grabs.rs의
+    /// MoveSurfaceGrab, ResizeSurfaceGrab)은 smithay가 포인터의 잠금을 쥔 채 부르므로 같은 잠금을 다시 기다려
+    /// 컴포지터가 멈췄다(TB375FC, 2026-12-08: 터치패드로 창을 끌자 화면·마우스·터치가 모두 멈춤)
+    pub fn window_top(&self, at: Point<f64, Logical>) -> Option<i32> {
         let output = self
             .space
-            .output_under(pointer)
+            .output_under(at)
             .next()
             .or_else(|| self.space.outputs().next())?
             .clone();
@@ -2472,7 +2478,10 @@ impl BuntState {
             } => self.set_output_mode(&name, width, height, refresh),
             Request::OutputScale { name, scale } => self.set_output_scale(&name, scale),
             Request::OutputPosition { name, x, y } => self.set_output_position(&name, x, y),
+            Request::OutputRotation { name, degrees } => self.set_output_rotation(&name, degrees),
             Request::PrimaryOutput { name } => self.set_primary_output(&name),
+            Request::OutputMirror { name, source } => self.set_output_mirror(&name, &source),
+            Request::Clamshell(enabled) => self.set_clamshell(enabled),
             Request::KeyboardRepeat { delay, rate } => self.set_keyboard_repeat(delay, rate),
             Request::ToggleCapsLock => self.toggle_caps_lock(),
             Request::Panels(panels) => self.set_panels(panels),

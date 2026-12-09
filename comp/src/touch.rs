@@ -33,7 +33,7 @@ use smithay::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_server::{Resource, protocol::wl_surface::WlSurface},
     },
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform},
     wayland::shell::xdg::ToplevelSurface,
 };
 
@@ -87,6 +87,12 @@ pub fn to_global(
     let x = local.x.clamp(0.0, f64::from(output.size.w - 1).max(0.0));
     let y = local.y.clamp(0.0, f64::from(output.size.h - 1).max(0.0));
     Point::from((x, y)) + output.loc.to_f64()
+}
+
+/// 화면의 물리 픽셀 크기 (보이는 방향)
+fn visible_pixels(output: &Output) -> Option<Size<i32, Physical>> {
+    let mode = output.current_mode()?;
+    Some(output.current_transform().transform_size(mode.size))
 }
 
 /// 기기에 붙은 화면(eDP, DSI, LVDS)인지
@@ -744,11 +750,44 @@ impl BuntState {
         &self,
         event: &E,
     ) -> Option<Point<f64, Logical>> {
+        // 기기에 붙은 화면이 미러 복제본이면(mirror.rs) 그 화면은 Space 밖에 있다. 손가락이 닿은 곳을 복제본에
+        // 보이는 원본 장면의 자리로 옮긴다. 전에는 첫 화면(원본)으로 가서, 비율이 다르면 닿은 곳과 다른 곳을 눌렀다
+        if let Some((replica, source)) = self.builtin_replica() {
+            return self.mirrored_touch_location::<I, E>(event, &replica, &source);
+        }
         let output = self.touch_output()?;
         let geo = self.space.output_geometry(&output)?;
         let transform = output.current_transform();
         let device = event.position_transformed(native_size(transform, geo.size));
         Some(to_global(device, transform, geo))
+    }
+
+    /// 미러 복제본(`replica`)에 닿은 자리를 원본 화면(`source`)의 전역 논리 좌표로 바꾼다. 복제본은 원본을 비율을
+    /// 지켜 가운데에 보이므로(mirror::fit) 그 셈을 거꾸로 푼다. 검은 띠에 닿으면 원본의 가장자리로 둔다
+    fn mirrored_touch_location<I: InputBackend, E: AbsolutePositionEvent<I>>(
+        &self,
+        event: &E,
+        replica: &Output,
+        source: &Output,
+    ) -> Option<Point<f64, Logical>> {
+        let replica_size = visible_pixels(replica)?;
+        let source_size = visible_pixels(source)?;
+        let source_geo = self.space.output_geometry(source)?;
+        // 패널 본디 방향의 장치 좌표를 복제본에 보이는 방향의 픽셀로 (to_global과 같은 셈, 배율 1)
+        let transform = replica.current_transform();
+        let screen: Size<i32, Logical> = (replica_size.w, replica_size.h).into();
+        let device = event.position_transformed(native_size(transform, screen));
+        let local = to_global(device, transform, Rectangle::from_size(screen));
+        let at: Point<f64, Physical> = (
+            local.x / f64::from(screen.w.max(1)),
+            local.y / f64::from(screen.h.max(1)),
+        )
+            .into();
+        let on_source = crate::mirror::to_source(at, source_size, replica_size);
+        let last = |size: i32| f64::from(size - 1).max(0.0);
+        let x = (on_source.x * f64::from(source_geo.size.w)).clamp(0.0, last(source_geo.size.w));
+        let y = (on_source.y * f64::from(source_geo.size.h)).clamp(0.0, last(source_geo.size.h));
+        Some(Point::from((x, y)) + source_geo.loc.to_f64())
     }
 
     /// 터치 화면이 붙은 화면: 기기에 붙은 화면이 먼저고, 없으면(QEMU) 첫 화면이다(smithay anvil과 같다). 장치마다 화면을
@@ -1090,6 +1129,15 @@ impl BuntState {
 
     /// 손가락이 열린 팝업 메뉴 밖(다른 앱의 표면이나 빈 곳)을 눌렀으면 메뉴를 모두 닫는다. 포인터로 밖을 누를 때 smithay의
     /// PopupPointerGrab이 하는 것과 같다. 같은 앱의 표면(메뉴 막대의 다른 항목 등)을 누르면 그 앱이 정하게 둔다
+    /// 손가락으로 연 메뉴의 잡기를 끝내고 메뉴를 닫는다(popup_done). 잠글 때 부른다 (session_lock.rs의 close_all_menus)
+    pub(crate) fn end_touch_menu_grab(&mut self) {
+        if let Some(mut grab) = self.touch.popup_grab.take()
+            && !grab.has_ended()
+        {
+            grab.ungrab(PopupUngrabStrategy::All);
+        }
+    }
+
     fn close_menus_outside(&mut self, touched: Option<&WlSurface>) {
         let Some(mut grab) = self.touch.popup_grab.take() else {
             return;

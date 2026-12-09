@@ -721,6 +721,14 @@ window.touch switch {
   font-size: 10px;
 }
 
+/* 미러링되는 원본 썸네일의 오른쪽 위 표시 (복제본은 그 뒤에 겹쳐 그린다) */
+.arrangement-mirror-badge {
+  border-radius: 10px;
+  background: var(--content-bg);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2);
+  color: var(--accent);
+}
+
 .arrangement-sheet-canvas {
   border-radius: 10px;
   background: var(--control-bg);

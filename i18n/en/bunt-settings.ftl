@@ -343,6 +343,19 @@ display-resolution = { $width } × { $height }
 display-resolution-preferred = { $width } × { $height } (Recommended)
 display-refresh = Refresh Rate
 display-refresh-value = { $refresh } Hz
+display-rotation = Rotation
+display-rotation-standard = Standard
+display-rotation-degrees = { $degrees }°
+display-keep-title = Keep these display settings?
+display-keep-rotated = { $name } was rotated { $degrees }°.
+display-keep-standard = { $name } was turned back to the standard orientation.
+display-keep-countdown =
+    { $seconds ->
+        [one] Reverting to the previous settings in 1 second.
+       *[other] Reverting to the previous settings in { $seconds } seconds.
+    }
+display-keep-revert = Revert
+display-keep = Keep
 display-brightness = Brightness
 display-error = Could not change the display settings: { $error }
 display-unavailable-title = Display Settings Are Unavailable
@@ -354,8 +367,17 @@ display-arrange-done = Done
 display-use-as = Use as
 display-use-main = Main display
 display-use-extended = Extended display
+# Mirroring: one display shows the screen of another. $final is only used by languages that need it
+display-use-mirror = Mirror for { $name }
+display-mirroring = Mirroring { $name }
+display-mirror-caption = { $replica } is mirroring { $source }
+display-mirror-title = Mirroring
+display-mirrored-by = { $name } is mirroring this display.
+display-stop-mirroring = Stop Mirroring
+display-mirror-size = While mirroring, the display size follows { $name }.
+display-mirror-description = Shows the screen of { $name } centered in its own proportions, with black bars in the space left over.
 display-clamshell = Clamshell Mode
-display-clamshell-description = Coming in a future update
+display-clamshell-description = Keep using the external display with the lid closed. Needs an external keyboard or mouse.
 display-size = Display Size
 
 keyboard-description = Change key repeat and input sources (Korean, English, and more).

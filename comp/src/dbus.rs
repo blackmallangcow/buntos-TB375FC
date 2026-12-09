@@ -100,6 +100,25 @@ pub struct OutputInfo {
     pub logical_height: i32,
     /// 메뉴 막대, Dock, 새 창이 놓이는 화면
     pub primary: bool,
+    /// 이 화면이 복제하는 원본 화면의 이름 (mirror.rs). 미러가 아니면 빈 문자열. 복제본의 x·y는 원본의 자리다
+    pub mirror_of: String,
+    /// 화면이 켜져 있다. 덮개를 닫아 끈 내장 화면은 거짓이다 (lid.rs)
+    pub active: bool,
+    /// 회전: 모니터를 시계 방향으로 돌린 각도 (0, 90, 180, 270). 돌린 화면의 logical_width·logical_height는 가로세로가
+    /// 바뀐 크기다
+    pub rotation: u32,
+}
+
+/// 클램쉘 모드의 상태 (lid.rs, GetClamshell)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Clamshell {
+    /// 시스템 설정의 스위치
+    pub enabled: bool,
+    /// 덮개 스위치가 있다. 없으면(VM, 데스크톱) 시스템 설정이 스위치를 숨긴다
+    pub available: bool,
+    pub lid_closed: bool,
+    /// 지금 클램쉘로 쓰는 중이다: 덮개가 닫혀 내장 화면이 꺼졌고 바깥 화면으로 쓴다
+    pub active: bool,
 }
 
 /// 연결된 포인터 장치 하나 (마우스, 터치패드 등)
@@ -172,6 +191,8 @@ pub struct Snapshot {
     pub input_mode: crate::input_mode::InputMode,
     /// AI 제어의 멈춤과 활동 (agent_guard.rs)
     pub agent: AgentStatus,
+    /// 클램쉘 모드 (lid.rs)
+    pub clamshell: Clamshell,
 }
 
 /// 에이전트가 보는 창 하나 (GetWindows)
@@ -542,8 +563,18 @@ pub enum Request {
         x: i32,
         y: i32,
     },
+    /// 모니터를 시계 방향으로 돌린 각도 (0, 90, 180, 270)
+    OutputRotation {
+        name: String,
+        degrees: u32,
+    },
     PrimaryOutput {
         name: String,
+    },
+    /// `name` 화면이 `source` 화면을 복제한다. `source`가 비면 미러를 끝낸다 (mirror.rs)
+    OutputMirror {
+        name: String,
+        source: String,
     },
     /// Caps Lock을 켜거나 끈다: 입력 소스가 하나뿐일 때 Caps Lock 키를 짧게 누른 것 (caps_lock.rs)
     ToggleCapsLock,
@@ -599,6 +630,8 @@ pub enum Request {
     Session(SessionRequest),
     /// 셸(메뉴 막대의 AI 표시)에서 사람이 AI 제어를 멈췄거나(true) 다시 했다(false) (agent_guard.rs)
     AgentPaused(bool),
+    /// 시스템 설정의 클램쉘 모드 스위치 (lid.rs)
+    Clamshell(bool),
 }
 
 /// 컴포지터가 D-Bus 스레드에 시키는 일
@@ -606,6 +639,8 @@ pub enum Request {
 pub enum Command {
     /// OutputsChanged 신호를 보낸다
     OutputsChanged,
+    /// ClamshellChanged 신호를 보낸다
+    ClamshellChanged,
     /// PointerDevicesChanged 신호를 보낸다
     PointerDevicesChanged,
     /// 입력 소스를 바꾼다 (한/영 전환)
@@ -664,6 +699,11 @@ impl Service {
         f(&mut self.snapshot.lock().unwrap());
     }
 
+    /// 사본에서 읽는다
+    pub fn snapshot<T>(&self, f: impl FnOnce(&Snapshot) -> T) -> T {
+        f(&self.snapshot.lock().unwrap())
+    }
+
     pub fn send(&self, command: Command) {
         // 스레드가 없으면(버스 연결 실패) 버린다
         let _ = self.commands.send(command);
@@ -692,6 +732,7 @@ fn run(api: Api, commands: mpsc::Receiver<Command>) {
     for command in commands {
         match command {
             Command::OutputsChanged => emit(&connection, "OutputsChanged", &()),
+            Command::ClamshellChanged => emit(&connection, "ClamshellChanged", &()),
             Command::PointerDevicesChanged => emit(&connection, "PointerDevicesChanged", &()),
             Command::ToggleInputMethod => toggle_input_method(&connection),
             Command::CapsLockTapped => {
@@ -850,6 +891,18 @@ impl Api {
             .find(|output| output.name == name)
             .cloned()
             .ok_or_else(|| fdo::Error::InvalidArgs(format!("no output named {name}")))
+    }
+}
+
+/// 미러 복제본(mirror.rs)은 배치와 주 디스플레이에 들지 않는다. 원본의 자리에 겹쳐 있다
+fn not_a_replica(output: &OutputInfo) -> fdo::Result<()> {
+    if output.mirror_of.is_empty() {
+        Ok(())
+    } else {
+        Err(fdo::Error::InvalidArgs(format!(
+            "{} mirrors {}",
+            output.name, output.mirror_of
+        )))
     }
 }
 
@@ -1015,6 +1068,12 @@ impl Api {
                         Value::from(output.logical_height),
                     ),
                     ("primary".to_owned(), Value::from(output.primary)),
+                    (
+                        "mirror-of".to_owned(),
+                        Value::from(output.mirror_of.clone()),
+                    ),
+                    ("active".to_owned(), Value::from(output.active)),
+                    ("rotation".to_owned(), Value::from(output.rotation)),
                 ])
             })
             .collect()
@@ -1060,10 +1119,25 @@ impl Api {
         })
     }
 
+    /// 출력의 회전을 바꾸고 다음 로그인에도 쓴다. `degrees`는 모니터를 시계 방향으로 돌린 각도(0, 90, 180, 270)이고,
+    /// 컴포지터는 화면 내용을 그만큼 반대로 돌려 바로 보이게 한다. 다른 각도는 오류
+    fn set_output_rotation(&self, name: &str, degrees: u32) -> fdo::Result<()> {
+        self.output(name)?;
+        if !crate::udev::ROTATIONS.contains(&degrees) {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "{name} cannot be rotated {degrees} degrees (0, 90, 180 or 270)"
+            )));
+        }
+        self.request(Request::OutputRotation {
+            name: name.to_owned(),
+            degrees,
+        })
+    }
+
     /// 화면 배치에서 출력을 옮긴다 (논리 좌표, GetOutputs의 x·y와 같은 틀). 컴포지터가 다른 화면에
     /// 맞닿고 겹치지 않는 가장 가까운 자리로 맞추고, 다음 로그인에도 쓴다
     fn set_output_position(&self, name: &str, x: i32, y: i32) -> fdo::Result<()> {
-        self.output(name)?;
+        not_a_replica(&self.output(name)?)?;
         self.request(Request::OutputPosition {
             name: name.to_owned(),
             x,
@@ -1072,10 +1146,58 @@ impl Api {
     }
 
     /// 주 디스플레이를 고른다: 메뉴 막대와 Dock이 옮겨 가고 새 창이 그 화면에 뜬다. 다음 로그인에도 쓴다
+    /// 미러 복제본을 고르면 미러를 끝낸 뒤에 주 디스플레이가 된다(그동안은 원본이 주 디스플레이다). 시스템 설정은
+    /// 복제본을 주 디스플레이로 쓸 때 SetOutputMirror(name, "") 바로 뒤에 이것을 부른다. 이벤트 루프는 받은 차례대로
+    /// 처리하지만 이 검사는 그 전에 사본을 보므로, 여기서 복제본을 거절하면 두 번째 요청이 늘 실패한다
     fn set_primary_output(&self, name: &str) -> fdo::Result<()> {
         self.output(name)?;
         self.request(Request::PrimaryOutput {
             name: name.to_owned(),
+        })
+    }
+
+    /// 클램쉘 모드 (macOS의 클램쉘): (켬, 덮개 스위치가 있음, 덮개가 닫힘, 지금 클램쉘로 쓰는 중). 덮개를 닫으면 바깥
+    /// 화면과 바깥 키보드·마우스가 있을 때 내장 화면만 끄고 계속 쓴다. 바뀌면 ClamshellChanged
+    fn get_clamshell(&self) -> (bool, bool, bool, bool) {
+        let state = self.snapshot.lock().unwrap().clamshell;
+        (
+            state.enabled,
+            state.available,
+            state.lid_closed,
+            state.active,
+        )
+    }
+
+    /// 클램쉘 모드를 켜거나 끈다. 다음 로그인에도 쓴다
+    fn set_clamshell(&self, enabled: bool) -> fdo::Result<()> {
+        self.request(Request::Clamshell(enabled))
+    }
+
+    /// 출력 `name`을 출력 `source`의 미러(복제본)로 쓴다 (macOS의 「다음으로 사용: 미러링」). 복제본은 원본의 장면을
+    /// 비율을 지켜 보이고, 메뉴 막대와 창은 원본에만 있다. `source`가 빈 문자열이면 미러를 끝낸다. 다음 로그인에도
+    /// 쓴다. 없는 출력, 자기 자신, 사슬(복제본을 원본으로, 다른 출력의 원본을 복제본으로)은 오류
+    fn set_output_mirror(&self, name: &str, source: &str) -> fdo::Result<()> {
+        if source.is_empty() {
+            self.output(name)?;
+        } else {
+            let outputs: Vec<(String, Option<String>)> = self
+                .snapshot
+                .lock()
+                .unwrap()
+                .outputs
+                .iter()
+                .map(|output| {
+                    (
+                        output.name.clone(),
+                        (!output.mirror_of.is_empty()).then(|| output.mirror_of.clone()),
+                    )
+                })
+                .collect();
+            crate::mirror::check(&outputs, name, source).map_err(fdo::Error::InvalidArgs)?;
+        }
+        self.request(Request::OutputMirror {
+            name: name.to_owned(),
+            source: source.to_owned(),
         })
     }
 
@@ -2151,6 +2273,10 @@ impl Api {
     #[zbus(signal)]
     async fn outputs_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
+    /// 클램쉘 설정이나 덮개, 클램쉘로 쓰는지가 바뀐 뒤 보낸다
+    #[zbus(signal)]
+    async fn clamshell_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
     /// 포인터 장치를 연결하거나 뺀 뒤 보낸다
     #[zbus(signal)]
     async fn pointer_devices_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
@@ -2590,5 +2716,186 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+    /// 시스템 설정이 쓰는 미러 API를 진짜 세션 버스에서 본다(input_mode 시험과 같은 틀). GetOutputs가 mirror-of를
+    /// 싣고, SetOutputMirror는 없는 화면·자기 자신·사슬을 InvalidArgs로 거절하며 받아들인 것만 이벤트 루프로 넘긴다.
+    /// 복제본은 배치와 주 디스플레이로 고르지 못한다 (mirror.rs)
+    #[test]
+    fn mirrors_are_checked_on_a_session_bus() {
+        use smithay::reexports::calloop::channel;
+        use zbus::proxy::CacheProperties;
+
+        const DBUS_RUN_SESSION: &str = "/usr/bin/dbus-run-session";
+        const INSIDE: &str = "BUNT_COMP_TEST_SESSION_BUS";
+        const TEST: &str = "dbus::tests::mirrors_are_checked_on_a_session_bus";
+        const WAIT: Duration = Duration::from_secs(10);
+
+        if std::env::var_os(INSIDE).is_none() {
+            if !std::path::Path::new(DBUS_RUN_SESSION).exists() {
+                eprintln!("no {DBUS_RUN_SESSION}; skipping");
+                return;
+            }
+            let output = std::process::Command::new(DBUS_RUN_SESSION)
+                .arg("--")
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(INSIDE, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let (requests, channel) = channel::channel();
+        let service = Service::start(requests);
+        let output = |name: &str, mirror_of: &str| OutputInfo {
+            name: name.into(),
+            builtin: name.starts_with("DSI"),
+            mirror_of: mirror_of.into(),
+            ..OutputInfo::default()
+        };
+        // DP-1이 DSI-1을 복제하는 중이고 DP-2는 혼자 켜져 있다
+        service.update(|snapshot| {
+            snapshot.outputs = vec![
+                output("DP-1", "DSI-1"),
+                output("DP-2", ""),
+                output("DSI-1", ""),
+            ]
+        });
+        let connection = blocking::Connection::session().unwrap();
+        let proxy: blocking::Proxy<'_> = blocking::proxy::Builder::new(&connection)
+            .destination(BUS_NAME)
+            .unwrap()
+            .path(OBJECT_PATH)
+            .unwrap()
+            .interface(INTERFACE)
+            .unwrap()
+            .cache_properties(CacheProperties::No)
+            .build()
+            .unwrap();
+        type Outputs = Vec<HashMap<String, zbus::zvariant::OwnedValue>>;
+        let deadline = std::time::Instant::now() + WAIT;
+        let outputs = loop {
+            match proxy.call::<_, _, Outputs>("GetOutputs", &()) {
+                Ok(outputs) => break outputs,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(err) => panic!("GetOutputs: {err}"),
+            }
+        };
+        let mirror_of: Vec<(String, String)> = outputs
+            .iter()
+            .map(|output| {
+                let text = |key: &str| String::try_from(output[key].clone()).unwrap();
+                (text("name"), text("mirror-of"))
+            })
+            .collect();
+        assert_eq!(
+            mirror_of,
+            [
+                ("DP-1".to_string(), "DSI-1".to_string()),
+                ("DP-2".to_string(), String::new()),
+                ("DSI-1".to_string(), String::new()),
+            ]
+        );
+
+        let refused = |method: &str, body: &(&str, &str)| match proxy
+            .call::<_, _, ()>(method, body)
+            .unwrap_err()
+        {
+            zbus::Error::MethodError(name, message, _) => {
+                assert_eq!(name.as_str(), "org.freedesktop.DBus.Error.InvalidArgs");
+                message.unwrap_or_default()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(refused("SetOutputMirror", &("HDMI-A-1", "DSI-1")).contains("no output"));
+        assert!(refused("SetOutputMirror", &("DP-2", "DP-2")).contains("itself"));
+        // 복제본을 원본으로, 원본을 복제본으로 삼으면 사슬이다
+        assert!(refused("SetOutputMirror", &("DP-2", "DP-1")).contains("already mirrors"));
+        assert!(refused("SetOutputMirror", &("DSI-1", "DP-2")).contains("DP-1 mirrors DSI-1"));
+        // 복제본은 배치의 자리로 옮기지 못한다
+        assert!(
+            proxy
+                .call::<_, _, ()>("SetOutputPosition", &("DP-1", 0i32, 0i32))
+                .is_err()
+        );
+        // 거절한 요청은 이벤트 루프에 가지 않는다
+        assert!(channel.try_recv().is_err());
+
+        let next = || {
+            let deadline = std::time::Instant::now() + WAIT;
+            loop {
+                match channel.try_recv() {
+                    Ok(request) => break request,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(err) => panic!("no request: {err}"),
+                }
+            }
+        };
+        // 둘째 복제본과 미러 끝내기는 넘긴다
+        proxy
+            .call::<_, _, ()>("SetOutputMirror", &("DP-2", "DSI-1"))
+            .unwrap();
+        assert!(
+            matches!(next(), Request::OutputMirror { name, source } if name == "DP-2" && source == "DSI-1")
+        );
+        proxy
+            .call::<_, _, ()>("SetOutputMirror", &("DP-1", ""))
+            .unwrap();
+        assert!(
+            matches!(next(), Request::OutputMirror { name, source } if name == "DP-1" && source.is_empty())
+        );
+        // 시스템 설정이 복제본을 주 디스플레이로 쓰는 차례: 사본이 아직 복제본이라고 해도 미러 끝내기 뒤의 주 디스플레이
+        // 고르기를 거절하지 않고 그 차례대로 넘긴다
+        proxy
+            .call::<_, _, ()>("SetPrimaryOutput", &("DP-1",))
+            .unwrap();
+        assert!(matches!(next(), Request::PrimaryOutput { name } if name == "DP-1"));
+        // 미러를 끝낼 때도 없는 화면은 거절한다
+        assert!(refused("SetOutputMirror", &("HDMI-A-1", "")).contains("no output"));
+
+        // 회전: GetOutputs가 각도를 알리고, SetOutputRotation은 0·90·180·270만 넘긴다
+        service.update(|snapshot| snapshot.outputs[1].rotation = 270);
+        let outputs = proxy.call::<_, _, Outputs>("GetOutputs", &()).unwrap();
+        let rotations: Vec<u32> = outputs
+            .iter()
+            .map(|output| u32::try_from(output["rotation"].clone()).unwrap())
+            .collect();
+        assert_eq!(rotations, [0, 270, 0]);
+        let refused_rotation = |body: &(&str, u32)| match proxy
+            .call::<_, _, ()>("SetOutputRotation", body)
+            .unwrap_err()
+        {
+            zbus::Error::MethodError(name, message, _) => {
+                assert_eq!(name.as_str(), "org.freedesktop.DBus.Error.InvalidArgs");
+                message.unwrap_or_default()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(refused_rotation(&("DP-2", 45)).contains("0, 90, 180 or 270"));
+        assert!(refused_rotation(&("DP-2", 360)).contains("0, 90, 180 or 270"));
+        assert!(refused_rotation(&("HDMI-A-1", 90)).contains("no output"));
+        assert!(channel.try_recv().is_err());
+        proxy
+            .call::<_, _, ()>("SetOutputRotation", &("DP-2", 90u32))
+            .unwrap();
+        assert!(
+            matches!(next(), Request::OutputRotation { name, degrees } if name == "DP-2" && degrees == 90)
+        );
+        proxy
+            .call::<_, _, ()>("SetOutputRotation", &("DP-2", 0u32))
+            .unwrap();
+        assert!(
+            matches!(next(), Request::OutputRotation { name, degrees } if name == "DP-2" && degrees == 0)
+        );
     }
 }
