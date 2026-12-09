@@ -84,7 +84,7 @@ These were tested on the device.
   - USB-C headphones. On an external monitor: the monitor's own touch screen, and refresh rates above 60 Hz (not tested: the test monitor offers 60 Hz only over USB-C).
 - **Sensors and media:**
   - The rear camera and the fingerprint reader.
-  - Auto-rotation and the ambient light sensor, which sit behind the SCP sensor hub.
+  - Auto-rotation and the ambient light sensor, which sit behind the SCP sensor hub. You can rotate a display by hand in System Settings › Displays › Advanced.
 - **Face unlock:**
   - Telling a real face from a photo or a screen: a photo of your own face can pass, so treat face unlock as a convenience, not as protection. In the owner's own tests it turned down a different person's face and a partly shown face nearly every time, said there was no face when none was in view, and said the room was too dark when it could not see the face well. No separate spoofing tests are planned.
 - **Power:**
