@@ -10,6 +10,7 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `initramfs/test.sh` | 루트 전환을 QEMU virt에서 시험한다. 쪽 4096바이트 GPT 디스크, 넘어가지 못하는 경우 열아홉 가지, boot.conf, 복구 메뉴(화면을 `buntos-recovery preview`와 픽셀까지 맞대고 키를 넣는다), `--root`를 주면 systemd·가젯·SSH까지 본다. 시험 이미지 설정은 `initramfs/test-image/` |
 | `initramfs/recovery-action-test.sh` | 복구 메뉴의 디스크 일(`recovery-action`)과 `buntos-recovery`의 도구(스냅숏, 슬롯, 파일 꺼내기 서버)를 루프 장치의 진짜 btrfs에서 시험한다. 기기와 QEMU 없이 루트 권한만 있으면 busybox sh와 dash로 돈다 |
 | `mkosi.extra/` | 진짜 루트에 넣는 것: 개발용 USB 길(가젯 스크립트, 서비스 셋), 프리셋, apt 보호(아래 절), 파일 시스템 늘리기 설정, UFS를 데스크톱에서 가리는 udev 규칙(`usr/lib/udev/rules.d/90-buntos-tb375fc-hide-ufs.rules`), UFS 부트 LU(프리로더)를 떼어 내는 udev 규칙(`usr/lib/udev/rules.d/60-buntos-tb375fc-ufs-boot-lu.rules`), 부팅 때 드라이버를 올리는 서비스(`buntos-display`, `buntos-gpu`, `buntos-wifi`, `buntos-charge`) |
+| `video/test.sh` | `video-up`을 가짜 sysfs·modprobe·systemctl과 가짜 시계로 시험한다. 덮개를 닫고 켠 깜빡임, 3초 경계, 올리는 도중 꺼짐, 바깥 화면만 켜짐, `--late`에서 화면이 켜진 뒤 올리는지, 모듈이 실패할 때를 본다. 기기와 루트 권한이 필요 없다 |
 | `udev/test.sh` | UFS 가리기 규칙을 시험한다. 인자 없이 돌면 몇 초 만에 `udevadm verify`와 규칙 검사(UDISKS_* 말고는 정하지 않는지, 규칙이 기대는 장치 트리 노드·드라이버 이름이 소스에 있는지)를 본다. `--root`를 주면 QEMU virt에서 UFS(LU 둘, 4096바이트 쪽 GPT에 안드로이드를 흉내 낸 파티션과 buntOS 루트)와 USB 메모리를 함께 달아 initramfs로 루트에 넘어간 뒤, 진짜 udev가 UFS에만 값을 붙이는지, `/dev/disk/by-partlabel`·nvdata `ro,noload` 붙이기·슬롯 굽기가 그대로인지, 이미지에 udisks2가 있으면 gvfs가 UFS 볼륨을 내놓지 않는지까지 본다 |
 | `mkosi.postinst.chroot` | systemd-repart와 gpt-auto 생성기를 가리고, 파일 시스템 늘리기를 켠다. 이 기기에서는 GPT를 고치면 안 된다 |
 | `firmware/` | 기기에서 받은 원천(파티션 백업, vendor 파일)에서 펌웨어와 보정값을 고른다(`manifest.tsv`). 뽑은 파일은 저장소에 넣지 않는다 |
@@ -34,7 +35,8 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `buntos-charge.service` | 온도 감시(`charge-guard`: 배터리 40도, 커넥터 55도)를 먼저 걸고 충전 드라이버를 올린다. 끄려면 `systemctl stop`(이번 부팅), `systemctl disable`(다음 부팅부터) | 로그인 화면 뒤 |
 | `buntos-charging.target`, `buntos-charging.service` | 충전기가 꺼진 태블릿을 켠 부팅(LK 부팅 모드 8·9)이면 `buntos-charging-generator`가 기본 목표로 고른다. 화면과 충전만 올리고 충전 화면(`libexec/buntos/charging-screen`)을 띄운다. 전원 키를 2초 잡으면 보통으로 다시 켜고, 충전기를 빼면 끈다([꺼진 채 충전](../../docs/tb375fc/offmode-charging.md)) | 꺼진 채 충전일 때만 |
 | `buntos-sleep-keys.service` | logind가 잠자기를 시작할 때마다 전원 키의 누름 횟수를 적는다(`charge-sleep mark`). 잠자기 작업이 그 뒤의 누름에 잠들지 않고 끝난다 | D-Bus 뒤 |
-| `buntos-video.service` | 디코더 쪽 버스와 IOMMU(`mtk-smi`, `mtk_iommu`), 전압 요청 블록(`mtk-dvfsrc`), 비디오 코프로세서(`mt6897-vcp`), 디코더(`mt6897-vdec`)를 차례대로 올리고, 그 뒤에 카메라 수신부(`mt6897-seninf`)와 캡처(`mt6897-camsv`)를 올린다(`libexec/buntos/video-up`). 카메라 둘도 코프로세서에 기대므로 그 뒤에 온다. 컴포지터가 화면을 처음 설정한 뒤(DSI 커넥터가 `enabled`)까지 기다린다. 그 전에 올리면 부팅 화면이 깨진다. 디코더 노드가 꺼진 커널이면 아무것도 하지 않는다 | 로그인 화면이 뜬 뒤 |
+| `buntos-video.service` | 디코더 쪽 버스와 IOMMU(`mtk-smi`, `mtk_iommu`), 전압 요청 블록(`mtk-dvfsrc`), 비디오 코프로세서(`mt6897-vcp`), 디코더(`mt6897-vdec`)를 차례대로 올리고, 그 뒤에 카메라 수신부(`mt6897-seninf`)와 캡처(`mt6897-camsv`)를 올린다(`libexec/buntos/video-up`). 카메라 둘도 코프로세서에 기대므로 그 뒤에 온다. 컴포지터가 화면을 처음 설정한 뒤까지 기다린다. 그 전에 올리면 부팅 화면이 깨진다. 바뀐 곳(2026-12-09): 내장 화면(DSI 커넥터)이 3초 동안 줄곧 `enabled`여야 올리고, 모듈마다 바로 앞에서 다시 본다. 화면이 꺼진 채 디코더 쪽 전원을 켜면 SSPM이 멈춰 기기가 다시 켜진다(덮개를 닫은 채 켤 때의 깜빡임). 60초 안에 화면이 켜지지 않으면 올리지 않고 `buntos-video-late.service`에 넘긴다. 디코더 노드가 꺼진 커널이면 아무것도 하지 않는다. 시험은 `video/test.sh`(가짜 sysfs) | 로그인 화면이 뜬 뒤 |
+| `buntos-video-late.service` | 부팅 중에 내장 화면이 켜지지 않았을 때만 `buntos-video`가 띄운다(`video-up --late`). 덮개를 열어 화면이 3초 켜져 있으면 그때 올린다. 프리셋에 없다 | 덮개를 연 뒤 |
 
 전원 키: `logind.conf.d/50-tb375fc.conf`가 누르면 잠들게 하고, 10초 잡기는 커널이 한다(패치 0186). 컴퓨터에 꽂힌 USB 가젯은 컨트롤러가 잠들지 못하게 해서 `system-sleep/buntos-usb-gadget`가 잠든 동안 뗀다. 자세한 것은 [체크리스트 9.7절](../../docs/tb375fc/bringup-checklist.md)이다.
 
@@ -42,7 +44,7 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 
 잠든 동안 충전: 충전기가 꽂혀 있으면 잠자기가 `libexec/buntos/charge-sleep`으로 간다(`systemd-suspend.service.d/50-buntos-charge-sleep.conf`). 순정처럼 RTC 알람으로 10초마다 화면 없이 깨어, 충전 드라이버가 온도와 전압을 다시 보고 깨어 있을 때와 같이 충전하게 한 뒤 다시 잠든다(패치 0205~0208). 차지 펌프가 도는 동안은 잠들지 않고 화면만 끈 채 깨어 있다. 키, 덮개, 충전기 뽑기에 끝나고, 기록은 `/var/log/buntos-charge/sleep.log`에 남는다. `charge-guard`의 30초 타이머는 잠든 시간을 세지 않으므로, `buntos-charge.service`가 도는 동안은 `charge-sleep`이 세 번 깰 때마다(30초) `charge-guard check`로 한 번 보게 한다. 충전기가 없으면 예전과 같은 잠자기다.
 
-Wi-Fi, 소리, 충전, 비디오는 `multi-user.target` 앞이라, 적재에서 멈추면 슬롯의 재시도가 줄어 안드로이드로 돌아갈 길이 남는다(`buntos-slot-keep.service`).
+Wi-Fi, 소리, 충전, 비디오는 `multi-user.target` 앞이라, 적재에서 멈추면 슬롯의 재시도가 줄어 안드로이드로 돌아갈 길이 남는다(`buntos-slot-keep.service`). 덮개를 닫은 채 켜 비디오를 `buntos-video-late`로 넘긴 부팅은 디코더 적재를 기다리지 않고 성공으로 표시된다.
 
 LK의 덤프: 순정 LK는 패닉이나 워치독 뒤에 pstore 자리와 하드웨어 상태를 `expdb` 파티션 앞에 적고, 그 뒤의 모든 부팅에서 그 사본을 pstore 자리에 덮는다. 남겨 두면 직전 부팅의 커널 기록(`console-ramoops-0`)이 넘어오지 않으므로, `buntos-kedump-clear.service`(`libexec/buntos/kedump-clear`)가 부팅 때 덤프를 `/var/lib/buntos/kedump`에 gzip으로 보관하고(새것 둘, root만 읽는다) 머리를 0으로 한다. 덤프에는 장치 트리와 메모리 조각이 들어 있으니 밖에 올리지 않는다.
 
