@@ -81,7 +81,12 @@ These were tested on the device.
 
 - **Input and ports:**
   - Pen input on the desktop: the compositor does not use pen events yet. At 144 Hz the pen reports nothing, and this is a hardware limit rather than a driver bug: the pen controller needs a minimum time to process each pen scan, and at 144 Hz the panel changes frames faster than that. Other systems on this tablet have the same limit and work around it by running at 120 Hz while the pen is in use: the stock Lenovo software is reported to drop the display to 120 Hz when it detects the pen hovering, and on LineageOS the pen only works with the refresh rate set to 120 Hz. A buntOS fix would follow the same approach. An outside contributor's findings on the pen are in [docs/tb375fc/pen-investigation.md](docs/tb375fc/pen-investigation.md).
-  - USB-C headphones. On an external monitor: the monitor's own touch screen, and refresh rates above 60 Hz (not tested: the test monitor offers 60 Hz only over USB-C).
+  - USB-C headphones. On an external monitor: the monitor's own touch screen.
+  - Through a USB-C dock, 2560×1440 runs at 60 Hz only. The dock takes two DisplayPort lanes and keeps the other two for USB 3, and the link trains at HBR2 (8.64 Gbit/s of data). 2560×1440 at 120 Hz needs HBR3 on those two lanes, and on the tested dock the second lane does not hold HBR3. 1920×1080 at 120 Hz fits. A four-lane connection (a USB-C to DisplayPort cable, no USB 3 on it) has not been tried. buntOS also does not make its own modes between the ones the monitor lists, such as 2560×1440 at 85 Hz.
+  - A dock plugged in before the tablet starts is not seen until it is unplugged and plugged in again.
+- **Known limits of the USB-C port:**
+  - The USB controller has room for only so many endpoints, and on a full dock the DisplayLink screen, the dock's Ethernet and its audio compete for them. buntOS lets go of the less important ones when the controller runs out (Ethernet without a link, then other Ethernet, then audio, and an empty hub for a few seconds), so the DisplayLink screen, keyboards and mice come first. With the DisplayLink screen on, a dock's Ethernet in its fast mode may not attach.
+  - The dock's USB 2 devices dropped off twice in a day right after the speakers started. The USB 2 disconnect threshold now matches stock, and if the controller then refuses new devices it is restarted by itself. Whether that is enough is still being watched.
 - **Sensors and media:**
   - The rear camera and the fingerprint reader.
   - Auto-rotation and the ambient light sensor, which sit behind the SCP sensor hub. You can rotate a display by hand in System Settings › Displays › Advanced.

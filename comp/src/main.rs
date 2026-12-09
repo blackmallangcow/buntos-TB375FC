@@ -31,6 +31,8 @@ mod layout;
 mod libinput_source;
 mod lid;
 mod panels;
+// 시스템 설정의 연결된 마우스: 물리 장치마다 한 줄
+mod pointer_list;
 mod prefs;
 mod render;
 mod screenshot;

@@ -121,7 +121,7 @@ pub struct Clamshell {
     pub active: bool,
 }
 
-/// 연결된 포인터 장치 하나 (마우스, 터치패드 등)
+/// 연결된 포인터 장치 하나 (마우스, 터치패드 등). 입력 노드가 아니라 물리 장치 하나다 (pointer_list.rs)
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PointerDevice {
     /// 장치가 알린 이름. 모르면 빈 문자열
@@ -1859,7 +1859,7 @@ impl Api {
         })
     }
 
-    /// 연결된 포인터 장치. 장치마다 name(s), vendor(u), product(u), bus(s: usb, bluetooth 등.
+    /// 연결된 포인터 장치. 물리 장치마다 하나이고, name(s), vendor(u), product(u), bus(s: usb, bluetooth 등.
     /// 모르면 빈 문자열), touchpad(b)
     fn get_pointer_devices(&self) -> Vec<HashMap<String, Value<'static>>> {
         let snapshot = self.snapshot.lock().unwrap();
