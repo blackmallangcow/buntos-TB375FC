@@ -34,6 +34,27 @@ dev) suffix= ;;
 esac
 dest=${1:-$common/.handoff/tb375fc-test-kernel/images}
 B=${BUNTOS_BUILD_DIR:-$HOME/buntos-build}/tb375fc; T=$B/linux-7.2.12-tb375fc; O=$B/out; K=$O/arch/arm64/boot; W=$B/test-kernel
+# 바뀐 곳(2026-12-09): build.sh kernel이 올린 빌드 번호를 그대로 쓴다. 판 이름(7.2.12-tb375fc-<n>)과 #<n>이 모듈과 같아야
+# initramfs와 루트가 이 커널의 모듈을 찾는다. 여기서는 번호를 올리지 않는다
+# shellcheck source-path=SCRIPTDIR source=../buildno.sh
+. "$here/../buildno.sh"
+n=$(buildno_current "$B")
+if [[ -z $n ]]; then
+	echo "멈춤: 빌드 번호가 없다. 먼저 kernel/tb375fc/build.sh all(또는 kernel)을 돌린다" >&2
+	exit 1
+fi
+release=$(cat "$O/include/config/kernel.release" 2>/dev/null || true)
+if [[ $release != *-tb375fc-"$n" ]]; then
+	echo "멈춤: out/의 커널 판($release)이 빌드 번호 $n과 다르다. build.sh kernel을 다시 돌린다" >&2
+	exit 1
+fi
+# initramfs의 모듈이 이 빌드 것인지 본다. 다르면 initramfs의 modprobe가 판이 맞지 않아 아무것도 올리지 못한다
+initramfs_mods=$(buildno_initramfs_modules "$B/images/initramfs.cpio.lz4")
+if [[ $initramfs_mods != none && $initramfs_mods != "$release" ]]; then
+	echo "멈춤: initramfs의 모듈(${initramfs_mods:-알 수 없음})이 이 커널($release) 것이 아니다." \
+		"mkinitramfs.sh --modules $B/modules를 다시 돌린다" >&2
+	exit 1
+fi
 mkdir -p "$W" "$dest"
 restore() { kernel/tb375fc/build.sh prepare >/dev/null 2>&1 || true; }
 trap restore EXIT
@@ -55,9 +76,11 @@ fi
 python3 -I "$here/builtin-dtb.py" "$T" "$W/test.dtb"
 "$T/scripts/config" --file "$O/.config" --set-str INITRAMFS_SOURCE "$B/images/initramfs.cpio.lz4" -e RD_LZ4
 touch "$T/arch/arm64/kernel/tb375fc-dtb.S"
-make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= olddefconfig >/dev/null
-make -C "$T" O="$O" ARCH=arm64 LOCALVERSION= -j"$(nproc)" Image 2>&1 | grep -E 'error|warning: .*(setup|tb375fc)|OBJCOPY' | tail -n 4
+make -C "$T" O="$O" ARCH=arm64 LOCALVERSION="-$n" KBUILD_BUILD_VERSION="$n" olddefconfig >/dev/null
+make -C "$T" O="$O" ARCH=arm64 LOCALVERSION="-$n" KBUILD_BUILD_VERSION="$n" -j"$(nproc)" Image 2>&1 |
+	grep -E 'error|warning: .*(setup|tb375fc)|OBJCOPY' | tail -n 4
 bsp/lenovo-tb375fc/boot/mkimages.sh --kernel "$K/Image" --dtb "$W/test.dtb" --initramfs "$B/images/initramfs.cpio.lz4" --out "$W/images" | tail -n 1
 cp "$W/images/boot.img" "$dest/boot$suffix.img"
 cp "$W/test.dtb" "$dest/test$suffix.dtb"
 sha256sum "$dest/boot$suffix.img"
+echo "커널 $release (#$n). 기기에는 $B/modules/lib/modules/$release를 /usr/lib/modules/에 그대로 넣는다(이전 판 폴더는 남긴다)"

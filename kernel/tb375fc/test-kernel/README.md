@@ -12,10 +12,10 @@
 | `mt6897-lenovo-tb375fc-test.dts` | 위에서 만든 트리. 보드 dts를 포함하고 메모리, 예약 영역을 더한다. 명령줄은 2026-12-09부터 부트 프로필에서 온다 |
 | `profiles/dev.cmdline`, `profiles/release.cmdline` | 부트 프로필(내장 명령줄). 개발용은 그 전까지 dts에 박혀 있던 명령줄과 같고, 출시용은 개발용 문(`buntos.usbdebug`, `buntos.telnet`, `buntos.autoreboot`, `buntos.dump`, `ignore_loglevel`)을 뺐다 |
 | `profile.sh` | 프로필을 한 줄로 낸다. 출시용에 개발용 낱말이 있거나, `root=PARTLABEL=buntos`가 없거나, 너무 길면 멈춘다 |
-| `tests/run.sh` | 단위 시험: 프로필, 그리고 `builtin-dtb.py`가 넣는 C 코드를 커널 함수 흉내(`tests/kshim.h`)와 함께 사용자 공간에서 돌린다 |
+| `tests/run.sh` | 단위 시험: 프로필, `builtin-dtb.py`가 넣는 C 코드를 커널 함수 흉내(`tests/kshim.h`)와 함께 사용자 공간에서 돌린다. 빌드 번호(`../buildno.sh`)와, 가짜 make로 `build.sh`가 넘기는 판 이름도 본다 |
 | `test-stage.dtsi` | 시험하는 단계까지 켤 노드(지금 핀, 클럭, SPMI, USB, UFS, 입력, connsys, RTC, 열, 게이지, GPU, 충전, 화면). 보드 dts는 그대로 두고 여기서만 `okay`로 바꾼다 |
 | `builtin-dtb.py` | 작업 트리의 `setup_machine_fdt()`를 고쳐 커널에 넣은 트리를 쓰게 한다. LK의 부팅 모드와 켠 까닭을 명령줄로 넘기고, LK의 트리를 남겨 `/sys/firmware/buntos/lk_fdt`(root만 읽기)로 내놓는다 |
-| `build-test.sh` | 빌드 VM에서 시험 커널과 `boot.img`를 만든다 |
+| `build-test.sh` | 빌드 VM에서 시험 커널과 `boot.img`를 만든다. `build.sh kernel`의 빌드 번호를 그대로 써서 판(`7.2.12-tb375fc-<번호>`)이 모듈과 같고, initramfs의 모듈이 다른 빌드 것이면 멈춘다 |
 | `flash-b-test.sh` | 맥에서 슬롯 `_b`에 굽는다 |
 | `small-root/` | 2b 확인용 작은 Debian 루트. `build.sh <공개 키>`로 만들어 기기의 `buntos` 파티션에 굽는다 |
 
@@ -57,7 +57,7 @@ fastboot --set-active=b && fastboot reboot
 ssh root@172.16.42.1
 ```
 
-커널을 바꿀 때는 fastboot가 없어도 된다. 부트 이미지를 기기로 보내 `boot_b`에 `dd`로 쓰고 재부팅한다. `_a`로 넘어간 뒤 돌아오려면 전원 + 볼륨 올림으로 fastboot에 들어가 `fastboot --set-active=b`를 한다. 그때 재시도도 새로 채워진다.
+커널을 바꿀 때는 fastboot가 없어도 된다. 부트 이미지를 기기로 보내 `boot_b`에 `dd`로 쓰고 재부팅한다. 모듈은 `~/buntos-build/tb375fc/modules/lib/modules/7.2.12-tb375fc-<번호>`를 기기의 `/usr/lib/modules/`에 그대로 넣고 `depmod -a 7.2.12-tb375fc-<번호>`를 돌린다. 빌드마다 판 이름이 달라(2026-12-09부터) 폴더 이름을 바꾸지 않고, 이전 판 폴더는 되돌릴 때를 위해 남겨 둔다. `_a`로 넘어간 뒤 돌아오려면 전원 + 볼륨 올림으로 fastboot에 들어가 `fastboot --set-active=b`를 한다. 그때 재시도도 새로 채워진다.
 
 ## LK 트리 보기
 

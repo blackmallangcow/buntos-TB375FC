@@ -19,7 +19,8 @@
 # 산출물은 저장소 밖 $BUNTOS_BUILD_DIR/tb375fc(기본 ~/buntos-build/tb375fc)에 둔다.
 #   out/arch/arm64/boot/Image                                   커널 (부트 이미지 도구가 LZ4로 줄인다)
 #   out/arch/arm64/boot/dts/mediatek/mt6897-lenovo-tb375fc.dtb  장치 트리 (tb373fu도 같은 곳)
-#   modules/lib/modules/<판>/                                   모듈
+#   modules/lib/modules/<판>/                                   모듈 (개발 커널의 판은 7.2.12-tb375fc-<빌드 번호>)
+#   kernel-build                                                마지막 빌드 번호 (buildno.sh)
 #   deb/linux-image-<판>_<꾸러미 판>_arm64.deb, linux-headers-…  이미지용 커널 (bsp/lenovo-tb375fc/mkosi.conf가 넣는다)
 #   deb/extra/                                                  디버그 기호(-dbg), linux-libc-dev, .buildinfo, .changes
 # 부트 이미지(boot, vendor_boot, init_boot, dtbo)는 bsp/lenovo-tb375fc/boot/가 이 산출물로 만든다.
@@ -38,8 +39,26 @@ tree="$build_root/linux-$version-tb375fc"
 out="$build_root/out"
 debs="$build_root/deb"
 jobs=${JOBS:-$(nproc)}
-# LOCALVERSION을 빈 값으로 준다. 작업 트리가 git인데 v<판> 태그가 없어서, 주지 않으면 커널이 판 끝에 +를 붙인다
-make_k() { make -C "$tree" O="$out" ARCH=arm64 LOCALVERSION= -j"$jobs" "$@"; }
+# shellcheck source-path=SCRIPTDIR source=buildno.sh
+. "$here/buildno.sh"
+# LOCALVERSION을 늘 준다. 작업 트리가 git인데 v<판> 태그가 없어서, 주지 않으면 커널이 판 끝에 +를 붙인다.
+# 바뀐 곳(2026-12-09): 개발 커널은 LOCALVERSION=-<빌드 번호>와 KBUILD_BUILD_VERSION=<빌드 번호>를 준다(buildno.sh).
+# 이미지용 커널(image)은 빈 값 그대로 두고 KBUILD_BUILD_VERSION을 스스로 넘긴다
+localversion=
+build_no=
+make_k() {
+	make -C "$tree" O="$out" ARCH=arm64 LOCALVERSION="$localversion" ${build_no:+KBUILD_BUILD_VERSION=$build_no} -j"$jobs" "$@"
+}
+
+# 개발 커널의 빌드 번호를 고른다. kernel은 새 번호를 올리고, 나머지는 마지막 번호를 그대로 쓴다(없으면 붙이지 않는다)
+use_build_no() {
+	if [[ $1 == next ]]; then
+		build_no=$(buildno_next "$build_root" "$out")
+	else
+		build_no=$(buildno_current "$build_root")
+	fi
+	localversion=${build_no:+-$build_no}
+}
 
 fetch() {
 	mkdir -p "$src"
@@ -115,12 +134,14 @@ dtbs() {
 }
 
 kernel() {
+	use_build_no next
+	echo "빌드 번호: $build_no"
 	make_k Image dtbs modules
 	rm -rf "$build_root/modules"
 	make_k INSTALL_MOD_PATH="$build_root/modules" INSTALL_MOD_STRIP=1 modules_install >/dev/null
 	ls -l "$out/arch/arm64/boot/Image"
 	ls -l "$out"/arch/arm64/boot/dts/mediatek/mt6897-lenovo-*.dtb 2>/dev/null || echo "알림: TB375FC 장치 트리가 아직 없다 (dts/mediatek)" >&2
-	echo "커널: $(cat "$out/include/config/kernel.release")"
+	echo "커널: $(cat "$out/include/config/kernel.release") (모듈: $build_root/modules/lib/modules/$(cat "$out/include/config/kernel.release"))"
 }
 
 # 이미지용 설정. 패치 대기열이 얹힌 자기 작업 트리로 Debian 설정에 조각을 합치므로, 대기열이 더하는 기호까지 모두
@@ -204,11 +225,18 @@ image() {
 
 case "${1:-all}" in
 prepare) prepare ;;
-config) config ;;
-dtbs) dtbs ;;
+config)
+	use_build_no current
+	config
+	;;
+dtbs)
+	use_build_no current
+	dtbs
+	;;
 kernel) kernel ;;
 all)
 	prepare
+	use_build_no current
 	config
 	kernel
 	;;

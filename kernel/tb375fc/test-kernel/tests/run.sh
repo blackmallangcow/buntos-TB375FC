@@ -7,6 +7,8 @@
 #    잘못된 프로필(개발용 낱말, 빠진 root=, 따옴표, 너무 긴 줄, 모르는 이름)을 막는지, fdtput으로 넣고 읽으면 같은지
 # 2) builtin-dtb.py: 커널 작업 트리의 setup.c 사본에 적용되는지 보고, 넣은 C 코드만 떠서 커널 함수 흉내(kshim.h)와
 #    작업 트리의 libfdt로 컴파일해 lk-fdt-test.c의 경계 조건을 돌린다
+# 3) 빌드 번호(../../buildno.sh): 첫 번호, 커널 링크 횟수 이어 세기, 깨진 파일, 상한, build-test.sh가 쓰는 읽기 길
+# 4) build.sh와 빌드 번호(통합): 가짜 make로 kernel·dtbs·config가 넘기는 LOCALVERSION·KBUILD_BUILD_VERSION을 본다
 # 사용법: tests/run.sh [커널 작업 트리]   (기본 ${BUNTOS_BUILD_DIR:-~/buntos-build}/tb375fc/linux-7.2.12-tb375fc)
 #         작업 트리에는 arch/arm64/kernel/{setup.c,Makefile}과 scripts/dtc/libfdt만 있으면 된다
 set -euo pipefail
@@ -98,6 +100,116 @@ else
 		fi
 	fi
 fi
+
+echo "3. 빌드 번호"
+(
+	fails=0
+	# shellcheck source-path=SCRIPTDIR source=../../buildno.sh
+	. "$tk/../buildno.sh"
+	r=$work/b/root o=$work/b/out
+	[[ -z $(buildno_current "$r") ]] && ok "처음에는 번호가 없다" || bad "처음 번호"
+	[[ $(buildno_next "$r" "$o") == 1 ]] && ok "링크 기록도 없으면 1부터" || bad "첫 번호"
+	[[ $(buildno_current "$r") == 1 && $(<"$o/.version") == 1 ]] && ok "번호와 커널의 .version을 함께 적는다" || bad "적기"
+	# 지금까지 커널이 센 링크 횟수(#372)를 이어 센다
+	echo 372 >"$o/.version"
+	[[ $(buildno_next "$r" "$o") == 373 ]] && ok "커널 링크 횟수(#372) 다음은 373" || bad "링크 횟수 이어 세기"
+	# 누가 make를 따로 돌려 .version이 줄어도 번호는 줄지 않는다
+	echo 5 >"$o/.version"
+	[[ $(buildno_next "$r" "$o") == 374 ]] && ok ".version이 작아져도 번호는 커진다" || bad "번호가 줄었다"
+	echo junk >"$o/.version"
+	[[ $(buildno_next "$r" "$o") == 375 ]] && ok "읽을 수 없는 .version은 무시한다" || bad ".version이 깨졌을 때"
+	for b in '' 0 007 -3 '12 3' abc 1234567890; do
+		buildno_valid "$b" && bad "잘못된 번호를 받았다: '$b'"
+	done
+	buildno_valid 1 && buildno_valid 999999999 && ok "1~999999999만 받는다" || bad "올바른 번호를 막았다"
+	cp "$r/kernel-build" "$work/b/keep"
+	echo 'x1' >"$r/kernel-build"
+	if buildno_current "$r" >/dev/null 2>&1; then bad "깨진 번호 파일을 받았다"; else ok "깨진 번호 파일이면 멈춘다"; fi
+	if buildno_next "$r" "$o" >/dev/null 2>&1; then bad "깨진 파일 위에 새 번호를 올렸다"; else ok "깨진 파일 위에 올리지 않는다"; fi
+	[[ $(<"$r/kernel-build") == x1 ]] && ok "실패하면 파일을 건드리지 않는다" || bad "실패한 뒤 파일이 바뀌었다"
+	echo 999999999 >"$r/kernel-build"
+	if buildno_next "$r" "$o" >/dev/null 2>&1; then bad "상한을 넘겼다"; else ok "상한을 넘기지 않는다"; fi
+	cp "$work/b/keep" "$r/kernel-build"
+	[[ ! -e $r/kernel-build.tmp ]] && ok "임시 파일을 남기지 않는다" || bad "kernel-build.tmp가 남았다"
+	# initramfs에 적힌 모듈 판을 읽는다(build-test.sh가 커널 판과 맞댄다)
+	if command -v lz4 >/dev/null && command -v cpio >/dev/null; then
+		mk() {
+			rm -rf "$work/i" && mkdir -p "$work/i/etc/buntos"
+			[[ -n $1 ]] && printf '%s\n' "$1" >"$work/i/etc/buntos/initramfs"
+			(cd "$work/i" && find . | cpio -o -H newc --quiet) | lz4 -l -q -f - "$work/i.lz4"
+		}
+		mk "busybox 1.37.0, modules 7.2.12-tb375fc-373, git abc"
+		[[ $(buildno_initramfs_modules "$work/i.lz4") == 7.2.12-tb375fc-373 ]] && ok "initramfs의 모듈 판을 읽는다" || bad "모듈 판"
+		mk "busybox 1.37.0, modules none, git abc"
+		[[ $(buildno_initramfs_modules "$work/i.lz4") == none ]] && ok "모듈 없는 initramfs는 none" || bad "none"
+		mk ""
+		[[ -z $(buildno_initramfs_modules "$work/i.lz4") ]] && ok "표시가 없으면 빈 값" || bad "표시 없음"
+		[[ -z $(buildno_initramfs_modules "$work/없는 파일") ]] && ok "파일이 없으면 빈 값" || bad "파일 없음"
+	else
+		echo "  건너뜀: lz4·cpio가 없다"
+	fi
+	exit "$fails"
+) || fails=$((fails + $?))
+
+echo "4. build.sh와 빌드 번호"
+(
+	fails=0
+	# 가짜 make: 받은 인자를 적고, kernel.release·Image·dtb·설치한 모듈 폴더를 커널처럼 만든다
+	mkdir -p "$work/fake"
+	cat >"$work/fake/make" <<'FAKE'
+#!/bin/bash
+echo "$*" >>"$FAKE_LOG"
+o= lv= targets=() imp=
+for a; do
+	case $a in
+	O=*) o=${a#O=} ;;
+	LOCALVERSION=*) lv=${a#LOCALVERSION=} ;;
+	INSTALL_MOD_PATH=*) imp=${a#INSTALL_MOD_PATH=} ;;
+	-* | *=*) ;;
+	*) targets+=("$a") ;;
+	esac
+done
+mkdir -p "$o/include/config" "$o/arch/arm64/boot/dts/mediatek"
+echo "7.2.12-tb375fc$lv" >"$o/include/config/kernel.release"
+for t in "${targets[@]}"; do
+	case $t in
+	Image) : >"$o/arch/arm64/boot/Image" ;;
+	dtbs) : >"$o/arch/arm64/boot/dts/mediatek/mt6897-lenovo-tb375fc.dtb" ;;
+	modules_install) mkdir -p "$imp/lib/modules/7.2.12-tb375fc$lv" ;;
+	esac
+done
+FAKE
+	chmod +x "$work/fake/make"
+	export FAKE_LOG=$work/make.log BUNTOS_BUILD_DIR=$work/bd JOBS=1
+	b=$tk/../build.sh
+	mkdir -p "$work/bd/tb375fc/out" && echo 372 >"$work/bd/tb375fc/out/.version"
+	PATH=$work/fake:$PATH "$b" dtbs >/dev/null 2>&1
+	grep -q 'LOCALVERSION= -j1 dtbs$' "$FAKE_LOG" && ! grep -q KBUILD_BUILD_VERSION "$FAKE_LOG" &&
+		ok "번호가 아직 없으면 dtbs는 판 끝에 아무것도 붙이지 않는다" || bad "번호 없는 dtbs: $(tail -n 1 "$FAKE_LOG")"
+	: >"$FAKE_LOG"
+	out=$(PATH=$work/fake:$PATH "$b" kernel 2>&1) || bad "build.sh kernel 실패: $out"
+	grep -q 'LOCALVERSION=-373 KBUILD_BUILD_VERSION=373 -j1 Image dtbs modules$' "$FAKE_LOG" &&
+		ok "kernel: 링크 횟수 372 다음 번호 373을 판과 #번호로 넘긴다" || bad "kernel 인자: $(head -n 1 "$FAKE_LOG")"
+	grep -q 'LOCALVERSION=-373 KBUILD_BUILD_VERSION=373 .*modules_install$' "$FAKE_LOG" &&
+		ok "modules_install도 같은 판" || bad "modules_install 인자"
+	[[ -d $work/bd/tb375fc/modules/lib/modules/7.2.12-tb375fc-373 ]] && ok "모듈 폴더 7.2.12-tb375fc-373" || bad "모듈 폴더"
+	[[ $out == *"커널: 7.2.12-tb375fc-373"* ]] && ok "판을 알린다" || bad "알림: $out"
+	: >"$FAKE_LOG"
+	PATH=$work/fake:$PATH "$b" config >/dev/null 2>&1 || true
+	! grep -v 'LOCALVERSION=-373 KBUILD_BUILD_VERSION=373 ' "$FAKE_LOG" | grep -q . &&
+		ok "config는 번호를 올리지 않고 마지막 번호(373)를 쓴다" || bad "config 인자: $(cat "$FAKE_LOG")"
+	[[ $(<"$work/bd/tb375fc/kernel-build") == 373 ]] && ok "config·dtbs는 번호를 올리지 않는다" || bad "번호가 올랐다"
+	: >"$FAKE_LOG"
+	PATH=$work/fake:$PATH "$b" kernel >/dev/null 2>&1
+	[[ -d $work/bd/tb375fc/modules/lib/modules/7.2.12-tb375fc-374 && ! -e $work/bd/tb375fc/modules/lib/modules/7.2.12-tb375fc-373 ]] &&
+		ok "다음 kernel은 374, modules/에는 그 판 하나만" || bad "두 번째 kernel"
+	echo garbage >"$work/bd/tb375fc/kernel-build"
+	: >"$FAKE_LOG"
+	if PATH=$work/fake:$PATH "$b" kernel >/dev/null 2>&1; then bad "깨진 번호로 빌드했다"; else
+		[[ ! -s $FAKE_LOG ]] && ok "번호 파일이 깨졌으면 make를 부르기 전에 멈춘다" || bad "깨진 번호로 make를 불렀다"
+	fi
+	exit "$fails"
+) || fails=$((fails + $?))
 
 if ((fails)); then
 	echo "실패 $fails개"

@@ -33,11 +33,12 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'kernel/tb375fc/build.sh a
 | `prepare` | 원본을 받아 작업 트리(`~/buntos-build/tb375fc/linux-7.2.12-tb375fc`)를 만들고 패치·장치 트리를 얹는다. 작업 트리는 git으로 원본을 기억해 두었다가 매번 되돌린 뒤 얹는다 |
 | `config` | arm64 defconfig에 조각을 합치고, 조각의 값이 그대로 들어가지 않은 기호를 알린다 |
 | `dtbs` | 장치 트리만 빌드한다 |
-| `kernel` | Image, 장치 트리, 모듈을 빌드하고 모듈을 `~/buntos-build/tb375fc/modules`에 설치한다 |
+| `kernel` | 빌드 번호를 하나 올리고 Image, 장치 트리, 모듈을 빌드해 모듈을 `~/buntos-build/tb375fc/modules`에 설치한다. 판은 `7.2.12-tb375fc-<번호>`, `uname -v`는 `#<번호>`다 |
 | `image-config` | 이미지용 작업 트리(`~/buntos-build/tb375fc/linux-7.2.12-image`)를 `prepare`처럼 만들고, Debian forky 설정에 조각을 합친다(`out-image/.config`). 디버그 섹션은 zstd로 줄인다. 조각의 값이 하나라도 빠지면 멈춘다 |
 | `image` | `image-config` 뒤 컴파일하고 커널 .deb를 만든다. `deb/`에 linux-image·linux-headers, `deb/extra/`에 -dbg·linux-libc-dev. 끝나면 `out-image/`를 지운다 |
 
 - 개발 빌드는 arm64 defconfig에 조각을 얹는다. 빠르고 플랫폼 드라이버가 넉넉하다.
+- 개발 커널은 빌드마다 판 이름이 다르다(2026-12-09부터). 번호는 `~/buntos-build/tb375fc/kernel-build`에 있고 `kernel`만 올린다(`buildno.sh`). 처음에는 지금까지 커널이 센 링크 횟수(`out/.version`) 다음 수에서 시작해 `#372` 같은 옛 번호와 겹치지 않는다. 모듈 폴더가 빌드마다 따로 생기므로, 기기에는 새 폴더를 `/usr/lib/modules/`에 더하기만 하고 옛 폴더는 남겨 둔다. 그러면 부트 이미지만 되돌려도 옛 커널이 자기 모듈을 찾는다. 이미지용 커널(`image`)은 꾸러미 이름이 판을 따르므로 아직 `7.2.12-tb375fc` 그대로다.
 - 이미지용 커널은 Debian forky 커널 설정에 같은 조각을 얹어 `build.sh image`로 빌드한다. 자기 작업 트리와 출력(`linux-7.2.12-image`, `out-image/`)을 써서 공용 작업 트리의 잠금을 잡지 않는다. 빌드 VM에서 컴파일 약 54분, 꾸러미 약 9분이고, 빌드 디스크는 작업 트리 2.4GB와 출력 17GB가 정점이다(맥 여유가 약 28GB일 때 시작한다). 꾸러미는 `linux-image-7.2.12-tb375fc`(판 `7.2.12-<n>+g<커밋>`)이고, 커널은 압축하지 않은 Image를 `/boot/vmlinuz-<판>`으로 싣는다. 디버그 정보는 Debian 그대로이고 디버그 섹션만 zstd로 줄인다(`DEBUG_INFO_COMPRESS=none`이면 줄이지 않는다). `debian-config.sh`는 설정만 만들어 본다(`out-debian/.config`). 기본은 패치 없는 원본 트리라 대기열의 기호는 따로 알리고, `KERNEL_TREE`·`KERNEL_OUT`·`STRICT=1`로 바꿀 수 있다.
 
 ```bash
