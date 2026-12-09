@@ -503,7 +503,9 @@ else
 	mk_bconf default=roots/plain pending=0
 	bc_boot bc-broken ""
 	has "서브볼륨이 아닌 default는 믿지 않고 명령줄로" '^BC root=FULL'
-	has "알렸다" 'bunt-init: boot.conf: not usable, using the command line'
+	# 바뀐 곳(2026-12-09): 콘솔의 bunt-init 줄은 루트 init의 dmesg -n 1이 아직 내보내지 않은 것을 버려 흔들린다.
+	# 같은 글이 남는 boot.log(BC log)로 본다
+	has "알렸다" 'BC log: boot.conf: not usable, using the command line'
 	has "고쳐 쓰지 않았다" 'BC conf: default=roots/plain pending=0[[:space:]]*$'
 
 	mk_bconf default=roots/a try=roots/b tries=2 pending=3
