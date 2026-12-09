@@ -12,8 +12,8 @@
 #   2. 그 설정에 조각을 merge_config.sh로 합치고 olddefconfig를 돌린다
 #   3. 조각의 값이 그대로 들어가지 않은 기호를 알린다(build.sh config와 같은 검사)
 # 원천 트리는 원본 linux-$version(패치 없음)을 읽기만 한다. build.sh의 작업 트리와 out/은 건드리지 않는다.
-# 패치 대기열이 더하는 기호까지 보려면 KERNEL_TREE에 build.sh prepare가 만든 작업 트리를 준다(그 트리로 빌드하지
-# 않을 때). 산출물은 저장소 밖 $BUNTOS_BUILD_DIR/tb375fc(기본 ~/buntos-build/tb375fc)에 둔다.
+# 패치 대기열과 EVDI(build.sh가 drivers/gpu/drm/evdi에 넣는다)가 더하는 기호까지 보려면 KERNEL_TREE에 build.sh
+# prepare가 만든 작업 트리를 준다(그 트리로 빌드하지 않을 때). 산출물은 저장소 밖 $BUNTOS_BUILD_DIR/tb375fc(기본 ~/buntos-build/tb375fc)에 둔다.
 #   debian-config/<snapshot>/config-<판>  Debian 설정 (받은 Release, Packages.xz, 패키지도 여기 둔다)
 #   out-debian/.config                    조각을 합친 설정 (KERNEL_OUT으로 바꾼다)
 # build.sh image-config는 KERNEL_TREE·KERNEL_OUT에 이미지용 작업 트리와 출력을 주고 STRICT=1로 부른다. STRICT=1이면
@@ -103,7 +103,7 @@ config() {
 	(cd "$out" && "$srctree/scripts/kconfig/merge_config.sh" -m -O "$out" "$dl/config-$krel" "$here/config/tb375fc.config" >/dev/null)
 	make_k olddefconfig >/dev/null
 	# 조각에 적은 값이 그대로 들어갔는지 본다(의존 기호가 모듈이거나 꺼져 있으면 m으로 내려가거나 빠진다).
-	# 원천 트리의 Kconfig에 없는 기호는 패치 대기열이 더하는 것이라 따로 모아 알린다
+	# 원천 트리의 Kconfig에 없는 기호는 패치 대기열이나 EVDI가 더하는 것이라 따로 모아 알린다
 	local line sym missing=0 absent=()
 	while read -r line; do
 		[[ "$line" =~ ^(CONFIG_[A-Z0-9_]+)=(.*)$ ]] || continue
@@ -117,7 +117,7 @@ config() {
 		missing=$((missing + 1))
 	done <"$here/config/tb375fc.config"
 	if [[ ${#absent[@]} -gt 0 ]]; then
-		echo "알림: 원천 트리에 없는 기호라 보지 못했다(패치 대기열): ${absent[*]}" >&2
+		echo "알림: 원천 트리에 없는 기호라 보지 못했다(패치 대기열·EVDI): ${absent[*]}" >&2
 	fi
 	echo "설정: $out/.config (Debian $krel 바탕, 조각에서 빠진 값 $missing개)"
 	if [[ "${STRICT:-}" == 1 && $((missing + ${#absent[@]})) -gt 0 ]]; then

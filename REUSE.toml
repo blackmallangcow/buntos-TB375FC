@@ -29,6 +29,14 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 buntOS contributors"
 SPDX-License-Identifier = "GPL-2.0-only"
 
+# EVDI(DisplayLink/evdi의 커널 모듈, GPL-2.0-only)에 얹는 고침과 그것을 리눅스 빌드 목록에 넣는 패치다. 위와 같은
+# 까닭으로 머리를 달 수 없고, 고치는 파일과 같은 GPL-2.0-only다
+[[annotations]]
+path = ["kernel/tb375fc/evdi/*.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 buntOS contributors"
+SPDX-License-Identifier = "GPL-2.0-only"
+
 # 위 항목의 예외. 패치가 고치는 파일의 라이선스가 GPL-2.0-only가 아니거나(dt-bindings의 이중 라이선스, mt76의
 # BSD-3-Clause-Clear, panthor의 GPL-2.0 OR MIT 등) 지은이가 다른 사람인(업스트림에서 가져온) 패치다.
 # 라이선스는 리눅스 7.2.12 원본에서 그 파일들의 SPDX 머리를 읽어 정했다. 여러 항목이 맞으면 뒤의 것이 쓰인다

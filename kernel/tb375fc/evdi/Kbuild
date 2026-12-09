@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2015-2026 DisplayLink (UK) Ltd.
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# EVDI를 리눅스 트리 안(drivers/gpu/drm/evdi)에서 빌드한다. build.sh prepare가 DisplayLink/evdi의 module/과 함께
+# 이 파일을 넣는다. kbuild는 같은 디렉터리에 Kbuild가 있으면 Makefile보다 먼저 읽는다(module/Makefile은 넣지 않는다).
+# 목적 파일 목록과 커널 API 검사(conftest.sh, evdi_detect.h)는 module/Makefile의 kbuild 갈래와 같다. 그 갈래와
+# 다른 것은 둘이다:
+# - 환경 변수 CFLAGS를 붙이지 않는다. 사용자 공간용 플래그가 들어 있을 수 있고, 셸마다 값이 다르면 evdi만 다시
+#   컴파일된다. 트리 안의 다른 드라이버처럼 kbuild의 플래그만 쓴다.
+# - -isystem include/uapi/drm을 주지 않는다. evdi는 <drm/...>과 자기 헤더만 쓴다.
+# 트리 밖에서 시험할 때(make M=)는 설정에 DRM_EVDI가 없으므로 모듈로 친다. 트리 안에서는 위 디렉터리의 Makefile이
+# DRM_EVDI가 켜졌을 때만 이리로 내려오므로 이 기본값이 쓰이지 않는다.
+CONFIG_DRM_EVDI ?= m
+
+evdi-y := evdi_platform_drv.o evdi_platform_dev.o evdi_sysfs.o evdi_modeset.o evdi_connector.o \
+	evdi_encoder.o evdi_drm_drv.o evdi_fb.o evdi_gem.o evdi_painter.o evdi_params.o evdi_cursor.o \
+	evdi_debug.o evdi_i2c.o
+evdi-$(CONFIG_COMPAT) += evdi_ioc32.o
+obj-$(CONFIG_DRM_EVDI) += evdi.o
+obj-$(CONFIG_DRM_EVDI_KUNIT_TEST) += tests/
+
+# 커널 API 차이는 conftest.sh가 이 커널의 컴파일러와 플래그로 시험 컴파일해 evdi_detect.h의 EVDI_HAVE_*로 낸다.
+# 내용이 같으면 파일을 바꾸지 않아 다시 컴파일하지 않는다
+ccflags-y += -include $(obj)/evdi_detect.h
+clean-files := evdi_detect.h evdi_detect.h.tmp
+$(addprefix $(obj)/, $(evdi-y) evdi_ioc32.o): $(obj)/evdi_detect.h
+$(obj)/evdi_detect.h: $(src)/conftest.sh FORCE
+	$(Q)$(CONFIG_SHELL) $(src)/conftest.sh "$(CC)" $@.tmp \
+		$(NOSTDINC_FLAGS) $(LINUXINCLUDE) $(KBUILD_CPPFLAGS) $(KBUILD_CFLAGS) -DMODULE
+	$(Q)cmp -s $@.tmp $@ 2>/dev/null && rm -f $@.tmp || mv $@.tmp $@
