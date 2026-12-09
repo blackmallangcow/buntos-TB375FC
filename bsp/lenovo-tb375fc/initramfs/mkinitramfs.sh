@@ -5,12 +5,17 @@
 # TB375FC 첫 부팅용 initramfs를 만든다. 빌드 VM(Debian arm64)에서 돈다.
 # busybox-static, 같은 디렉터리의 init·profile, modules.list의 커널 모듈을 newc cpio로 묶어(mkcpio.py) LZ4 legacy로
 # 누른다. 원래 init_boot의 램디스크와 같은 꼴이고, ../boot/mkimages.sh가 init_boot.img에 넣는다.
-# 사용법: mkinitramfs.sh [--out 파일] [--modules 디렉터리] [--extra-modules 파일] [--busybox 파일]
+# 복구 메뉴(설치기·복구 설계안 5절, 2026-12-09에 더함): 저장소의 recovery 크레이트를 정적 링크로 빌드해 /usr/bin/buntos-recovery로,
+# 그 동작 스크립트를 /usr/libexec/buntos/recovery-action으로 넣는다. 빌드는 이 컴퓨터의 cargo(BUNTOS_CARGO로 바꾼다)로 하고,
+# 대상 디렉터리는 이미지 빌드와 섞이지 않게 따로 둔다(BUNTOS_BUILD_DIR/cargo-target-initramfs).
+# 사용법: mkinitramfs.sh [--out 파일] [--modules 디렉터리] [--extra-modules 파일] [--busybox 파일] [--recovery 파일 | --no-recovery]
 #   --out      출력 (기본 ~/buntos-build/tb375fc/images/initramfs.cpio.lz4)
 #   --modules  커널 모듈을 설치한 디렉터리(make modules_install INSTALL_MOD_PATH=<여기>). 그 아래 lib/modules/<판>이
 #              하나 있어야 한다. modules.list의 모듈과 그 의존 모듈만 넣는다. 주지 않으면 모듈 없이 만든다(모두 내장일 때)
 #   --extra-modules  modules.list 뒤에 더할 모듈 목록(같은 꼴). 시험(test.sh)에만 필요한 모듈을 modules.list에 섞지 않으려고 쓴다
 #   --busybox  정적 링크한 busybox (기본 /bin/busybox, Debian busybox-static). 이 컴퓨터에서 돌아야 한다(애플릿 목록)
+#   --recovery 이미 빌드한 정적 buntos-recovery를 쓴다(주지 않으면 cargo로 빌드한다)
+#   --no-recovery  복구 메뉴 없이 만든다. 넘어가지 못하면 예전처럼 셸로 남는다
 set -euo pipefail
 umask 022
 
@@ -20,6 +25,7 @@ out="$HOME/buntos-build/tb375fc/images/initramfs.cpio.lz4"
 modroot=
 extra_modules=/dev/null
 busybox=/bin/busybox
+recovery=build
 
 die() {
 	echo "mkinitramfs: $*" >&2
@@ -32,6 +38,8 @@ while [[ $# -gt 0 ]]; do
 	--modules) modroot=${2:?"--modules에 디렉터리가 필요하다"}; shift 2 ;;
 	--extra-modules) extra_modules=${2:?"--extra-modules에 파일이 필요하다"}; shift 2 ;;
 	--busybox) busybox=${2:?"--busybox에 파일이 필요하다"}; shift 2 ;;
+	--recovery) recovery=${2:?"--recovery에 파일이 필요하다"}; shift 2 ;;
+	--no-recovery) recovery=none; shift ;;
 	*) die "모르는 인자: $1 (사용법은 이 파일의 머리말)" ;;
 	esac
 done
@@ -42,6 +50,25 @@ done
 [[ -x $busybox ]] || die "$busybox가 없다 (busybox-static)"
 if command -v file >/dev/null && ! file -L "$busybox" | grep -q 'statically linked'; then
 	die "$busybox가 정적 링크가 아니다 (initramfs에는 라이브러리가 없다)"
+fi
+
+# 복구 메뉴: 정적 링크로 빌드한다. initramfs에는 라이브러리가 없다
+if [[ $recovery == build ]]; then
+	cargo=${BUNTOS_CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
+	[[ -x $cargo ]] || die "cargo가 없어 복구 메뉴를 빌드하지 못한다(--no-recovery로 메뉴 없이 만든다)"
+	triple=$("$cargo" -vV | sed -n 's/^host: //p')
+	ctarget=${BUNTOS_BUILD_DIR:-$HOME/buntos-build}/cargo-target-initramfs
+	# --target을 주어 crt-static이 빌드 스크립트와 매크로에는 걸리지 않게 한다. 디버그 정보는 빼고 기호를 지운다
+	(cd "$repo" && RUSTFLAGS='-C target-feature=+crt-static' CARGO_PROFILE_RELEASE_DEBUG=false \
+		CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_TARGET_DIR="$ctarget" \
+		"$cargo" build --release --locked -q -p buntos-recovery --target "$triple") || die "복구 메뉴를 빌드하지 못했다"
+	recovery=$ctarget/$triple/release/buntos-recovery
+fi
+if [[ $recovery != none ]]; then
+	[[ -x $recovery ]] || die "$recovery가 없다"
+	if command -v file >/dev/null && ! file -L "$recovery" | grep -E 'statically linked|static-pie linked' >/dev/null; then
+		die "$recovery가 정적 링크가 아니다"
+	fi
 fi
 
 work=$(mktemp -d)
@@ -63,6 +90,11 @@ install -m 0644 "$here/profile" "$root/etc/profile"
 install -D -m 0755 "$here/../mkosi.extra/usr/libexec/buntos/usb-gadget" "$root/usr/libexec/buntos/usb-gadget"
 # boot.conf 라이브러리도 루트의 boot-ok와 같은 파일이다(2026-12-09에 더함)
 install -D -m 0644 "$here/../mkosi.extra/usr/lib/buntos/bootconf.sh" "$root/usr/lib/buntos/bootconf.sh"
+# 복구 메뉴와 그 동작(2026-12-09에 더함)
+if [[ $recovery != none ]]; then
+	install -D -m 0755 "$recovery" "$root/usr/bin/buntos-recovery"
+	install -D -m 0755 "$here/../mkosi.extra/usr/libexec/buntos/recovery-action" "$root/usr/libexec/buntos/recovery-action"
+fi
 echo 'root:x:0:0:root:/root:/bin/sh' >"$root/etc/passwd"
 echo 'root:x:0:' >"$root/etc/group"
 : >"$root/etc/buntos/modules"
@@ -127,7 +159,8 @@ if [[ $rev != unknown && -n $(git -C "$repo" status --porcelain -- bsp/lenovo-tb
 fi
 # head -n 1이면 pipefail에서 busybox가 SIGPIPE를 맞아 가끔(400번에 33번) 스크립트가 141로 끝난다. awk는 끝까지 읽는다
 bbver=$("$busybox" 2>&1 | awk 'NR == 1 {print $2}')
-echo "busybox $bbver, modules $modver, git $rev" >"$root/etc/buntos/initramfs"
+menu=$([[ $recovery != none ]] && echo "recovery menu" || echo "no recovery menu")
+echo "busybox $bbver, modules $modver, $menu, git $rev" >"$root/etc/buntos/initramfs"
 
 # 커널은 init을 띄우기 전에 /dev/console을 연다. initramfs에는 devtmpfs가 저절로 붙지 않으므로 노드를 넣는다
 python3 -I "$here/mkcpio.py" "$work/initramfs.cpio" "$root" dev/console:600:c:5:1 dev/null:666:c:1:3
@@ -141,5 +174,10 @@ for want in init sbin/init sbin/switch_root sbin/run-init usr/sbin/chroot usr/bi
 	grep -q " $want\( ->.*\)\?$" "$work/list" || die "만든 initramfs에 $want가 없다"
 done
 grep -q '^-.* bin/busybox$' "$work/list" || die "만든 initramfs의 bin/busybox가 실행 파일이 아니다"
+if [[ $recovery != none ]]; then
+	for want in usr/bin/buntos-recovery usr/libexec/buntos/recovery-action; do
+		grep -q "^-.* $want$" "$work/list" || die "만든 initramfs에 $want가 없다"
+	done
+fi
 echo "initramfs: $out ($(stat -c %s "$out")바이트, cpio $(stat -c %s "$work/initramfs.cpio")바이트," \
-	"항목 $(wc -l <"$work/list")개, busybox $bbver, 모듈 $modver, git $rev)"
+	"항목 $(wc -l <"$work/list")개, busybox $bbver, 모듈 $modver, $menu, git $rev)"

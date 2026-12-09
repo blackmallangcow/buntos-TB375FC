@@ -6,8 +6,9 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 |---|---|
 | `boot/mkimages.sh` | boot·init_boot·vendor_boot·dtbo를 만든다. 헤더 v4, 커널은 LZ4 legacy, vendor_boot의 DTB 영역은 DT 표(`dt_table.py`), dtbo는 빈 오버레이 하나 |
 | `boot/test.sh` | 넷을 만들어 다시 풀고 넣은 것과 바이트를 견준다. 원래 이미지가 있으면 머리 필드도 견준다(`check_images.py`) |
-| `initramfs/` | busybox initramfs. 화면·UART에 셸을 띄우고, 직전 부팅의 pstore 기록을 떠 둔다. 명령줄에 `root=`가 있으면 그 파티션으로 넘어간다(`switch_root`). 못 넘어가면 까닭을 남기고 USB 가젯(ACM + NCM, 기기 172.16.42.1) 셸로 남아 nvdata·nvcfg·persist를 읽기 전용으로 붙인다 |
-| `initramfs/test.sh` | 루트 전환을 QEMU virt에서 시험한다. 쪽 4096바이트 GPT 디스크, 넘어가지 못하는 경우 열아홉 가지, `--root`를 주면 systemd·가젯·SSH까지 본다. 시험 이미지 설정은 `initramfs/test-image/` |
+| `initramfs/` | busybox initramfs. 화면·UART에 셸을 띄우고, 직전 부팅의 pstore 기록을 떠 둔다. 명령줄에 `root=`가 있으면 그 파티션으로 넘어간다(`switch_root`). 못 넘어가면 까닭을 남기고 복구 메뉴(아래 절)를 띄운다. 메뉴가 뜨지 못하면 셸과 USB 가젯(ACM + NCM, 기기 172.16.42.1)으로 남아 nvdata·nvcfg·persist를 읽기 전용으로 붙인다 |
+| `initramfs/test.sh` | 루트 전환을 QEMU virt에서 시험한다. 쪽 4096바이트 GPT 디스크, 넘어가지 못하는 경우 열아홉 가지, boot.conf, 복구 메뉴(화면을 `buntos-recovery preview`와 픽셀까지 맞대고 키를 넣는다), `--root`를 주면 systemd·가젯·SSH까지 본다. 시험 이미지 설정은 `initramfs/test-image/` |
+| `initramfs/recovery-action-test.sh` | 복구 메뉴의 디스크 일(`recovery-action`)과 `buntos-recovery`의 도구(스냅숏, 슬롯, 파일 꺼내기 서버)를 루프 장치의 진짜 btrfs에서 시험한다. 기기와 QEMU 없이 루트 권한만 있으면 busybox sh와 dash로 돈다 |
 | `mkosi.extra/` | 진짜 루트에 넣는 것: 개발용 USB 길(가젯 스크립트, 서비스 셋), 프리셋, apt 보호(아래 절), 파일 시스템 늘리기 설정, UFS를 데스크톱에서 가리는 udev 규칙(`usr/lib/udev/rules.d/90-buntos-tb375fc-hide-ufs.rules`), 부팅 때 드라이버를 올리는 서비스(`buntos-display`, `buntos-gpu`, `buntos-wifi`, `buntos-charge`) |
 | `udev/test.sh` | UFS 가리기 규칙을 시험한다. 인자 없이 돌면 몇 초 만에 `udevadm verify`와 규칙 검사(UDISKS_* 말고는 정하지 않는지, 규칙이 기대는 장치 트리 노드·드라이버 이름이 소스에 있는지)를 본다. `--root`를 주면 QEMU virt에서 UFS(LU 둘, 4096바이트 쪽 GPT에 안드로이드를 흉내 낸 파티션과 buntOS 루트)와 USB 메모리를 함께 달아 initramfs로 루트에 넘어간 뒤, 진짜 udev가 UFS에만 값을 붙이는지, `/dev/disk/by-partlabel`·nvdata `ro,noload` 붙이기·슬롯 굽기가 그대로인지, 이미지에 udisks2가 있으면 gvfs가 UFS 볼륨을 내놓지 않는지까지 본다 |
 | `mkosi.postinst.chroot` | systemd-repart와 gpt-auto 생성기를 가리고, 파일 시스템 늘리기를 켠다. 이 기기에서는 GPT를 고치면 안 된다 |
@@ -143,11 +144,12 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'x=$(mktemp -d) && dpkg-de
 | `rootfstype=btrfs`, `rw` | 없으면 mount가 형식을 찾고 읽기 전용으로 붙인다. LK가 `ro`를 덧붙여도 `rw`가 이긴다 |
 | `systemd.firstboot=no` | 공통 레시피가 UKI에 넣는 값과 같다. 없으면 처음 켤 때 `systemd-firstboot`가 화면에서 입력을 기다린다 |
 | `buntos.usbdebug=1` | 진짜 루트의 개발용 USB 길을 켠다. 출시 부트 이미지에는 넣지 않는다 |
+| `buntos.usbshell=1` | initramfs에 머물 때 USB 직렬(ttyGS0)에 암호 없는 셸을 연다. 없으면 복구 메뉴의 "터미널"을 화면에서 골라야 열린다. 출시 부트 이미지에는 넣지 않는다 |
 | `systemd.set_credential_binary=ssh.authorized_keys.root:…` | root의 SSH 공개 키. 한 번 들어가면 루트에 남는다. ed25519를 쓴다. RSA 4096은 명령줄 한도(boot v4 1536바이트)에 빠듯하다 |
 
 LK가 자기 `root=`를 덧붙여도(순정 트리의 `/chosen`은 `root=/dev/ram`이다) 우리 값으로 넘어간다. `PARTLABEL=`, `PARTUUID=`, `UUID=`가 `/dev/` 경로보다 먼저이고, `/dev/ram*`, `/dev/dm-*`, `/dev/root`, `/dev/nfs`는 버린다. `init=/init`도 버린다.
 
-못 넘어가면 패닉 없이 셸이 뜬다. 까닭은 화면, dmesg, pstore, `/run/buntos/boot.log`에 남고, 셸을 열면 먼저 보인다. 찾지 못했으면 `/run/buntos/block.txt`에 장치와 GPT 이름 목록이 있다. 넘어간 뒤에도 `/run/buntos`의 기록은 남는다.
+못 넘어가면 패닉 없이 복구 메뉴가 뜨고, 메뉴에서 나오거나 메뉴가 뜨지 못하면 셸이 뜬다. 까닭은 dmesg, pstore, `/run/buntos/boot.log`에 남고, 셸을 열면 먼저 보인다. 찾지 못했으면 `/run/buntos/block.txt`에 장치와 GPT 이름 목록이 있다. 넘어간 뒤에도 `/run/buntos`의 기록은 남는다.
 
 호스트에서 들어가기(`buntos.usbdebug=1`):
 
@@ -176,7 +178,7 @@ pending=0
 
 - 켜기마다 initramfs가 먼저 적고 넘어간다. `try`가 있고 `tries`가 남았으면 하나 줄이고 `try`로, 아니면 `try`를 지우고 `default`로 켜면서 `pending`을 하나 올린다. 그래서 패닉, 멈춤, 강제로 끈 부팅은 모두 실패로 남는다.
 - 로그인 화면(greetd)이 뜨고 20초 동안 그대로면 `buntos-boot-check.service`가 `boot-complete.target`을 통과시키고, `buntos-boot-ok.service`가 `try`를 `default`로 올리거나 `pending`을 0으로 되돌린다(systemd의 자동 부팅 평가와 같은 꼴). 지금 `/`가 initramfs가 고른 서브볼륨이 아니면 적지 않는다.
-- `default`도 세 번 이어서 잘 켜지지 않으면(`pending=3`) 복구로 간다. LK가 복구 모드(부팅 모드 2)로 켰을 때도 같다. 복구 메뉴가 생기기 전까지는 지금의 실패 길(화면·USB 셸)에 머문다.
+- `default`도 세 번 이어서 잘 켜지지 않으면(`pending=3`) 복구 메뉴로 간다. LK가 복구 모드(부팅 모드 2)로 켰을 때도 같다.
 - 꺼진 채 충전(부팅 모드 8·9)은 `default`로 켜되 세지 않는다.
 - 고른 것은 `/run/buntos/boot-choice`(`kind=try|default|charger|recovery|legacy`, `root=`)에 남는다. `boot.conf`가 이상하면(`default`가 서브볼륨이 아님, 이상한 글자, `..`) 믿지 않고 명령줄로 켠다. 모르는 줄은 남겨 쓴다.
 - 읽고 쓰는 코드는 initramfs와 루트가 함께 쓰는 `mkosi.extra/usr/lib/buntos/bootconf.sh` 하나다. 쓰기는 새 파일에 쓰고 디스크에 내린 뒤 이름을 바꾼다.
@@ -186,6 +188,37 @@ pending=0
 ```bash
 bsp/lenovo-tb375fc/initramfs/bootconf-test.sh
 limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initramfs/test.sh --only bootconf'
+```
+
+### 복구 메뉴
+
+2026-12-09부터 initramfs에 복구 메뉴(`buntos-recovery`, [README](../../recovery/README.md))가 들어간다(설치기·복구 설계안 5절). 화면에 직접 그리고 음량 위·아래 키로 고르고 전원 키로 정한다.
+
+| 들어가는 길 | `--entry` | 처음 고른 줄 |
+|---|---|---|
+| 루트로 넘어가지 못했거나 boot.conf가 세 번 실패를 적었다 | `auto` | 이전 시스템이 있으면 그것, 없으면 다시 시도하기 |
+| LK가 복구 모드로 켰다(부팅 모드 2) | `bootloader` | 다시 시도하기 |
+| 켤 때 음량 아래 키를 누르고 있었다(꺼진 채 충전·LK 복구 모드 말고) | `manual` | 다시 시도하기. 60초 동안 아무것도 누르지 않으면 보통으로 켠다 |
+
+| 줄 | 하는 일 |
+|---|---|
+| 다시 시도하기 | boot.conf의 실패 횟수를 0으로 하고 다시 켠다 |
+| 이전 시스템으로 켜기 | 지금 루트를 `<이름>.before-rollback-<시각>`으로 남기고 가장 새 apt-guard 스냅숏을 쓰기 가능한 루트로 만든다(`apt-guard rollback`과 같다). 지금은 `/home`이 루트 안에 있어 홈도 그날로 돌아간다. 홈이 `@home`으로 떨어져 있으면 그대로 둔다 |
+| 이전 커널로 켜기 | 루트의 `/var/lib/buntos/boot/prev.img`(이전 부트 이미지)를 지금 슬롯의 boot에 쓰고, 다시 읽어 해시를 맞댄다. 다르면 원래 것을 되써 둔다 |
+| 파일 꺼내기 | 루트를 읽기 전용으로 붙이고 USB 네트워크에 홈 폴더를 보인다. 맥 브라우저로 `http://172.16.42.1`을 연다. 폴더는 tar로 받는다 |
+| 안드로이드로 돌아가기 | misc에서 슬롯 a를 활성으로 하고 다시 켠다(fastboot `--set-active=a`와 같은 값) |
+| 공장 초기화 | 전원 키를 3초 잡아야 한다. 새 배치(`images/`)가 있는 기기에서만 된다. 지금 기기에서는 까닭을 보이고 아무것도 하지 않는다 |
+| 터미널 (개발자용) | USB 직렬(ttyGS0)에 root 셸을 연다. 메뉴로 돌아가면 닫는다 |
+
+- 디스크 일은 `mkosi.extra/usr/libexec/buntos/recovery-action`(busybox sh)이 한다. 실패 화면은 디스크를 바꾸기 전에 멈췄을 때만 "아무것도 바꾸지 않았습니다"라고 쓴다.
+- 자동·LK로 들어온 메뉴는 10분 동안 아무 키도 누르지 않으면 끈다(파일 꺼내기·터미널을 켜 둔 동안은 세지 않는다). 배터리가 다 닳지 않게 한다.
+- 보통으로 다시 켤 때마다 misc의 `boot-recovery` 명령을 지운다. LK가 다시 복구로 켜지 않게 한다.
+- 메뉴를 쓰지 않으려면 명령줄에 `buntos.recovery=0`을 준다. 그러면 예전처럼 셸로 남는다.
+- 메뉴가 쓰는 키 장치는 `evdev` 모듈이 만든다(`initramfs/modules.list`). 커널 설정에서 내장이면 넣지 않는다.
+
+```bash
+sudo bsp/lenovo-tb375fc/initramfs/recovery-action-test.sh
+limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initramfs/test.sh --only recovery'
 ```
 
 ## 기기에서 띄우기 전에

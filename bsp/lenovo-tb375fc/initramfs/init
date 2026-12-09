@@ -13,7 +13,9 @@
 #   기기에서는 이 길이 유일한 구조 수단이라, 되돌릴 수 없는 switch_root 앞에서 모든 실패를 먼저 걸러 낸다
 # - /etc/inittab을 만들어 busybox init에 넘긴다. busybox init이 console=의 화면(tty0)과 UART(ttyS0)에 셸을 띄우고
 #   "/init --late"를 한 번 돌린다
-# - --late: USB 가젯(usb-gadget: ACM + NCM, 기기 172.16.42.1/24)을 띄우고 ttyGS0에 셸을 더한다.
+# - 루트로 넘어가지 못하면 복구 메뉴(buntos-recovery, 설치기·복구 설계안 5절)를 띄운다. 켤 때 음량 아래 키를 누르고
+#   있었으면 넘어가기 전에 띄운다. 메뉴를 띄우지 못하면(화면이나 키가 없다) 예전처럼 셸로 남는다
+# - --late: USB 가젯(usb-gadget: ACM + NCM, 기기 172.16.42.1/24)을 띄운다. buntos.usbshell=1이면 ttyGS0에 셸을 더한다.
 #   nvdata·nvcfg·persist를 GPT 파티션 이름으로 찾아 /mnt/vendor/<이름>에 읽기 전용으로 붙인다(Wi-Fi 보정값이 nvdata에 있다)
 # 진행은 /dev/kmsg로 알린다. 커널이 모든 콘솔(simpledrm 화면, UART)과 dmesg, pstore에 함께 남기고, 같은 글을
 # /run/buntos/boot.log에도 적는다. 화면 콘솔(fbcon)에 한글 글꼴이 없어 기기에 찍는 글은 영어로 쓴다.
@@ -32,11 +34,18 @@
 #   buntos.autoreboot=<초> 그만큼 뒤에 따뜻하게 재부팅한다. 입력 장치가 없을 때 기록을 pstore에 남기는 시험용이다
 #   buntos.dump=1          재부팅 직전에 클럭, 레일, 인터럽트, 미뤄진 장치 등의 상태를 커널 기록에 남긴다 (console-ramoops-0)
 #   buntos.lk_bootmode=<n> 커널이 LK의 부팅 모드를 넘긴다. 2(복구)면 루트로 넘어가지 않고 복구로, 8·9(꺼진 채 충전)면 횟수를 세지 않는다
+#   buntos.recovery=0      복구 메뉴를 띄우지 않는다(넘어가지 못하면 예전처럼 셸로 남는다)
+#   buntos.usbshell=1      initramfs에 머물 때 USB 직렬(ttyGS0)에 암호 없는 셸을 연다(개발용). 없으면 복구 메뉴의
+#                          "터미널"을 화면에서 골라야 열린다
 #
 # 바뀐 곳(2026-12-09, 설치기·복구 설계안 4.2절): rootfstype=btrfs인 루트의 맨 위(subvolid=5)에 boot.conf가 있으면 그것으로
 # 켤 서브볼륨을 고르고 부팅 횟수를 센다(/usr/lib/buntos/bootconf.sh). 고른 것은 /run/buntos/boot-choice에 남겨 루트의
 # boot-ok가 잘 켜졌다고 적게 한다. 같은 루트가 세 번 이어서 잘 켜지지 않았거나 LK가 복구로 켰으면 복구로 간다.
 # boot.conf가 없으면 이전과 같다
+#
+# 바뀐 곳(2026-12-09, 설계안 5절): 복구 메뉴. 넘어가지 못하면(boot.conf의 복구, LK 복구 모드, 루트 실패) 셸 대신 메뉴를
+# 띄우고, 켤 때 음량 아래 키를 누르고 있었으면 넘어가기 전에 띄운다. ttyGS0 셸은 buntos.usbshell=1일 때만 연다(출시용
+# 프로필에서 USB에 꽂기만 해서 열리던 셸을 닫는다)
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=linux ENV=/etc/profile
 log=/run/buntos/boot.log
@@ -204,7 +213,10 @@ late() {
 	wait_s=$(arg buntos.wait 30)
 	(
 		if /usr/libexec/buntos/usb-gadget "TB375FC initramfs"; then
-			echo "ttyGS0::respawn:/bin/sh" >>/etc/inittab && kill -HUP 1
+			# 바뀐 곳(2026-12-09): 암호 없는 USB 셸은 개발용 프로필(buntos.usbshell=1)에서만 연다
+			if [ "$(arg buntos.usbshell)" = 1 ]; then
+				echo "ttyGS0::respawn:/bin/sh" >>/etc/inittab && kill -HUP 1
+			fi
 			if [ "$(arg buntos.telnet)" = 1 ] && telnetd -b 172.16.42.1 -l /bin/sh; then
 				say "telnetd: 172.16.42.1:23, no password"
 			fi
@@ -395,6 +407,51 @@ boot_choice() {
 	return $rc
 }
 
+# --- 복구 메뉴 (설치기·복구 설계안 5절, 2026-12-09) -------------------------------------------------------------
+RECOVERY=/usr/bin/buntos-recovery
+
+# 켤 때 음량 아래 키를 누르고 있었나. LK 복구 모드(2)는 어차피 메뉴로 가고, 꺼진 채 충전(8·9)에서는 묻지 않는다
+manual_recovery() {
+	[ "$(arg buntos.recovery 1)" != 0 ] && [ -x "$RECOVERY" ] || return 1
+	case $(arg buntos.lk_bootmode) in
+	2 | 8 | 9) return 1 ;;
+	esac
+	"$RECOVERY" keys-held
+}
+
+# 복구 메뉴를 띄운다. $1 들어온 길(auto, manual, bootloader), $2 루트 장치(모르면 빈 값). 디스크 일은 메뉴가
+# recovery-action에 맡긴다. 메뉴가 "boot"를 내면(손으로 들어와 60초 동안 아무것도 고르지 않았다) 0으로 돌아온다.
+# 다시 켜기와 끄기는 돌아오지 않는다. 메뉴를 띄우지 못하면 1이고, 부른 쪽이 예전 길로 간다
+recovery() {
+	local word
+	[ "$(arg buntos.recovery 1)" != 0 ] || return 1
+	if [ ! -x "$RECOVERY" ]; then
+		say "recovery: no menu in this initramfs"
+		return 1
+	fi
+	printf 'root_dev=%s\nmodel=TB375FC\n' "$2" >/run/buntos/recovery.env
+	say "recovery: menu ($1)"
+	word=$("$RECOVERY" menu --entry "$1" 2>>/run/buntos/recovery.log)
+	case $word in
+	boot)
+		say "recovery: nothing chosen, booting"
+		return 0
+		;;
+	reboot)
+		say "recovery: rebooting"
+		sync
+		reboot -f
+		;;
+	poweroff)
+		say "recovery: powering off"
+		sync
+		poweroff -f
+		;;
+	esac
+	fail "recovery: the menu did not run ($(tail -n 1 /run/buntos/recovery.log 2>/dev/null))"
+	return 1
+}
+
 # 넘어가지 못하고 돌아올 때 붙인 루트를 뗀다
 leave_root() {
 	umount /sysroot || say "root: could not unmount /sysroot"
@@ -421,6 +478,13 @@ try_root() {
 		sleep 1
 		i=$((i + 1))
 	done
+	# 복구 메뉴가 쓸 루트 장치(넘어가지 못해도 남긴다)
+	found_dev=$dev
+	# 바뀐 곳(2026-12-09): 켤 때 음량 아래 키를 누르고 있었으면 넘어가기 전에 복구 메뉴를 띄운다
+	if [ -n "$manual" ]; then
+		manual=
+		recovery manual "$dev"
+	fi
 	fstype=$(arg rootfstype)
 	flags=$(arg rootflags)
 	# 바뀐 곳(2026-12-09): 켤 서브볼륨을 boot.conf가 고른다. 복구로 가야 하면 넘어가지 않는다
@@ -516,7 +580,16 @@ main() {
 
 	# root=가 없으면 아무 말 없이 지금처럼 이어 간다
 	if [ -n "$(args root)" ]; then
-		try_root || fail "root: staying in the initramfs (shells on the consoles and USB)"
+		# 바뀐 곳(2026-12-09): 키는 모듈을 올린 뒤, 루트를 기다리기 전에 본다(기다리는 동안 손을 뗄 수 있다)
+		manual=
+		manual_recovery && manual=1
+		found_dev=
+		if ! try_root; then
+			entry=auto
+			grep -qx why=bootloader /run/buntos/boot-choice 2>/dev/null && entry=bootloader
+			recovery "$entry" "$found_dev"
+			fail "root: staying in the initramfs (shells on the consoles$([ "$(arg buntos.usbshell)" = 1 ] && echo ' and USB'))"
+		fi
 	fi
 
 	cons=$(consoles)

@@ -10,7 +10,7 @@
 |---|---|
 | `gen_dts.py` | 안드로이드의 `/sys/firmware/fdt`에서 예약 영역과 LK가 적는 값(`emi-addr`, `memory-region`, `gpueb_mem_*`)을 읽어 시험 dts를 만든다. 퓨즈 사본 `atag,devinfo`는 기기 값이라 셋째 인자의 `lk-private.dtsi`로 내고 저장소에 넣지 않는다(`.handoff/tb375fc-test-kernel/`). 원본 트리에는 식별자가 있어 저장소에 넣지 않는다 |
 | `mt6897-lenovo-tb375fc-test.dts` | 위에서 만든 트리. 보드 dts를 포함하고 메모리, 예약 영역을 더한다. 명령줄은 2026-12-09부터 부트 프로필에서 온다 |
-| `profiles/dev.cmdline`, `profiles/release.cmdline` | 부트 프로필(내장 명령줄). 개발용은 그 전까지 dts에 박혀 있던 명령줄과 같고, 출시용은 개발용 문(`buntos.usbdebug`, `buntos.telnet`, `buntos.autoreboot`, `buntos.dump`, `ignore_loglevel`)을 뺐다 |
+| `profiles/dev.cmdline`, `profiles/release.cmdline` | 부트 프로필(내장 명령줄). 개발용은 그 전까지 dts에 박혀 있던 명령줄에 `buntos.usbshell=1`(initramfs의 USB 직렬 셸)만 더했고, 출시용은 개발용 문(`buntos.usbdebug`, `buntos.usbshell`, `buntos.telnet`, `buntos.autoreboot`, `buntos.dump`, `ignore_loglevel`)을 뺐다 |
 | `profile.sh` | 프로필을 한 줄로 낸다. 출시용에 개발용 낱말이 있거나, `root=PARTLABEL=buntos`가 없거나, 너무 길면 멈춘다 |
 | `tests/run.sh` | 단위 시험: 프로필, `builtin-dtb.py`가 넣는 C 코드를 커널 함수 흉내(`tests/kshim.h`)와 함께 사용자 공간에서 돌린다. 빌드 번호(`../buildno.sh`)와, 가짜 make로 `build.sh`가 넘기는 판 이름도 본다 |
 | `test-stage.dtsi` | 시험하는 단계까지 켤 노드(지금 핀, 클럭, SPMI, USB, UFS, 입력, connsys, RTC, 열, 게이지, GPU, 충전, 화면). 보드 dts는 그대로 두고 여기서만 `okay`로 바꾼다 |

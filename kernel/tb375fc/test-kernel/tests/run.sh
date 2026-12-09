@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # 시험 커널 도구의 단위 시험. 기기도 커널 빌드도 없이 돈다. 빌드 VM에서는 작업 트리를 그대로 쓴다.
-# 1) 부트 프로필(profile.sh): 개발용이 옛 내장 명령줄과 같은지, 출시용이 개발용에서 개발용 낱말만 뺀 것인지,
+# 1) 부트 프로필(profile.sh): 개발용이 옛 내장 명령줄(+ buntos.usbshell=1)과 같은지, 출시용이 개발용에서 개발용 낱말만 뺀 것인지,
 #    잘못된 프로필(개발용 낱말, 빠진 root=, 따옴표, 너무 긴 줄, 모르는 이름)을 막는지, fdtput으로 넣고 읽으면 같은지
 # 2) builtin-dtb.py: 커널 작업 트리의 setup.c 사본에 적용되는지 보고, 넣은 C 코드만 떠서 커널 함수 흉내(kshim.h)와
 #    작업 트리의 libfdt로 컴파일해 lk-fdt-test.c의 경계 조건을 돌린다
@@ -26,9 +26,10 @@ echo "1. 부트 프로필"
 old='console=tty0 ignore_loglevel log_buf_len=1M root=PARTLABEL=buntos rootflags=subvol=buntos-full rootfstype=btrfs rw systemd.firstboot=no drm_client_lib.active= buntos.usbdebug=1 buntos.wait=10 buntos.telnet=1 buntos.autoreboot=30 modprobe.blacklist=mt7921soc,mtk_connsys,btmtkbeif,panthor,mt6375,mt6375_charger,tcpci_mt6375,mediatek_drm,mtk_mmsys,phy_mtk_mipi_dsi_drv,panel_novatek_nt36532,snd_soc_mt6897_afe,mt6897_mt6368,snd_soc_mt6368,snd_soc_aw88395,mtk_smi,mtk_iommu,mtk_dvfsrc,mt6897_vcp,mt6897_vdec,mt6897_seninf,mt6897_camsv buntos.dump=1 panic=30 clk_ignore_unused pd_ignore_unused regulator_ignore_unused arm64.nomte'
 dev=$("$tk/profile.sh" dev)
 rel=$("$tk/profile.sh" release)
-[[ $dev == "$old" ]] && ok "개발용 = 옛 내장 명령줄" || bad "개발용이 옛 명령줄과 다르다"
+# 바뀐 곳(2026-12-09): initramfs의 USB 셸이 buntos.usbshell=1일 때만 열리게 되어 개발용에 그 낱말 하나를 더했다
+[[ $dev == "${old/buntos.usbdebug=1 /buntos.usbdebug=1 buntos.usbshell=1 }" ]] && ok "개발용 = 옛 내장 명령줄 + buntos.usbshell=1" || bad "개발용이 옛 명령줄과 다르다"
 # 출시용 = 개발용 - 개발용 낱말 (낱말 차례까지)
-want=$(tr ' ' '\n' <<<"$dev" | grep -Ev '^(buntos\.usbdebug|buntos\.telnet|buntos\.autoreboot|buntos\.dump|ignore_loglevel)(=|$)' | paste -sd' ')
+want=$(tr ' ' '\n' <<<"$dev" | grep -Ev '^(buntos\.usbdebug|buntos\.usbshell|buntos\.telnet|buntos\.autoreboot|buntos\.dump|ignore_loglevel)(=|$)' | paste -sd' ')
 [[ $rel == "$want" ]] && ok "출시용 = 개발용에서 개발용 낱말만 뺀 것" || bad "출시용이 개발용과 개발용 낱말 말고도 다르다: $rel"
 
 mkdir -p "$work/p/profiles"
@@ -46,6 +47,7 @@ expect_fail "출시용의 telnet" release "root=PARTLABEL=buntos buntos.telnet=1
 expect_fail "출시용의 usbdebug" release "# 설명
 root=PARTLABEL=buntos
 buntos.usbdebug=1"
+expect_fail "출시용의 usbshell" release "root=PARTLABEL=buntos buntos.usbshell=1"
 expect_fail "출시용의 ignore_loglevel" release "ignore_loglevel root=PARTLABEL=buntos"
 expect_fail "root= 없음" dev "console=tty0 rw"
 expect_fail "비슷한 root=" dev "root=PARTLABEL=buntos2"

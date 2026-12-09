@@ -11,6 +11,10 @@
 #    끝날 때마다 GPT와 안드로이드 파티션의 해시가 그대로인지 본다
 # 3a. boot.conf(2026-12-09): 서브볼륨 셋(buntos-full, roots/a, roots/b)과 서브볼륨이 아닌 roots/plain을 둔 btrfs로, 고르기·횟수·
 #    try 올리기·복구·꺼진 채 충전·LK 복구를 본다. mkfs.btrfs에 --subvol이 없으면(btrfs-progs 6.11 앞) 건너뛴다
+# 3b. 복구 메뉴(2026-12-09): virtio-gpu(화면)와 virtio-keyboard(음량·전원 키)를 붙이고 QMP로 키를 누르고 화면을 뜬다.
+#    화면은 같은 사실로 그린 buntos-recovery preview와 픽셀까지 맞댄다. 자동(boot.conf 세 번 실패)·LK 복구 모드·손(음량 아래 키)
+#    으로 들어가 이전 시스템, 안드로이드, 파일 꺼내기를 고르고 디스크가 바뀐 것을 본다. 디스크 일 자체는
+#    recovery-action-test.sh가 진짜 btrfs에서 더 자세히 본다
 # 4. --root를 주면 그 루트 파티션 파일(mkosi의 buntos.root-arm64.raw, test-image/mkosi.conf)로 systemd까지 간다. /run/buntos
 #    기록, 디스크 안전, 파일 시스템 늘리기, 가짜 UDC 위의 USB 가젯(호스트 쪽 ttyACM 셸, DHCP, SSH)을 본다
 # 사용법: test.sh [--deb 파일] [--root raw 파일] [--work 디렉터리] [--only 경우 이름...] [--keep]
@@ -70,9 +74,14 @@ echo "커널과 initramfs"
 dpkg-deb -x "$deb" "$work/pkg"
 rel=$(ls "$work/pkg/lib/modules")
 image="$work/pkg/boot/vmlinuz-$rel"
-printf 'virtio_blk\ndummy_hcd\n' >"$work/extra.list"
+# 바뀐 곳(2026-12-09): 복구 메뉴 시험의 화면과 키(virtio_gpu, virtio_input)도 시험에만 쓴다
+printf 'virtio_blk\ndummy_hcd\nvirtio_gpu\nvirtio_input\n' >"$work/extra.list"
 "$here/mkinitramfs.sh" --modules "$work/pkg" --extra-modules "$work/extra.list" --out "$work/initramfs.cpio.lz4" | sed 's/^/  /'
 initrd="$work/initramfs.cpio.lz4"
+# 복구 메뉴 시험이 화면을 맞댈 preview는 initramfs에 넣은 바로 그 바이너리로 그린다
+lz4 -dc "$initrd" | (cd "$work" && cpio -i --quiet --to-stdout usr/bin/buntos-recovery >"$work/buntos-recovery") || true
+chmod +x "$work/buntos-recovery"
+build=${rel##*-}
 
 # 작은 busybox 루트. init은 PID 1일 때만 사실을 찍고 끈다. check_init이 정적 링크한 인터프리터의 스크립트를 실제로 돌리므로
 # PID 1이 아니면 곧 끝낸다
@@ -190,7 +199,9 @@ disk_hash() {
 echo "디스크"
 disk="$work/disk.img"
 truncate -s 1100M "$disk"
-sfdisk_script buntos 200MiB noinit 200MiB garbage 16MiB norun 200MiB bconf 200MiB | sfdisk -q --sector-size 4096 "$disk"
+# 바뀐 곳(2026-12-09): 복구 메뉴가 쓰는 misc(9)와 boot_b(10)를 끝에 더한다. 앞 파티션의 번호는 그대로다
+sfdisk_script buntos 200MiB noinit 200MiB garbage 16MiB norun 200MiB bconf 200MiB misc 1MiB boot_b 8MiB |
+	sfdisk -q --sector-size 4096 "$disk"
 fill_android "$disk"
 mkbtrfs() {
 	truncate -s 200M "$2"
@@ -226,7 +237,7 @@ part_uuid=$(sfdisk --sector-size 4096 -d "$disk" | awk -F'uuid=' 'NR>0 && /name=
 echo "  $disk, GPT와 안드로이드 파티션 $disk_sum"
 
 # 띄우기 ------------------------------------------------------------------------------------------------------------
-qemu='' log='' guest_drive=()
+qemu='' log='' guest_drive=() qemu_extra=()
 want() {
 	local c
 	[[ ${#only[@]} -eq 0 ]] && return 0
@@ -244,7 +255,7 @@ start() {
 		-kernel "$image" -initrd "$initrd" -append "console=ttyAMA0 $append" \
 		-drive if=none,id=d0,file="$d",format=raw \
 		-device virtio-blk-pci,drive=d0,logical_block_size=4096,physical_block_size=4096 "${guest_drive[@]}" \
-		<"$fifo" >"$log" 2>&1 &
+		"${qemu_extra[@]}" <"$fifo" >"$log" 2>&1 &
 	qemu=$!
 	exec 8>"$fifo"
 }
@@ -317,6 +328,9 @@ case_fail() {
 	has "/proc·/sys·/dev·/run이 제자리다" 'MNT: tmpfs on /run '
 	has "실패 길의 --late가 돌았다" 'LOG: usb gadget: dummy_udc.0'
 	has "실패 길에서 nvdata를 읽기 전용으로 붙였다" 'LOG: nvdata: /dev/vda2 mounted read-only'
+	# 바뀐 곳(2026-12-09): 화면이 없으면 복구 메뉴 대신 셸로 남고, USB 셸은 buntos.usbshell=1 없이는 열지 않는다
+	has "화면이 없으면 복구 메뉴 대신 셸로 남는다" 'LOG: recovery: the menu did not run'
+	hasnt "USB 셸을 열지 않았다" 'LOG: root: staying in the initramfs .*USB'
 	hasnt "패닉이 없다" 'Kernel panic|Attempted to kill init'
 	if [[ $(disk_hash "$disk") == "$disk_sum" ]]; then ok "GPT와 안드로이드 파티션이 그대로다"; else bad "GPT나 안드로이드 파티션이 바뀌었다"; fi
 }
@@ -396,7 +410,7 @@ fi
 
 if want no-root-ecm; then
 	echo "경우 no-root-ecm: initramfs의 ECM, telnetd, ttyGS0 셸"
-	start no-root-ecm "$disk" "buntos.wait=3 buntos.usbnet=ecm buntos.telnet=1"
+	start no-root-ecm "$disk" "buntos.wait=3 buntos.usbnet=ecm buntos.telnet=1 buntos.usbshell=1"
 	if wait_for 'shells on:' 60 && wait_for 'tb375fc:/# ' 15 && wait_for 'telnetd: 172' 15; then ok "셸과 telnetd가 떴다"; else bad "셸이나 telnetd가 뜨지 않았다"; fi
 	sleep 2
 	send "sed 's/^/LOG: /' /run/buntos/boot.log; grep ttyGS0 /etc/inittab | sed 's/^/TAB: /'; ls -l /proc/[0-9]*/fd/0 2>/dev/null | grep -c ttyGS0 | sed 's/^/GSHELLS: /'; echo DONE\$((40 + 2))"
@@ -528,6 +542,229 @@ else
 	has "LK 복구를 알렸다" 'bunt-init: boot: the bootloader started recovery'
 	has "boot.conf를 건드리지 않았다" 'BC conf: default=roots/a pending=0[[:space:]]*$'
 	if [[ $(disk_hash "$disk") == "$disk_sum" ]]; then ok "GPT와 안드로이드 파티션이 그대로다"; else bad "GPT나 안드로이드 파티션이 바뀌었다"; fi
+fi
+
+# 복구 메뉴 ------------------------------------------------------------------------------------------------------------
+# 바뀐 곳(2026-12-09, 설치기·복구 설계안 5절). 파티션 8(bconf)에 buntos-full(FULL)과 apt-guard 스냅숏(SNAP)을, 9(misc)에
+# bootloader_control(_b 활성)을 둔다. 화면은 1280x800 virtio-gpu다. QMP로 키를 누르고 화면을 뜬다
+mk_rec() {
+	local t="$work/rec"
+	rm -rf "$t"
+	mkdir -p "$t/snapshots"
+	mkroot_bc "$t/buntos-full" FULL
+	mkdir -p "$t/buntos-full/home/user"
+	echo hi >"$t/buntos-full/home/user/a.txt"
+	mkroot_bc "$t/snapshots/apt-20261201-031500" SNAP
+	printf '%s\n' "$@" >"$t/boot.conf"
+	truncate -s 200M "$work/bc.btrfs"
+	mkfs.btrfs -q -f -m single -r "$t" --subvol buntos-full --subvol snapshots/apt-20261201-031500 "$work/bc.btrfs"
+	put "$disk" 8 "$work/bc.btrfs"
+	python3 -I - "$work/misc.bin" <<-'PY'
+		import sys, zlib
+		b = bytearray(1 << 20)
+		bc = bytearray(32)
+		bc[0:3] = b"_b\0"
+		bc[4:8] = b"BCAB"
+		bc[8], bc[9] = 1, 2
+		bc[12] = 14 | (7 << 4) | 0x80
+		bc[14] = 15 | (6 << 4)
+		bc[28:32] = zlib.crc32(bytes(bc[:28])).to_bytes(4, "little")
+		b[0x800:0x820] = bc
+		open(sys.argv[1], "wb").write(b)
+	PY
+	put "$disk" 9 "$work/misc.bin"
+}
+# misc 파티션의 활성 슬롯과 명령 칸("a -"처럼)
+misc_state() {
+	dd if="$disk" bs=4096 skip="$(part_start "$disk" 9)" count=1 status=none | python3 -I -c '
+import sys
+b = sys.stdin.buffer.read()
+bc = b[0x800:0x820]
+print(("a" if (bc[12] & 15) >= (bc[14] & 15) else "b") + " " + (b[:13].decode(errors="replace").strip("\0") or "-"))'
+}
+# QMP 명령을 차례로 보낸다(JSON 한 줄씩). 오류면 1
+qmp() {
+	python3 -I - "$work/qmp.sock" "$@" <<-'PY'
+		import json, socket, sys
+		s = socket.socket(socket.AF_UNIX)
+		s.settimeout(20)
+		s.connect(sys.argv[1])
+		f = s.makefile("rw")
+		def reply():
+		    while True:
+		        m = json.loads(f.readline())
+		        if "event" not in m:
+		            return m
+		reply()
+		for c in ['{"execute": "qmp_capabilities"}'] + sys.argv[2:]:
+		    f.write(c + "\n")
+		    f.flush()
+		    r = reply()
+		    if "error" in r:
+		        print("QMP:", r["error"], file=sys.stderr)
+		        sys.exit(1)
+	PY
+}
+# 키 하나를 눌렀다 뗀다. $1 qcode(volumeup, volumedown, power)
+press() {
+	qmp "{\"execute\": \"send-key\", \"arguments\": {\"keys\": [{\"type\": \"qcode\", \"data\": \"$1\"}], \"hold-time\": 150}}"
+	sleep 0.5
+}
+# 키를 누른 채로 두거나($2 true) 뗀다(false)
+key_event() {
+	qmp "{\"execute\": \"input-send-event\", \"arguments\": {\"events\": [{\"type\": \"key\", \"data\": {\"down\": $2, \"key\": {\"type\": \"qcode\", \"data\": \"$1\"}}}]}}"
+}
+# 화면을 $1(PPM)로 뜬다
+shot() {
+	rm -f "$1"
+	qmp "{\"execute\": \"screendump\", \"arguments\": {\"filename\": \"$1\"}}" && [[ -s $1 ]]
+}
+# 뜬 화면(PPM)과 preview(PNG)의 다른 픽셀 수. 크기가 다르면 -1
+diff_pixels() {
+	python3 -I - "$1" "$2" <<-'PY'
+		import sys, zlib, struct
+		ppm = open(sys.argv[1], "rb").read()
+		parts = ppm.split(maxsplit=4)
+		w, h = int(parts[1]), int(parts[2])
+		a = parts[4][: w * h * 3]
+		png = open(sys.argv[2], "rb").read()
+		pos, idat, pw, ph = 8, b"", 0, 0
+		while pos < len(png):
+		    n, kind = struct.unpack(">I4s", png[pos : pos + 8])
+		    body = png[pos + 8 : pos + 8 + n]
+		    if kind == b"IHDR":
+		        pw, ph = struct.unpack(">II", body[:8])
+		    elif kind == b"IDAT":
+		        idat += body
+		    pos += 12 + n
+		if (pw, ph) != (w, h):
+		    print(-1)
+		    sys.exit(0)
+		raw = zlib.decompress(idat)
+		stride = 1 + w * 3
+		b = b"".join(raw[y * stride + 1 : (y + 1) * stride] for y in range(h))
+		print(sum(1 for i in range(0, len(a), 3) if a[i : i + 3] != b[i : i + 3]))
+	PY
+}
+# 화면이 preview($1 화면 이름, $2 사실 파일)와 같아지기를 $3초까지 기다린다. 끝내 다르면 둘 다 기록에 남긴다
+screen_is() {
+	local want="$work/want-$1.png" got="$work/log/$name-$1.ppm" end d=''
+	"$work/buntos-recovery" preview "$1" "$want" 1280x800 --facts "$2" || return 1
+	end=$((SECONDS + ${3:-20}))
+	while ((SECONDS < end)); do
+		if shot "$got" && d=$(diff_pixels "$got" "$want") && [[ $d == 0 ]]; then
+			rm -f "$got"
+			return 0
+		fi
+		sleep 1
+	done
+	cp "$want" "$work/log/$name-$1-want.png"
+	echo "  (다른 픽셀 ${d:-?}개: $got, $work/log/$name-$1-want.png)"
+	return 1
+}
+rec_args="root=PARTLABEL=bconf rootfstype=btrfs rw rootflags=subvol=buntos-full buntos.wait=5"
+# 복구 메뉴 시험용으로 띄운다: 화면, 키보드, QMP
+rec_start() {
+	name=$1
+	rm -f "$work/qmp.sock"
+	qemu_extra=(-device virtio-gpu-pci -device virtio-keyboard-pci -qmp "unix:$work/qmp.sock,server=on,wait=off")
+	start "$1" "$disk" "$rec_args $2"
+	qemu_extra=()
+	local _
+	for _ in $(seq 1 50); do
+		[[ -S $work/qmp.sock ]] && break
+		sleep 0.1
+	done
+}
+# 기대하는 사실(probe가 낼 것). 메뉴 그림을 맞대는 데 쓴다
+rec_facts() {
+	printf '%s\n' model=TB375FC slot=b "kernel=$build" terminal=1 android=1 export=1 "$@" >"$work/facts"
+}
+
+if [[ ${#only[@]} -gt 0 ]] && ! want recovery; then
+	:
+elif ! mkfs.btrfs --help 2>&1 | grep -- '--subvol' >/dev/null; then
+	echo "복구 메뉴: mkfs.btrfs에 --subvol이 없어 건너뛴다 (btrfs-progs 6.11 이상)"
+elif [[ ! -x $work/buntos-recovery ]]; then
+	bad "복구 메뉴: initramfs에 buntos-recovery가 없다"
+else
+	echo "복구 메뉴 (경우 이름 recovery)"
+
+	# 자동: 같은 루트가 세 번 켜지지 않았다 → 이전 시스템을 미리 골라 둔다 → 전원 키 → 스냅숏으로 바꾸고 다시 켠다
+	mk_rec default=buntos-full pending=3
+	rec_facts prev_system=2026-12-01 prev_system_home=revert
+	rec_start rec-auto ""
+	if wait_for 'bunt-init: recovery: menu \(auto\)' 90; then ok "자동으로 메뉴를 띄웠다"; else bad "메뉴를 띄우지 않았다"; fi
+	if screen_is menu "$work/facts" 30; then ok "화면이 preview와 픽셀까지 같다(이전 시스템을 미리 골랐다)"; else bad "화면이 preview와 다르다"; fi
+	press volumedown
+	if ! screen_is menu "$work/facts" 2; then ok "음량 아래 키로 고른 줄이 움직였다"; else bad "음량 아래 키가 듣지 않았다"; fi
+	press volumeup
+	if screen_is menu "$work/facts" 10; then ok "음량 위 키로 돌아왔다"; else bad "음량 위 키가 듣지 않았다"; fi
+	press power
+	if wait_for 'bunt-init: recovery: rebooting' 60; then ok "이전 시스템으로 바꾸고 다시 켠다"; else bad "다시 켜지 않았다"; fi
+	stop
+	has "스냅숏으로 바꿨다고 알렸다" 'recovery: root: buntos-full is now apt-20261201-031500'
+	hasnt "패닉이 없다" 'Kernel panic|Attempted to kill init'
+	bc_boot rec-auto-after ""
+	has "다음 부팅은 스냅숏(SNAP)으로 켠다" '^BC root=SNAP'
+	has "실패 횟수를 0으로 되돌렸다" 'BC conf: default=buntos-full pending=1[[:space:]]*$'
+
+	# LK 복구 모드: 다시 시도하기를 미리 고른다 → 위로 두 번(안드로이드) → 슬롯 a
+	mk_rec default=buntos-full pending=0
+	rec_facts prev_system=2026-12-01 prev_system_home=revert
+	rec_start rec-lk "buntos.lk_bootmode=2"
+	if wait_for 'bunt-init: recovery: menu \(bootloader\)' 90; then ok "LK 복구 모드에서 메뉴를 띄웠다"; else bad "메뉴를 띄우지 않았다"; fi
+	if screen_is menu-bootloader "$work/facts" 30; then ok "화면이 preview와 같다(다시 시도하기를 골랐다)"; else bad "화면이 preview와 다르다"; fi
+	press volumeup
+	press volumeup
+	press power
+	if wait_for 'bunt-init: recovery: rebooting' 60; then ok "안드로이드로 다시 켠다"; else bad "다시 켜지 않았다"; fi
+	stop
+	if [[ $(misc_state) == "a -" ]]; then ok "misc에서 슬롯 a가 활성이다"; else bad "misc: $(misc_state)"; fi
+	if [[ $(disk_hash "$disk") == "$disk_sum" ]]; then ok "GPT와 안드로이드 파티션이 그대로다"; else bad "GPT나 안드로이드 파티션이 바뀌었다"; fi
+
+	# 파일 꺼내기: 켜 둔 화면 → 전원 키로 끄고 메뉴로 → 다시 시도하기
+	mk_rec default=buntos-full pending=0
+	rec_start rec-export "buntos.lk_bootmode=2"
+	wait_for 'bunt-init: recovery: menu \(bootloader\)' 90 || bad "메뉴를 띄우지 않았다"
+	sleep 3
+	press volumedown
+	press volumedown
+	press power
+	if wait_for 'recovery: export: .* on http://172\.16\.42\.1:80 \(read-only\)' 60; then ok "파일 꺼내기를 켰다"; else bad "파일 꺼내기가 켜지지 않았다"; fi
+	sleep 2
+	if screen_is export "$work/facts" 10 || screen_is export-waiting "$work/facts" 5; then ok "켜 둔 화면이 preview와 같다"; else bad "켜 둔 화면이 다르다"; fi
+	press power
+	if wait_for 'recovery: export: stopped' 30; then ok "전원 키로 껐다"; else bad "끄지 않았다"; fi
+	press volumeup
+	press volumeup
+	press power
+	if wait_for 'bunt-init: recovery: rebooting' 60; then ok "메뉴로 돌아와 다시 시도하기를 골랐다"; else bad "메뉴로 돌아오지 않았다"; fi
+	stop
+
+	# 손: 켤 때 음량 아래 키를 누르고 있다 → 60초 동안 아무것도 고르지 않으면 그대로 켠다
+	mk_rec default=buntos-full pending=0
+	rec_start rec-manual ""
+	end=$((SECONDS + 60))
+	until grep -aq 'bunt-init: recovery: menu' "$log" || ((SECONDS >= end)); do
+		key_event volumedown true >/dev/null 2>&1 || true
+		sleep 0.3
+	done
+	key_event volumedown false >/dev/null 2>&1 || true
+	if wait_for 'bunt-init: recovery: menu \(manual\)' 5; then ok "음량 아래 키로 메뉴를 띄웠다"; else bad "손으로 들어가지 못했다"; fi
+	if wait_for 'BC-END' 100; then ok "60초 뒤 그대로 켰다"; else bad "그대로 켜지 않았다"; fi
+	stop
+	has "아무것도 고르지 않았다고 알렸다" 'bunt-init: recovery: nothing chosen, booting'
+	has "보통처럼 buntos-full로 켰다" '^BC root=FULL'
+	has "보통처럼 횟수를 셌다" 'BC conf: default=buntos-full pending=1[[:space:]]*$'
+
+	# buntos.recovery=0: 예전처럼 셸
+	mk_rec default=buntos-full pending=3
+	rec_start rec-off "buntos.recovery=0"
+	if wait_for 'shells on:' 90 && wait_for 'tb375fc:/# ' 15; then ok "메뉴 없이 셸로 남았다"; else bad "셸이 뜨지 않았다"; fi
+	send 'poweroff -f'
+	stop
+	hasnt "메뉴를 띄우지 않았다" 'recovery: menu'
 fi
 
 # systemd까지 가는 경우 ---------------------------------------------------------------------------------------------

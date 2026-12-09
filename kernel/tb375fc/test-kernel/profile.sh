@@ -12,7 +12,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # 출시용에 들어가면 안 되는 낱말. 값이 있는 옵션은 '=' 앞의 이름으로 견준다
-DEV_ONLY=(buntos.usbdebug buntos.telnet buntos.autoreboot buntos.dump buntos.debug ignore_loglevel initcall_debug)
+DEV_ONLY=(buntos.usbdebug buntos.usbshell buntos.telnet buntos.autoreboot buntos.dump buntos.debug ignore_loglevel initcall_debug)
 # 커널이 붙이는 buntos.lk_bootmode=·buntos.lk_bootreason=(builtin-dtb.py) 자리를 남긴 한도
 MAX_LEN=1900
 
