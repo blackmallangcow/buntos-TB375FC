@@ -1,4 +1,4 @@
-# buntOS TB375FC 포팅 최종 설계안 v1.131
+# buntOS TB375FC 포팅 최종 설계안 v1.132
 
 - 작성일: 2026-11-01
 - v1.1(2026-11-01): 커널 커스텀과 부트 이미지 도구를 만든 뒤 2.3절(2a 장치 트리를 업스트림 꼴로 시작)과 2.4절(`fastboot boot`와 헤더 v4)을 고쳤다
@@ -132,6 +132,7 @@
 - v1.129(2026-12-09): DisplayLink 가운데 이미지에서 빼는 것은 독점 DisplayLinkManager(와 함께 오는 libevdi, 서비스, udev 규칙)뿐이다. EVDI 커널 모듈(GPL-2.0)은 `build.sh prepare`가 커밋을 고정해 받아 `drivers/gpu/drm/evdi`에 넣고 트리 안 드라이버로 빌드한다(`DRM_EVDI=m`, 4절). v1.120과 체크리스트 5b의 "이미지에 넣지 않는다"가 EVDI까지 묶어 읽혀, 시험 커널(-376)과 새 루트에 evdi.ko가 빠졌다
 - v1.130(2026-12-10): 덮개를 닫아 클램쉘로 바뀔 때 셸이 끊기던 것(컴포지터의 클라이언트 보내기 버퍼 4 KiB)을 고친 bunt-comp(58b2aa1)를 기기에 넣고, Dock을 바깥 모니터로 옮긴 뒤 덮개를 닫는 것을 세 번 해 확인했다(체크리스트 7.4). 시험 커널 #376에는 evdi.ko를 손으로 넣었다(체크리스트 5b)
 - v1.131(2026-12-10): 덮개를 닫은 채 켜면 약 37초에 기기가 다시 켜지던 것(SSPM이 "vde0 on bus_prot timeout"으로 멈춤)을 고쳤다. 컴포지터가 덮개를 확인하는 동안 화면이 0.3~0.5초 켜졌다 꺼지는데, `video-up`이 그것을 보고 화면이 꺼진 뒤 디코더를 올렸다. 이제 내장 화면이 3초 줄곧 켜져 있어야 올리고 모듈마다 다시 보며, 60초 안에 화면이 켜지지 않으면 부팅을 붙잡지 않고 `buntos-video-late.service`가 덮개를 열 때 올린다(`docs/tb375fc/video-decode.md` 7.4절, 시험 `bsp/lenovo-tb375fc/video/test.sh`). 기기 시험 전이다
+- v1.132(2026-12-10): 부팅 때 Wi-Fi가 인증 시간 초과로 붙지 못하면 75초에 `mt7921soc`·`btmtkbeif`를 다시 올리는 `buntos-wifi-boot-kick.service`를 이미지에 넣었다. 2026-12-06 DP 시험 때 기기에 손으로 넣은 유닛이 부팅 22번 가운데 3번 Wi-Fi를 살렸다. 끄지 않는다(사용자 결정). 주소는 busybox의 ip로 보고(iproute2는 이미지에 없다), Bluetooth는 `buntos-bluetooth.service`를 다시 시작해 주소까지 넣는다(손으로 넣은 것은 주소 없이 남겼다). 체크리스트 9.1, 시험 `bsp/lenovo-tb375fc/wifi/test.sh`
 - 상태: 확정(기기를 받기 전). 기기 실측과 첫 부팅 결과로 고친다
 - 대상: Lenovo Xiaoxin Pad Pro 12.7 (2025, TB375FC). 같은 하드웨어인 Lenovo Idea Tab Pro(TB373FU)도 같은 BSP로 지원한다
 - 관련 문서:
