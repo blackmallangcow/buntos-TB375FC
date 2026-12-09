@@ -322,7 +322,7 @@ case_fail() {
 	start "$name" "$disk" "$append buntos.wait=3"
 	if wait_for 'shells on:' "$t" && wait_for 'tb375fc:/# ' 15; then ok "패닉 없이 셸이 떴다"; else bad "셸이 뜨지 않았다"; fi
 	# 애플릿 이름이 명령 줄의 메아리와 섞이지 않게 표지를 계산해서 찍는다
-	send "sed 's/^/LOG: /' /run/buntos/boot.log; mount | sed 's/^/MNT: /'; ps | sed 's/^/PS: /'; echo DONE\$((40 + 2))"
+	send "sed 's/^/LOG: /' /run/buntos/boot.log; mount | sed 's/^/MNT: /'; ps | sed 's/^/PS: /'; grep ttyGS0 /etc/inittab | sed 's/^/TAB: /'; echo DONE\$((40 + 2))"
 	wait_for 'DONE42' 15 || bad "셸이 답하지 않았다"
 	send 'poweroff -f'
 	stop
@@ -335,7 +335,10 @@ case_fail() {
 	has "실패 길에서 nvdata를 읽기 전용으로 붙였다" 'LOG: nvdata: /dev/vda2 mounted read-only'
 	# 바뀐 곳(2026-12-09): 화면이 없으면 복구 메뉴 대신 셸로 남고, USB 셸은 buntos.usbshell=1 없이는 열지 않는다
 	has "화면이 없으면 복구 메뉴 대신 셸로 남는다" 'LOG: recovery: the menu did not run'
-	hasnt "USB 셸을 열지 않았다" 'LOG: root: staying in the initramfs .*USB'
+	# 바뀐 곳(2026-12-09): ".*USB"로 보면 콘솔 줄 끝에 끼어든 커널 기록("usb 1-1: new high-speed USB device")에 걸렸다(맥 빌드
+	# VM에서 가끔). init이 내는 글 그대로와 inittab을 본다
+	hasnt "USB 셸이 있다고 알리지 않았다" 'LOG: root: staying in the initramfs \(shells on the consoles and USB\)'
+	hasnt "USB 셸을 열지 않았다" 'TAB: ttyGS0'
 	hasnt "패닉이 없다" 'Kernel panic|Attempted to kill init'
 	if [[ $(disk_hash "$disk") == "$disk_sum" ]]; then ok "GPT와 안드로이드 파티션이 그대로다"; else bad "GPT나 안드로이드 파티션이 바뀌었다"; fi
 }
@@ -422,7 +425,7 @@ if want no-root-ecm; then
 	wait_for 'DONE42' 15 || bad "셸이 답하지 않았다"
 	send 'poweroff -f'
 	stop
-	has "ECM으로 띄웠다" 'LOG: usb gadget: dummy_udc.0, acm \(shell on ttyGS0\) \+ ecm'
+	has "ECM으로 띄웠다" 'LOG: usb gadget: dummy_udc.0, acm \(ttyGS0\) \+ ecm'
 	has "telnetd를 띄웠다" 'LOG: telnetd: 172\.16\.42\.1:23'
 	has "inittab에 ttyGS0 셸을 더했다" 'TAB: ttyGS0::respawn:/bin/sh'
 	has "ttyGS0에 셸이 돈다" 'GSHELLS: [1-9]'
