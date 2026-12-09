@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 출시용 부트 프로필 (설치기·복구 설계안 3.3절). 개발용에서 USB에 꽂기만 하면 열리는 문과 시험용 동작을 뺐다:
+# buntos.usbdebug, buntos.telnet, buntos.autoreboot, buntos.dump, ignore_loglevel.
+# 나머지(루트, 모듈 막기, 클럭·전원 유지, MTE 끄기)는 지금 기기가 켜지는 데 필요해 개발용과 같다.
+# profile.sh가 개발용 낱말이 들어오면 빌드를 멈춘다.
+# 아직 남은 것: 루트를 못 붙여 initramfs에 머물면 USB 직렬 셸(ttyGS0)이 열린다. 복구 메뉴(2단계)에서 화면으로
+# 확인한 뒤에만 열리게 바꾼다.
+console=tty0 log_buf_len=1M
+root=PARTLABEL=buntos rootflags=subvol=buntos-full rootfstype=btrfs rw
+systemd.firstboot=no drm_client_lib.active=
+buntos.wait=10
+modprobe.blacklist=mt7921soc,mtk_connsys,btmtkbeif,panthor,mt6375,mt6375_charger,tcpci_mt6375,mediatek_drm,mtk_mmsys,phy_mtk_mipi_dsi_drv,panel_novatek_nt36532,snd_soc_mt6897_afe,mt6897_mt6368,snd_soc_mt6368,snd_soc_aw88395,mtk_smi,mtk_iommu,mtk_dvfsrc,mt6897_vcp,mt6897_vdec,mt6897_seninf,mt6897_camsv
+panic=30
+clk_ignore_unused pd_ignore_unused regulator_ignore_unused arm64.nomte

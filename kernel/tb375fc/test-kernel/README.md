@@ -9,9 +9,12 @@
 | 파일 | 내용 |
 |---|---|
 | `gen_dts.py` | 안드로이드의 `/sys/firmware/fdt`에서 예약 영역과 LK가 적는 값(`emi-addr`, `memory-region`, `gpueb_mem_*`)을 읽어 시험 dts를 만든다. 퓨즈 사본 `atag,devinfo`는 기기 값이라 셋째 인자의 `lk-private.dtsi`로 내고 저장소에 넣지 않는다(`.handoff/tb375fc-test-kernel/`). 원본 트리에는 식별자가 있어 저장소에 넣지 않는다 |
-| `mt6897-lenovo-tb375fc-test.dts` | 위에서 만든 트리. 보드 dts를 포함하고 명령줄, 메모리, 예약 영역을 더한다 |
+| `mt6897-lenovo-tb375fc-test.dts` | 위에서 만든 트리. 보드 dts를 포함하고 메모리, 예약 영역을 더한다. 명령줄은 2026-12-09부터 부트 프로필에서 온다 |
+| `profiles/dev.cmdline`, `profiles/release.cmdline` | 부트 프로필(내장 명령줄). 개발용은 그 전까지 dts에 박혀 있던 명령줄과 같고, 출시용은 개발용 문(`buntos.usbdebug`, `buntos.telnet`, `buntos.autoreboot`, `buntos.dump`, `ignore_loglevel`)을 뺐다 |
+| `profile.sh` | 프로필을 한 줄로 낸다. 출시용에 개발용 낱말이 있거나, `root=PARTLABEL=buntos`가 없거나, 너무 길면 멈춘다 |
+| `tests/run.sh` | 단위 시험: 프로필, 그리고 `builtin-dtb.py`가 넣는 C 코드를 커널 함수 흉내(`tests/kshim.h`)와 함께 사용자 공간에서 돌린다 |
 | `test-stage.dtsi` | 시험하는 단계까지 켤 노드(지금 핀, 클럭, SPMI, USB, UFS, 입력, connsys, RTC, 열, 게이지, GPU, 충전, 화면). 보드 dts는 그대로 두고 여기서만 `okay`로 바꾼다 |
-| `builtin-dtb.py` | 작업 트리의 `setup_machine_fdt()`를 고쳐 커널에 넣은 트리를 쓰게 한다 |
+| `builtin-dtb.py` | 작업 트리의 `setup_machine_fdt()`를 고쳐 커널에 넣은 트리를 쓰게 한다. LK의 부팅 모드와 켠 까닭을 명령줄로 넘기고, LK의 트리를 남겨 `/sys/firmware/buntos/lk_fdt`(root만 읽기)로 내놓는다 |
 | `build-test.sh` | 빌드 VM에서 시험 커널과 `boot.img`를 만든다 |
 | `flash-b-test.sh` | 맥에서 슬롯 `_b`에 굽는다 |
 | `small-root/` | 2b 확인용 작은 Debian 루트. `build.sh <공개 키>`로 만들어 기기의 `buntos` 파티션에 굽는다 |
@@ -22,6 +25,18 @@
 
 ```bash
 limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'kernel/tb375fc/build.sh all && bsp/lenovo-tb375fc/initramfs/mkinitramfs.sh --modules ~/buntos-build/tb375fc/modules && kernel/tb375fc/test-kernel/build-test.sh'
+```
+
+출시용 부트 이미지는 `BUNTOS_BOOT_PROFILE=release`를 주고 만든다. 결과는 `boot-release.img`라 개발용 `boot.img`를 덮지 않는다. 출시용으로 켜면 SSH와 USB 셸이 없으니, 돌아올 길(fastboot, 개발용 `boot.img`)을 먼저 확인하고 굽는다.
+
+```bash
+limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'BUNTOS_BOOT_PROFILE=release kernel/tb375fc/test-kernel/build-test.sh'
+```
+
+단위 시험은 빌드 VM에서 작업 트리를 되돌린 상태(`build.sh prepare` 뒤)로 돌린다.
+
+```bash
+limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'kernel/tb375fc/test-kernel/tests/run.sh'
 ```
 
 맥에서 fastboot로 들어가 굽는다. 슬롯은 스크립트가 바꾸지 않는다.
@@ -43,6 +58,19 @@ ssh root@172.16.42.1
 ```
 
 커널을 바꿀 때는 fastboot가 없어도 된다. 부트 이미지를 기기로 보내 `boot_b`에 `dd`로 쓰고 재부팅한다. `_a`로 넘어간 뒤 돌아오려면 전원 + 볼륨 올림으로 fastboot에 들어가 `fastboot --set-active=b`를 한다. 그때 재시도도 새로 채워진다.
+
+## LK 트리 보기
+
+커널은 LK가 넘긴 트리를 그대로 남겨 `/sys/firmware/buntos/lk_fdt`로 내놓는다(root만 읽는다, 기기 식별자가 있다). 부팅 뒤에 그 자리가 덮어쓰였으면 CRC가 달라 파일을 만들지 않고 커널 기록에 `the bootloader's tree changed after boot`를 남긴다. 안드로이드 없이 `gen_dts.py`를 돌려 지금 시험 트리와 맞댈 수 있다. 같으면 커널이 LK 값을 합쳐도 지금과 같은 트리가 된다(설치기·복구 설계안 3.1절).
+
+```bash
+scp kernel/tb375fc/test-kernel/gen_dts.py root@172.16.42.1:/tmp/
+ssh root@172.16.42.1 'python3 -I /tmp/gen_dts.py /sys/firmware/buntos/lk_fdt /tmp/lk.dts /tmp/lk-private.dtsi'
+ssh root@172.16.42.1 cat /tmp/lk.dts | diff kernel/tb375fc/test-kernel/mt6897-lenovo-tb375fc-test.dts -
+ssh root@172.16.42.1 cat /tmp/lk-private.dtsi | diff .handoff/tb375fc-test-kernel/lk-private.dtsi -
+```
+
+`/tmp/lk-private.dtsi`에는 퓨즈 사본이 있으니 맞댄 뒤 기기에서 지운다.
 
 ## 기록 읽기
 
