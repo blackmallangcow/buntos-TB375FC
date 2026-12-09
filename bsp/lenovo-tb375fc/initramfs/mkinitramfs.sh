@@ -61,6 +61,8 @@ install -m 0755 "$here/init" "$root/init"
 install -m 0644 "$here/profile" "$root/etc/profile"
 # 가젯 스크립트는 진짜 루트와 같은 파일이다
 install -D -m 0755 "$here/../mkosi.extra/usr/libexec/buntos/usb-gadget" "$root/usr/libexec/buntos/usb-gadget"
+# boot.conf 라이브러리도 루트의 boot-ok와 같은 파일이다(2026-12-09에 더함)
+install -D -m 0644 "$here/../mkosi.extra/usr/lib/buntos/bootconf.sh" "$root/usr/lib/buntos/bootconf.sh"
 echo 'root:x:0:0:root:/root:/bin/sh' >"$root/etc/passwd"
 echo 'root:x:0:' >"$root/etc/group"
 : >"$root/etc/buntos/modules"
@@ -135,7 +137,7 @@ lz4 -l -9 -f -q "$work/initramfs.cpio" "$out"
 # 스스로 확인: 풀리고, init과 루트 전환에 쓰는 애플릿과 /dev/console이 있고, busybox가 링크가 아닌 파일이다
 lz4 -dc "$out" | cpio -itv --quiet >"$work/list"
 for want in init sbin/init sbin/switch_root sbin/run-init usr/sbin/chroot usr/bin/timeout dev/console etc/profile \
-	usr/libexec/buntos/usb-gadget; do
+	usr/libexec/buntos/usb-gadget usr/lib/buntos/bootconf.sh bin/stat bin/sync bin/mv; do
 	grep -q " $want\( ->.*\)\?$" "$work/list" || die "만든 initramfs에 $want가 없다"
 done
 grep -q '^-.* bin/busybox$' "$work/list" || die "만든 initramfs의 bin/busybox가 실행 파일이 아니다"

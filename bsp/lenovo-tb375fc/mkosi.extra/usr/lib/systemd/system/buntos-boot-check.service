@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 로그인 화면이 떠야 이번 시동을 잘 된 것으로 친다. boot-complete.target이 이 서비스를 요구하므로, 실패하면 그 목표와
+# buntos-boot-ok.service가 돌지 않아 boot.conf에 잘 켜짐이 적히지 않는다(설치기·복구 설계안 4.2절)
+[Unit]
+Description=Wait for the login screen before calling this boot good
+ConditionPathExists=/run/buntos/boot-choice
+After=greetd.service
+Before=boot-complete.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/buntos/boot-ok --check
+TimeoutStartSec=6min
+
+[Install]
+RequiredBy=boot-complete.target

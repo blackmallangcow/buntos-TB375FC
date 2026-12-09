@@ -18,3 +18,5 @@ enable buntos-sound.service
 enable buntos-video.service
 enable buntos-charge.service
 enable buntos-sleep-keys.service
+enable buntos-boot-check.service
+enable buntos-boot-ok.service

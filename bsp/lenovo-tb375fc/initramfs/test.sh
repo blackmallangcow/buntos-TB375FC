@@ -9,6 +9,8 @@
 #    루트), init이 없는 btrfs noinit, 파일 시스템이 아닌 garbage, /run이 없는 btrfs norun이 있다
 # 3. 명령줄을 바꿔 가며 띄운다. 넘어가면 루트의 init이 PID 1로 사실을 찍고 끈다. 못 넘어가면 패닉 없이 셸이 떠서 까닭을 읽는다.
 #    끝날 때마다 GPT와 안드로이드 파티션의 해시가 그대로인지 본다
+# 3a. boot.conf(2026-12-09): 서브볼륨 셋(buntos-full, roots/a, roots/b)과 서브볼륨이 아닌 roots/plain을 둔 btrfs로, 고르기·횟수·
+#    try 올리기·복구·꺼진 채 충전·LK 복구를 본다. mkfs.btrfs에 --subvol이 없으면(btrfs-progs 6.11 앞) 건너뛴다
 # 4. --root를 주면 그 루트 파티션 파일(mkosi의 buntos.root-arm64.raw, test-image/mkosi.conf)로 systemd까지 간다. /run/buntos
 #    기록, 디스크 안전, 파일 시스템 늘리기, 가짜 UDC 위의 USB 가젯(호스트 쪽 ttyACM 셸, DHCP, SSH)을 본다
 # 사용법: test.sh [--deb 파일] [--root raw 파일] [--work 디렉터리] [--only 경우 이름...] [--keep]
@@ -187,8 +189,8 @@ disk_hash() {
 
 echo "디스크"
 disk="$work/disk.img"
-truncate -s 900M "$disk"
-sfdisk_script buntos 200MiB noinit 200MiB garbage 16MiB norun 200MiB | sfdisk -q --sector-size 4096 "$disk"
+truncate -s 1100M "$disk"
+sfdisk_script buntos 200MiB noinit 200MiB garbage 16MiB norun 200MiB bconf 200MiB | sfdisk -q --sector-size 4096 "$disk"
 fill_android "$disk"
 mkbtrfs() {
 	truncate -s 200M "$2"
@@ -405,6 +407,120 @@ if want no-root-ecm; then
 	has "telnetd를 띄웠다" 'LOG: telnetd: 172\.16\.42\.1:23'
 	has "inittab에 ttyGS0 셸을 더했다" 'TAB: ttyGS0::respawn:/bin/sh'
 	has "ttyGS0에 셸이 돈다" 'GSHELLS: [1-9]'
+fi
+
+# boot.conf ------------------------------------------------------------------------------------------------------------
+# 파티션 8(bconf)을 경우마다 새로 만든다. 루트의 init은 어느 서브볼륨인지, boot-choice, 마운트, boot.log, 그리고 맨 위를
+# 다시 붙여 읽은 boot.conf를 찍는다(boot.conf는 서브볼륨 밖이라 루트에서 보이지 않는다)
+mkroot_bc() {
+	mkroot "$1"
+	cat >"$1/sbin/init" <<-EOF
+		#!/bin/sh
+		[ \$\$ = 1 ] || exit 0
+		echo "BC root=$2"
+		sed 's/^/BC choice: /' /run/buntos/boot-choice
+		sed 's/^/BC mount: /' /proc/self/mountinfo
+		sed 's/^/BC log: /' /run/buntos/boot.log
+		mkdir -p /tmp/top && mount -t btrfs -o subvolid=5 /dev/vda8 /tmp/top &&
+			grep -v '^#' /tmp/top/boot.conf | tr '\n' ' ' | sed 's/^/BC conf: /' && echo && umount /tmp/top
+		echo BC-END
+		poweroff -f
+	EOF
+	chmod 755 "$1/sbin/init"
+}
+# $@: boot.conf의 줄들. "-" 하나면 boot.conf 없이 만든다
+mk_bconf() {
+	local t="$work/bc"
+	rm -rf "$t"
+	mkdir -p "$t/roots"
+	mkroot_bc "$t/buntos-full" FULL
+	mkroot_bc "$t/roots/a" A
+	mkroot_bc "$t/roots/b" B
+	mkroot_bc "$t/roots/plain" PLAIN
+	[[ $1 == - ]] || printf '%s\n' "$@" >"$t/boot.conf"
+	truncate -s 200M "$work/bc.btrfs"
+	mkfs.btrfs -q -f -m single -r "$t" --subvol buntos-full --subvol roots/a --subvol roots/b "$work/bc.btrfs"
+	put "$disk" 8 "$work/bc.btrfs"
+}
+bc_args="root=PARTLABEL=bconf rootfstype=btrfs rw rootflags=subvol=buntos-full,noatime buntos.wait=5"
+# 루트까지 넘어가는 경우. $1 이름, $2 더할 명령줄
+bc_boot() {
+	start "$1" "$disk" "$bc_args $2"
+	wait_for 'BC-END' 90 || bad "루트의 init이 끝나지 않았다"
+	stop
+}
+# 복구로 가서 initramfs 셸에 머무는 경우. 셸에서 맨 위를 붙여 boot.conf를 찍는다
+bc_stay() {
+	start "$1" "$disk" "$bc_args $2"
+	if wait_for 'shells on:' 90 && wait_for 'tb375fc:/# ' 15; then ok "패닉 없이 셸이 떴다"; else bad "셸이 뜨지 않았다"; fi
+	send "mkdir -p /tmp/top; mount -t btrfs -o subvolid=5 /dev/vda8 /tmp/top; grep -v '^#' /tmp/top/boot.conf | tr '\\n' ' ' | sed 's/^/BC conf: /'; echo; sed 's/^/BC choice: /' /run/buntos/boot-choice; umount /tmp/top; echo DONE\$((40 + 2))"
+	wait_for 'DONE42' 15 || bad "셸이 답하지 않았다"
+	send 'poweroff -f'
+	stop
+}
+if [[ ${#only[@]} -gt 0 ]] && ! want bootconf; then
+	:
+elif ! mkfs.btrfs --help 2>&1 | grep -q -- '--subvol'; then
+	echo "boot.conf: mkfs.btrfs에 --subvol이 없어 건너뛴다 (btrfs-progs 6.11 이상)"
+else
+	echo "boot.conf (경우 이름 bootconf)"
+	mk_bconf -
+	bc_boot bc-none ""
+	has "boot.conf가 없으면 명령줄의 buntos-full" '^BC root=FULL'
+	has "boot-choice는 legacy" 'BC choice: kind=legacy'
+	has "boot.conf 없음을 알렸다" 'BC log: boot.conf: none'
+	has "rootflags를 그대로 썼다" 'BC mount: [0-9]+ [0-9]+ [0-9:]+ /buntos-full / rw,noatime'
+	hasnt "맨 위를 새 루트로 가져가지 않았다" 'BC mount: .*/run/buntos/top'
+
+	mk_bconf default=roots/a
+	bc_boot bc-default ""
+	has "default로 켰다" '^BC root=A'
+	has "boot-choice" 'BC choice: root=roots/a'
+	has "subvol만 바꾸고 다른 옵션은 남겼다" 'BC mount: [0-9]+ [0-9]+ [0-9:]+ /roots/a / rw,noatime'
+	hasnt "맨 위를 새 루트로 가져가지 않았다" 'BC mount: .*/run/buntos/top'
+	has "넘어가기 전에 pending=1을 적었다" 'BC conf: default=roots/a pending=1[[:space:]]*$'
+
+	mk_bconf default=roots/a try=roots/b tries=1 pending=0
+	bc_boot bc-try ""
+	has "try를 먼저 켰다" '^BC root=B'
+	has "kind=try" 'BC choice: kind=try'
+	has "tries를 하나 썼다" 'BC conf: default=roots/a try=roots/b tries=0 pending=0[[:space:]]*$'
+	bc_boot bc-try-back ""
+	has "try가 잘 켜졌다는 표시 없이 tries를 다 쓰면 default" '^BC root=A'
+	has "까닭을 남겼다" "BC log: boot.conf: try 'roots/b' did not come up in its tries"
+	has "try를 지우고 default를 셌다" 'BC conf: default=roots/a pending=1[[:space:]]*$'
+
+	mk_bconf default=roots/a try=roots/gone tries=2
+	bc_boot bc-try-gone ""
+	has "없는 try는 건너뛴다" '^BC root=A'
+	has "까닭" "BC log: boot.conf: try 'roots/gone' is not a subvolume"
+
+	mk_bconf default=roots/plain pending=0
+	bc_boot bc-broken ""
+	has "서브볼륨이 아닌 default는 믿지 않고 명령줄로" '^BC root=FULL'
+	has "알렸다" 'bunt-init: boot.conf: not usable, using the command line'
+	has "고쳐 쓰지 않았다" 'BC conf: default=roots/plain pending=0[[:space:]]*$'
+
+	mk_bconf default=roots/a try=roots/b tries=2 pending=3
+	bc_boot bc-charger "buntos.lk_bootmode=8"
+	has "꺼진 채 충전은 default로" '^BC root=A'
+	has "kind=charger" 'BC choice: kind=charger'
+	has "세지 않았다" 'BC conf: default=roots/a try=roots/b tries=2 pending=3[[:space:]]*$'
+
+	mk_bconf default=roots/a pending=3
+	bc_stay bc-recovery ""
+	hasnt "루트로 넘어가지 않았다" '^BC root='
+	has "복구로 간다고 알렸다" 'bunt-init: boot: roots/a did not come up 3 times in a row, starting recovery'
+	has "boot-choice에 까닭" 'BC choice: why=boot-failed'
+	has "횟수를 더 올리지 않았다" 'BC conf: default=roots/a pending=3[[:space:]]*$'
+	hasnt "패닉이 없다" 'Kernel panic|Attempted to kill init'
+
+	mk_bconf default=roots/a pending=0
+	bc_stay bc-lk-recovery "buntos.lk_bootmode=2"
+	hasnt "루트로 넘어가지 않았다" '^BC root='
+	has "LK 복구를 알렸다" 'bunt-init: boot: the bootloader started recovery'
+	has "boot.conf를 건드리지 않았다" 'BC conf: default=roots/a pending=0[[:space:]]*$'
+	if [[ $(disk_hash "$disk") == "$disk_sum" ]]; then ok "GPT와 안드로이드 파티션이 그대로다"; else bad "GPT나 안드로이드 파티션이 바뀌었다"; fi
 fi
 
 # systemd까지 가는 경우 ---------------------------------------------------------------------------------------------

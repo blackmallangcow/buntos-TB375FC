@@ -22,7 +22,7 @@
 # 커널 명령줄 옵션:
 #   root=PARTLABEL=<이름>|PARTUUID=<값>|UUID=<값>|/dev/<장치>  넘어갈 루트. 없으면 넘어가지 않는다
 #   rootfstype=<형식>      없으면 mount가 찾는다
-#   rootflags=<옵션>       mount -o에 더한다
+#   rootflags=<옵션>       mount -o에 더한다. btrfs 루트의 맨 위에 boot.conf가 있으면 subvol=은 boot.conf가 고른다
 #   rw, ro                 rw가 하나라도 있으면 rw, 없으면 ro (커널 기본값과 같다)
 #   init=<경로>            새 루트의 init (기본 /sbin/init)
 #   buntos.wait=<초>       루트 장치와, --late가 UDC와 nvdata를 기다리는 시간 (기본 30)
@@ -31,9 +31,18 @@
 #   buntos.debug=1         set -x
 #   buntos.autoreboot=<초> 그만큼 뒤에 따뜻하게 재부팅한다. 입력 장치가 없을 때 기록을 pstore에 남기는 시험용이다
 #   buntos.dump=1          재부팅 직전에 클럭, 레일, 인터럽트, 미뤄진 장치 등의 상태를 커널 기록에 남긴다 (console-ramoops-0)
+#   buntos.lk_bootmode=<n> 커널이 LK의 부팅 모드를 넘긴다. 2(복구)면 루트로 넘어가지 않고 복구로, 8·9(꺼진 채 충전)면 횟수를 세지 않는다
+#
+# 바뀐 곳(2026-12-09, 설치기·복구 설계안 4.2절): rootfstype=btrfs인 루트의 맨 위(subvolid=5)에 boot.conf가 있으면 그것으로
+# 켤 서브볼륨을 고르고 부팅 횟수를 센다(/usr/lib/buntos/bootconf.sh). 고른 것은 /run/buntos/boot-choice에 남겨 루트의
+# boot-ok가 잘 켜졌다고 적게 한다. 같은 루트가 세 번 이어서 잘 켜지지 않았거나 LK가 복구로 켰으면 복구로 간다.
+# boot.conf가 없으면 이전과 같다
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=linux ENV=/etc/profile
 log=/run/buntos/boot.log
+# boot.conf 라이브러리. 루트의 boot-ok와 같은 파일이다(mkinitramfs.sh가 넣는다)
+# shellcheck source-path=SCRIPTDIR source=../mkosi.extra/usr/lib/buntos/bootconf.sh
+[ -f /usr/lib/buntos/bootconf.sh ] && . /usr/lib/buntos/bootconf.sh
 
 say() {
 	echo "$*" >>"$log"
@@ -340,6 +349,52 @@ move_mounts() {
 	done
 }
 
+# btrfs 루트의 맨 위를 잠깐 붙여 boot.conf로 켤 서브볼륨을 고르고 횟수를 적는다. flags(rootflags)를 고치고,
+# 고른 것을 /run/buntos/boot-choice에 남긴다. 복구로 가야 하면 1. boot.conf가 없거나 믿을 수 없으면 명령줄 그대로 켠다.
+# 맨 위는 루트로 넘어가기 전에 반드시 뗀다(/run과 함께 옮겨지면 새 루트에서 모든 서브볼륨이 보인다)
+boot_choice() {
+	local dev="$1" top=/run/buntos/top err mode note rc=0
+	mode=$(arg buntos.lk_bootmode)
+	printf 'kind=legacy\nroot=\n' >/run/buntos/boot-choice
+	if [ "$mode" = 2 ]; then
+		fail "boot: the bootloader started recovery (boot mode 2)"
+		printf 'kind=recovery\nroot=\nwhy=bootloader\n' >/run/buntos/boot-choice
+		return 1
+	fi
+	[ "$fstype" = btrfs ] || return 0
+	command -v bootconf_read >/dev/null || return 0
+	mkdir -p "$top"
+	if ! err=$(mount -t btrfs -o rw,subvolid=5 "$dev" "$top" 2>&1); then
+		say "boot.conf: could not mount the top of $dev ($err), using the command line"
+		return 0
+	fi
+	if ! bootconf_read "$top/boot.conf"; then
+		say "boot.conf: none, using the command line"
+	else
+		bootconf_choose "$top" "$mode"
+		[ -n "$bc_note" ] && echo "$bc_note" | while IFS= read -r note; do say "boot.conf: $note"; done
+		if [ "$bc_kind" = broken ]; then
+			fail "boot.conf: not usable, using the command line"
+		else
+			if [ -n "$bc_changed" ] && ! bootconf_write "$top/boot.conf"; then
+				fail "boot.conf: could not write it; this boot is not counted"
+			fi
+			say "boot.conf: default=$bc_default${bc_try:+ try=$bc_try ($bc_tries tries left)} pending=$bc_pending:" \
+				"$bc_kind $bc_choice"
+			printf 'kind=%s\nroot=%s\n' "$bc_kind" "$bc_choice" >/run/buntos/boot-choice
+			if [ "$bc_kind" = recovery ]; then
+				fail "boot: $bc_choice did not come up $BOOTCONF_LIMIT times in a row, starting recovery"
+				echo "why=boot-failed" >>/run/buntos/boot-choice
+				rc=1
+			else
+				flags=$(bootconf_flags "$flags" "$bc_choice")
+			fi
+		fi
+	fi
+	umount "$top" 2>/dev/null || umount -l "$top" || fail "boot.conf: could not unmount $top"
+	return $rc
+}
+
 # 넘어가지 못하고 돌아올 때 붙인 루트를 뗀다
 leave_root() {
 	umount /sysroot || say "root: could not unmount /sysroot"
@@ -368,6 +423,8 @@ try_root() {
 	done
 	fstype=$(arg rootfstype)
 	flags=$(arg rootflags)
+	# 바뀐 곳(2026-12-09): 켤 서브볼륨을 boot.conf가 고른다. 복구로 가야 하면 넘어가지 않는다
+	boot_choice "$dev" || return 1
 	# LK가 ro를 덧붙여도 우리가 준 rw를 따른다
 	if words | grep -qx rw; then mode=rw; fi
 	mkdir -p /sysroot

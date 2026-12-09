@@ -163,6 +163,31 @@ screen /dev/ttyACM0 115200
 
 셋 다 다른 서비스를 기다리지 않아, sysinit이 멈추거나 emergency.target으로 넘어가도 들어갈 수 있다. 호스트는 DHCP로 172.16.42.2를 받는다. 가젯은 진짜 루트에서 새로 띄운다. initramfs의 가젯은 실패 길에서만 돈다. 그래서 넘어가는 동안 USB가 잠깐 없다.
 
+### 켤 루트 고르기와 부팅 횟수 (boot.conf)
+
+2026-12-09부터 initramfs가 btrfs 루트(`rootfstype=btrfs`)의 맨 위(subvolid=5)에 `boot.conf`가 있으면 그것으로 켤 서브볼륨을 고른다(설치기·복구 설계안 4.2절. 설계안은 `.handoff/installer-recovery/DESIGN.md`에 두고 저장소에는 넣지 않는다). 없으면 이전처럼 명령줄의 `rootflags=subvol=…`로 켠다. 지금 기기는 `boot.conf`가 없으니 달라지는 것이 없다.
+
+```
+default=roots/2026.12.08
+try=roots/2027.01
+tries=2
+pending=0
+```
+
+- 켜기마다 initramfs가 먼저 적고 넘어간다. `try`가 있고 `tries`가 남았으면 하나 줄이고 `try`로, 아니면 `try`를 지우고 `default`로 켜면서 `pending`을 하나 올린다. 그래서 패닉, 멈춤, 강제로 끈 부팅은 모두 실패로 남는다.
+- 로그인 화면(greetd)이 뜨고 20초 동안 그대로면 `buntos-boot-check.service`가 `boot-complete.target`을 통과시키고, `buntos-boot-ok.service`가 `try`를 `default`로 올리거나 `pending`을 0으로 되돌린다(systemd의 자동 부팅 평가와 같은 꼴). 지금 `/`가 initramfs가 고른 서브볼륨이 아니면 적지 않는다.
+- `default`도 세 번 이어서 잘 켜지지 않으면(`pending=3`) 복구로 간다. LK가 복구 모드(부팅 모드 2)로 켰을 때도 같다. 복구 메뉴가 생기기 전까지는 지금의 실패 길(화면·USB 셸)에 머문다.
+- 꺼진 채 충전(부팅 모드 8·9)은 `default`로 켜되 세지 않는다.
+- 고른 것은 `/run/buntos/boot-choice`(`kind=try|default|charger|recovery|legacy`, `root=`)에 남는다. `boot.conf`가 이상하면(`default`가 서브볼륨이 아님, 이상한 글자, `..`) 믿지 않고 명령줄로 켠다. 모르는 줄은 남겨 쓴다.
+- 읽고 쓰는 코드는 initramfs와 루트가 함께 쓰는 `mkosi.extra/usr/lib/buntos/bootconf.sh` 하나다. 쓰기는 새 파일에 쓰고 디스크에 내린 뒤 이름을 바꾼다.
+
+시험은 `initramfs/bootconf-test.sh`(기기·QEMU 없이 busybox sh와 dash로, `boot-ok`는 흉내 명령으로)와 `initramfs/test.sh`의 `bootconf` 경우(QEMU, 실제 btrfs 서브볼륨, btrfs-progs 6.11 이상)다.
+
+```bash
+bsp/lenovo-tb375fc/initramfs/bootconf-test.sh
+limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initramfs/test.sh --only bootconf'
+```
+
 ## 기기에서 띄우기 전에
 
 - 언락과 굽기는 buntOS 설계안 4.2.3절의 go/no-go 넷을 통과한 뒤에 한다. 백업과 복구는 SP Flash Tool과 그 판의 순정 펌웨어 묶음(인증 DA·auth)으로 하고, 언락은 판에 묶인 커뮤니티의 길로 한다([TB375FC 설계안](../../docs/tb375fc/DESIGN.md) 2.1절). 파티션 이름과 슬롯은 기기에서 `fastboot getvar all`로 확인한다.
