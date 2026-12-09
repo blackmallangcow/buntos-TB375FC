@@ -5,6 +5,10 @@
 # 켜져 모든 주소에서 듣는다. 개발용 USB 길은 유닛마다 명령줄의 buntos.usbdebug=1을 조건으로 두어, 켜져 있어도 그 값이 없으면 돌지 않는다
 disable ssh.service
 disable ssh.socket
+# 바뀐 곳(2026-12-09): 웹 서버도 같은 까닭으로 끈다. 기기에 손으로 깐 git-all이 apache2를 끌어와 0.0.0.0:80에서 들었다.
+# 지금 레시피에는 apache2가 없지만, 꾸러미가 끌어오더라도 이미지에서 켜지지 않게 한다
+disable apache2.service
+disable apache-htcacheclean.service
 enable buntos-usb-gadget.service
 enable buntos-usb-shell.service
 enable buntos-usb-sshd.service
