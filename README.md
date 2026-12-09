@@ -136,7 +136,7 @@ Details are in [kernel/tb375fc/README.md](kernel/tb375fc/README.md) and [bsp/len
 
 ## Installing
 
-There is no installer yet. The steps the project followed, in order, are in [docs/tb375fc/bringup-checklist.md](docs/tb375fc/bringup-checklist.md), in Korean:
+The installer, [`tools/install/buntos-flash`](tools/install/README.md), can so far only check the device (`check`), switch slots (`switch`) and rewrite `boot_b` (`repair`). Installing itself is still manual. The steps the project followed, in order, are in [docs/tb375fc/bringup-checklist.md](docs/tb375fc/bringup-checklist.md), in Korean:
 
 1. Back up every partition and keep a way back. Use SP Flash Tool with the authorized DA from the stock firmware package.
 2. Unlock the bootloader. The known route uses a development LK image of unknown origin that was reported on XDA. This project does not distribute it and cannot vouch for it.
