@@ -96,6 +96,7 @@ use crate::{
     keyboard_kind::{self, KeyboardKind},
     layout, lid,
     mirror::{self, Capture},
+    pointer_list::{self, BTN_LEFT, PointerNode},
     prefs::{ModePref, PointerPrefs, SecondaryClick, TouchpadPrefs},
     render::{self, OutputRenderElements},
     screenshot,
@@ -2430,13 +2431,20 @@ impl BuntState {
         }
     }
 
+    /// 시스템 설정에 연결된 마우스를 알린다. 마우스 설정은 노드마다 쓰지만 목록은 물리 장치마다 한 줄이다
     fn publish_pointer_devices(&mut self) {
-        let devices = self
+        // 2026-12-09: 노드마다 한 줄씩 알리던 것을 물리 장치마다 한 줄로 바꿨다. 마우스 동글 하나가 세 줄,
+        // 키보드의 미디어 키가 마우스 한 줄로 보였다 (pointer_list.rs)
+        let nodes = self
             .backend
             .pointer_devices
             .iter()
-            .map(device_info)
-            .collect();
+            .map(|device| PointerNode {
+                group: device.device_group(),
+                has_left_button: device.pointer_has_button(BTN_LEFT).unwrap_or(false),
+                device: device_info(device),
+            });
+        let devices = pointer_list::listed(nodes);
         self.dbus
             .update(|snapshot| snapshot.pointer_devices = devices);
         self.dbus.send(Command::PointerDevicesChanged);
