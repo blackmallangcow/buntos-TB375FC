@@ -149,6 +149,10 @@ pub struct OutputPrefs {
     /// 그대로 읽는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_of: Option<String>,
+    /// 회전: 모니터를 시계 방향으로 돌린 각도(0, 90, 180, 270). 화면 내용은 그만큼 반대로 돌려 바로 보이게 한다.
+    /// 없는 옛 파일도 그대로 읽는다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +223,7 @@ impl Prefs {
                     scale: None,
                     position: None,
                     mirror_of: None,
+                    rotation: None,
                 });
                 self.outputs.len() - 1
             }
@@ -289,6 +294,22 @@ mod tests {
         assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
         // 미러 칸이 없어도 다른 칸(배율, 자리)은 그대로 남는다
         assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
+    }
+
+    /// 회전은 화면마다 각도 하나다. 회전이 없던 옛 파일은 그대로 읽고, 표준으로 돌리면 칸이 사라진다
+    #[test]
+    fn rotation_round_trips_and_old_files_still_load() {
+        let old = "[[output]]\nname = \"DVI-I-1\"\nscale = 1.0\n";
+        let mut prefs: Prefs = toml::from_str(old).unwrap();
+        assert_eq!(prefs.output("DVI-I-1").unwrap().rotation, None);
+        prefs.output_mut("DVI-I-1").rotation = Some(270);
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(text.contains("rotation = 270"), "{text}");
+        assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
+        prefs.output_mut("DVI-I-1").rotation = None;
+        let text = toml::to_string(&prefs).unwrap();
+        assert!(!text.contains("rotation"), "{text}");
+        assert_eq!(prefs.output("DVI-I-1").unwrap().scale, Some(1.0));
     }
 
     #[test]

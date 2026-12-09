@@ -104,6 +104,9 @@ pub struct OutputInfo {
     pub mirror_of: String,
     /// 화면이 켜져 있다. 덮개를 닫아 끈 내장 화면은 거짓이다 (lid.rs)
     pub active: bool,
+    /// 회전: 모니터를 시계 방향으로 돌린 각도 (0, 90, 180, 270). 돌린 화면의 logical_width·logical_height는 가로세로가
+    /// 바뀐 크기다
+    pub rotation: u32,
 }
 
 /// 클램쉘 모드의 상태 (lid.rs, GetClamshell)
@@ -559,6 +562,11 @@ pub enum Request {
         name: String,
         x: i32,
         y: i32,
+    },
+    /// 모니터를 시계 방향으로 돌린 각도 (0, 90, 180, 270)
+    OutputRotation {
+        name: String,
+        degrees: u32,
     },
     PrimaryOutput {
         name: String,
@@ -1065,6 +1073,7 @@ impl Api {
                         Value::from(output.mirror_of.clone()),
                     ),
                     ("active".to_owned(), Value::from(output.active)),
+                    ("rotation".to_owned(), Value::from(output.rotation)),
                 ])
             })
             .collect()
@@ -1107,6 +1116,21 @@ impl Api {
         self.request(Request::OutputScale {
             name: name.to_owned(),
             scale,
+        })
+    }
+
+    /// 출력의 회전을 바꾸고 다음 로그인에도 쓴다. `degrees`는 모니터를 시계 방향으로 돌린 각도(0, 90, 180, 270)이고,
+    /// 컴포지터는 화면 내용을 그만큼 반대로 돌려 바로 보이게 한다. 다른 각도는 오류
+    fn set_output_rotation(&self, name: &str, degrees: u32) -> fdo::Result<()> {
+        self.output(name)?;
+        if !crate::udev::ROTATIONS.contains(&degrees) {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "{name} cannot be rotated {degrees} degrees (0, 90, 180 or 270)"
+            )));
+        }
+        self.request(Request::OutputRotation {
+            name: name.to_owned(),
+            degrees,
         })
     }
 
@@ -2838,5 +2862,40 @@ mod tests {
         assert!(matches!(next(), Request::PrimaryOutput { name } if name == "DP-1"));
         // 미러를 끝낼 때도 없는 화면은 거절한다
         assert!(refused("SetOutputMirror", &("HDMI-A-1", "")).contains("no output"));
+
+        // 회전: GetOutputs가 각도를 알리고, SetOutputRotation은 0·90·180·270만 넘긴다
+        service.update(|snapshot| snapshot.outputs[1].rotation = 270);
+        let outputs = proxy.call::<_, _, Outputs>("GetOutputs", &()).unwrap();
+        let rotations: Vec<u32> = outputs
+            .iter()
+            .map(|output| u32::try_from(output["rotation"].clone()).unwrap())
+            .collect();
+        assert_eq!(rotations, [0, 270, 0]);
+        let refused_rotation = |body: &(&str, u32)| match proxy
+            .call::<_, _, ()>("SetOutputRotation", body)
+            .unwrap_err()
+        {
+            zbus::Error::MethodError(name, message, _) => {
+                assert_eq!(name.as_str(), "org.freedesktop.DBus.Error.InvalidArgs");
+                message.unwrap_or_default()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(refused_rotation(&("DP-2", 45)).contains("0, 90, 180 or 270"));
+        assert!(refused_rotation(&("DP-2", 360)).contains("0, 90, 180 or 270"));
+        assert!(refused_rotation(&("HDMI-A-1", 90)).contains("no output"));
+        assert!(channel.try_recv().is_err());
+        proxy
+            .call::<_, _, ()>("SetOutputRotation", &("DP-2", 90u32))
+            .unwrap();
+        assert!(
+            matches!(next(), Request::OutputRotation { name, degrees } if name == "DP-2" && degrees == 90)
+        );
+        proxy
+            .call::<_, _, ()>("SetOutputRotation", &("DP-2", 0u32))
+            .unwrap();
+        assert!(
+            matches!(next(), Request::OutputRotation { name, degrees } if name == "DP-2" && degrees == 0)
+        );
     }
 }

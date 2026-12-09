@@ -152,8 +152,10 @@ const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Abgr8888, Fourcc::Argb8888];
 /// 다른 화면 장치(USB 화면 장치)의 색 형식. DisplayLink는 X11에서 쓰던 XRGB8888(ARGB8888의 불투명판)을 먼저
 /// 준다: Wayland 컴포지터가 ABGR8888을 주면 DisplayLink 화면이 멈추거나 다시 켜지기를 되풀이한다는 보고가 있다(EVDI
 /// 이슈 459). 주 장치처럼 ABGR8888을 주어도 TB375FC에서는 보였다
-
 const SECONDARY_COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
+
+/// 고를 수 있는 회전: 모니터를 시계 방향으로 돌린 각도 (SetOutputRotation)
+pub(crate) const ROTATIONS: [u32; 4] = [0, 90, 180, 270];
 
 /// 화면의 주사율을 모를 때 프레임 사이의 간격 (60Hz)
 const DEFAULT_FRAME: Duration = Duration::from_micros(16_667);
@@ -942,6 +944,7 @@ impl BuntState {
         let modes = sorted_modes(&info);
         // 사용자가 고정한 모드가 있으면 그것을, 없으면 화면이 권하는 모드를 쓴다
         let saved = self.prefs.output(&name).cloned();
+        let saved_rotation = saved.as_ref().and_then(|prefs| prefs.rotation);
         let drm_mode = saved
             .as_ref()
             .and_then(|prefs| prefs.mode)
@@ -965,6 +968,8 @@ impl BuntState {
             .and_then(|prefs| prefs.scale)
             .unwrap_or(preferred_scale);
         let scale = nearest_scale(&scales_for(wl_mode.size.w, wl_mode.size.h), scale);
+        // 시스템 설정에서 고른 회전 (모니터를 세워 쓴다)
+        let transform = saved_rotation.map_or(Transform::Normal, rotation_transform);
         let (make, model) = edid.map(|edid| parse_edid(&edid)).unwrap_or_default();
         let description = if model.is_empty() {
             make.clone()
@@ -1000,7 +1005,7 @@ impl BuntState {
         output.set_preferred(WlMode::from(modes[0]));
         output.change_current_state(
             Some(wl_mode),
-            None,
+            Some(transform),
             Some(output_scale(scale)),
             Some((x, 0).into()),
         );
@@ -1043,7 +1048,7 @@ impl BuntState {
             }
         );
 
-        let wallpaper = self.config.wallpaper_buffer(wl_mode);
+        let wallpaper = self.config.wallpaper_buffer(wl_mode, transform);
         tracing::info!(
             "output {name}: {}x{} @ {} mHz, scale {scale}",
             wl_mode.size.w,
@@ -1331,7 +1336,9 @@ impl BuntState {
         };
         let output = surface.output.clone();
         if let Some(mode) = output.current_mode() {
-            surface.wallpaper = self.config.wallpaper_buffer(mode);
+            surface.wallpaper = self
+                .config
+                .wallpaper_buffer(mode, output.current_transform());
         }
         // 크기가 바뀌면 화면들이 겹치거나 떨어진다. 다시 맞춰 놓는다 (Space도 새 크기를 읽는다)
         self.arrange_outputs();
@@ -1388,6 +1395,27 @@ impl BuntState {
         tracing::info!("output {name}: scale {scale}");
         self.prefs.output_mut(name).scale = Some(scale);
         self.prefs.save();
+        self.output_resized(crtc);
+        self.publish_outputs();
+    }
+
+    /// 시스템 설정이 고른 회전으로 화면을 돌리고 기억한다. `degrees`는 모니터를 시계 방향으로 돌린 각도다
+    pub fn set_output_rotation(&mut self, name: &str, degrees: u32) {
+        let Some(crtc) = self
+            .backend
+            .outputs
+            .iter()
+            .find_map(|(crtc, surface)| (surface.output.name() == name).then_some(*crtc))
+        else {
+            tracing::warn!("no output named {name}");
+            return;
+        };
+        let output = self.backend.outputs[&crtc].output.clone();
+        output.change_current_state(None, Some(rotation_transform(degrees)), None, None);
+        tracing::info!("output {name}: rotated {degrees} degrees");
+        self.prefs.output_mut(name).rotation = (degrees != 0).then_some(degrees);
+        self.prefs.save();
+        // 가로세로가 바뀌므로 배치, 레이어, 창, 앱에 알리는 회전을 다시 맞춘다
         self.output_resized(crtc);
         self.publish_outputs();
     }
@@ -1649,6 +1677,7 @@ impl BuntState {
                     primary: primary.as_deref() == Some(surface.output.name().as_str()),
                     mirror_of: surface.mirror_of.clone().unwrap_or_default(),
                     active: !surface.off,
+                    rotation: transform_degrees(surface.output.current_transform()),
                 }
             })
             .collect();
@@ -3011,10 +3040,11 @@ impl BuntState {
 
 impl Config {
     /// 출력 모드 크기(물리 픽셀)의 그라데이션 배경화면
-    fn wallpaper_buffer(&self, mode: WlMode) -> MemoryRenderBuffer {
+    /// 화면의 배경화면. 돌린 화면(`transform`)은 보이는 방향의 위에서 아래로 그라데이션을 그린다
+    fn wallpaper_buffer(&self, mode: WlMode, transform: Transform) -> MemoryRenderBuffer {
         let top = parse_hex_color(&self.wallpaper.top).unwrap_or(FALLBACK_TOP);
         let bottom = parse_hex_color(&self.wallpaper.bottom).unwrap_or(FALLBACK_BOTTOM);
-        render::wallpaper(top, bottom, mode.size)
+        render::wallpaper(top, bottom, transform.transform_size(mode.size))
     }
 }
 
@@ -3121,6 +3151,28 @@ fn nearest_scale(scales: &[f64], scale: f64) -> f64 {
 }
 
 /// 이 카드 노드(`/dev/dri/cardN`)에 커넥터가 있는지. 커널은 sysfs의 `cardN/cardN-<커넥터>`로 알린다. 장치를 열지 않고 본다
+/// 모니터를 시계 방향으로 `degrees`만큼 돌렸을 때 출력의 회전. Wayland의 출력 회전은 화면 내용을 반시계 방향으로
+/// 돌리는 각도라 같은 숫자다: 시계 방향으로 90° 세운 모니터는 패널의 왼쪽 끝이 위가 되므로, 내용을 반시계 방향으로
+/// 90° 돌려 그 끝에 내용의 위를 둔다. 없는 각도는 표준
+fn rotation_transform(degrees: u32) -> Transform {
+    match degrees {
+        90 => Transform::_90,
+        180 => Transform::_180,
+        270 => Transform::_270,
+        _ => Transform::Normal,
+    }
+}
+
+/// `rotation_transform`의 반대. 뒤집힌 회전(시스템 설정에서 고를 수 없다)은 뒤집기를 뺀 각도
+fn transform_degrees(transform: Transform) -> u32 {
+    match transform {
+        Transform::_90 | Transform::Flipped90 => 90,
+        Transform::_180 | Transform::Flipped180 => 180,
+        Transform::_270 | Transform::Flipped270 => 270,
+        Transform::Normal | Transform::Flipped => 0,
+    }
+}
+
 /// 장치 노드의 이름 (/dev/dri/card2 → card2)
 fn card_name(card: &Path) -> String {
     card.file_name()
@@ -3489,6 +3541,27 @@ mod tests {
         assert!(!is_usb_display_in(&sys, Path::new("/dev/dri/card5")));
         assert!(!is_usb_display_in(&sys, Path::new("/dev/dri/card9")));
         std::fs::remove_dir_all(&sys).unwrap();
+    }
+
+    #[test]
+    fn rotations_map_to_output_transforms_and_back() {
+        for degrees in ROTATIONS {
+            assert_eq!(transform_degrees(rotation_transform(degrees)), degrees);
+        }
+        // 시계 방향으로 90° 세운 모니터: 내용의 위가 패널의 왼쪽 끝으로 간다(반시계 방향 90°)
+        assert_eq!(rotation_transform(90), Transform::_90);
+        assert_eq!(rotation_transform(270), Transform::_270);
+        // 고를 수 없는 각도는 표준
+        assert_eq!(rotation_transform(45), Transform::Normal);
+        assert_eq!(rotation_transform(360), Transform::Normal);
+        // 세운 화면은 논리 크기의 가로세로가 바뀐다 (배치 판과 배경화면이 이 크기를 쓴다)
+        let size: Size<i32, Physical> = (1920, 1080).into();
+        assert_eq!(
+            rotation_transform(90).transform_size(size),
+            (1080, 1920).into()
+        );
+        assert_eq!(rotation_transform(180).transform_size(size), size);
+        assert_eq!(transform_degrees(Transform::Flipped270), 270);
     }
 
     #[test]

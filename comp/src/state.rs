@@ -2478,6 +2478,7 @@ impl BuntState {
             } => self.set_output_mode(&name, width, height, refresh),
             Request::OutputScale { name, scale } => self.set_output_scale(&name, scale),
             Request::OutputPosition { name, x, y } => self.set_output_position(&name, x, y),
+            Request::OutputRotation { name, degrees } => self.set_output_rotation(&name, degrees),
             Request::PrimaryOutput { name } => self.set_primary_output(&name),
             Request::OutputMirror { name, source } => self.set_output_mirror(&name, &source),
             Request::Clamshell(enabled) => self.set_clamshell(enabled),
