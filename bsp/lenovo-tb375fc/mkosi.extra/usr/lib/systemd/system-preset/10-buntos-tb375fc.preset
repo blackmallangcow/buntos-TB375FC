@@ -20,3 +20,4 @@ enable buntos-charge.service
 enable buntos-sleep-keys.service
 enable buntos-boot-check.service
 enable buntos-boot-ok.service
+enable buntos-usb-host-watch.service
