@@ -1710,10 +1710,12 @@
 			status = "disabled";
 
 			/*
-			 * The stock eye settings. The stock internal resistor
-			 * calibration (0x25, or the efuse value when set) is left
-			 * out: on MT6897 it sits in a field that the mainline
-			 * driver does not write.
+			 * The stock eye settings and HS disconnect threshold. The
+			 * stock internal resistor calibration (0x25, or the efuse
+			 * value when set) is left out: on MT6897 it sits in a field
+			 * that the mainline driver does not write. At the reset
+			 * threshold (4) a dock's high-speed hub dropped off right
+			 * after the speaker amplifiers started.
 			 */
 			u2port0: usb-phy@11e40000 {
 				reg = <0 0x11e40000 0 0x400>;
@@ -1721,6 +1723,7 @@
 				clock-names = "ref";
 				mediatek,eye-vrt = <7>;
 				mediatek,eye-term = <3>;
+				mediatek,discth = <9>;
 				#phy-cells = <1>;
 			};
 
