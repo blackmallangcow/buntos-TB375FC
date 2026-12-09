@@ -17,6 +17,10 @@
 #    가장 중요하고, 오디오가 모자랄 때는 이더넷까지만 내려놓는다. 단계 사이에는 SHED_GAP초 기다려 앞 단계로 풀렸는지
 #    본다(DisplayLinkManager는 1초마다 다시 해 본다). 설정을 못 한 장치(허브, 동글)는 내려놓은 뒤 다시 설정한다. 독을
 #    뽑으면 단계를 처음으로 돌린다: 다시 꽂으면 모두 붙여 본다.
+#    그래도 DisplayLink 화면이 붙지 못하면 4) 아무 장치도 달리지 않은 허브(허브만 달린 허브 포함)를 잠깐 풀어 자리를
+#    만들고, ROOM_HOLD초 뒤 다시 붙인다. 화면이 먼저 붙으면 그 뒤에 허브는 다시 붙는다: 붙는 차례가 문제다. 2026-12-09
+#    기기에서 빈 허브 1-1.4(밑에 빈 허브 둘)를 풀자 DisplayLink가 붙었고, 그 뒤 허브 셋을 다시 붙여도 됐다(장치 10, 끝점
+#    21). 밑의 빈 허브 둘만 풀어서는 붙지 않았다. 다시 붙지 못한 허브의 포트는 독을 다시 꽂을 때까지 쓰지 못한다.
 #
 # 'usb-host-watch test'는 판단 규칙을 시험한다(가짜 sysfs에서, 컨트롤러와 장치는 건드리지 않는다).
 # 'usb-host-watch dry-run'은 커널 기록을 보되 하려는 일을 기록만 한다(기기에서 기록 읽기까지 시험할 때)
@@ -41,6 +45,10 @@ CONFIG_FAIL="usb ([0-9]+-[0-9.]+): can't set config #([0-9]+), error -12"
 # 루트 포트 바로 밑의 장치(독의 허브)가 빠졌다
 UNPLUG='usb [0-9]+-1: USB disconnect'
 SHED_GAP=5
+# 4단계에서 허브를 풀어 두는 시간 (DisplayLinkManager가 몇 번 다시 해 볼 틈)
+ROOM_HOLD=8
+# 기록이 없을 때도 이만큼마다 깨어 풀어 둔 허브를 다시 붙일 때가 되었는지 본다
+TICK=1
 ETH_DRIVERS="cdc_ncm cdc_ether ax88179_178a r8152 asix"
 AUDIO_DRIVERS="snd-usb-audio"
 # 시험: 비어 있지 않으면 가짜 sysfs(SYS)에 쓰는 대신 이 파일에 적는다
@@ -131,6 +139,56 @@ shed_audio() {
 	return $done
 }
 
+# USB 장치 `$1`(예: 1-1.4)이 허브이고, 그 밑에 허브 말고는 아무 장치도 없다
+idle_hub() {
+	local dev=$1 child
+	[ "$(cat "$SYS/bus/usb/devices/$dev/bDeviceClass" 2>/dev/null)" = 09 ] || return 1
+	for child in "$SYS/bus/usb/devices/$dev".[0-9]*; do
+		[ -e "$child" ] || continue
+		[[ ${child##*/} == *:* ]] && continue
+		idle_hub "${child##*/}" || return 1
+	done
+}
+
+# 풀어도 되는 빈 허브들: 가장 위의 것만(밑의 허브는 함께 빠진다). 자원이 모자란 장치 `$1`의 윗 허브는 뺀다
+idle_hubs() {
+	local victim=$1 entry dev parent
+	for entry in "$SYS"/bus/usb/devices/[0-9]*-*; do
+		dev=${entry##*/}
+		[[ $dev == *:* ]] && continue
+		[[ $victim == "$dev".* ]] && continue
+		idle_hub "$dev" || continue
+		parent=${dev%.*}
+		[ "$parent" != "$dev" ] && idle_hub "$parent" && continue
+		echo "$dev"
+	done
+}
+
+# 빈 허브를 풀어 자리를 만든다. 다시 붙일 허브와 설정 값을 `held`에 담는다(watch_lines의 것)
+make_room() {
+	local victim=$1 now=$2 hub config
+	for hub in $(idle_hubs "$victim"); do
+		config=$(cat "$SYS/bus/usb/devices/$hub/bConfigurationValue" 2>/dev/null)
+		[ -n "$config" ] || continue
+		log "not enough USB controller resources for $victim: taking the empty hub $hub off for ${ROOM_HOLD}s"
+		put 0 "$SYS/bus/usb/devices/$hub/bConfigurationValue" && held+=("$hub=$config")
+	done
+	[ ${#held[@]} -gt 0 ] || return 1
+	held_until=$((now + ROOM_HOLD))
+}
+
+# 풀어 둔 허브를 시간이 되었으면 다시 붙인다
+give_back() {
+	local now=$1 entry
+	[ ${#held[@]} -gt 0 ] || return 0
+	((now >= held_until)) || return 0
+	for entry in "${held[@]}"; do
+		log "putting the hub ${entry%%=*} back"
+		put "${entry#*=}" "$SYS/bus/usb/devices/${entry%%=*}/bConfigurationValue"
+	done
+	held=()
+}
+
 # 장치 `$1`의 붙은 인터페이스가 모두 이더넷이다 (그런 장치가 모자라면 아무것도 내려놓지 않는다)
 ethernet_only() {
 	local entry name any=1
@@ -149,6 +207,8 @@ ethernet_only() {
 relieve() {
 	local kind=$1 dev=$2 config=$3 now=$4 max=3 step
 	[ "$kind" = audio ] && max=2
+	# 빈 허브는 DisplayLink 화면(usbfs로 쓰는 장치)을 위해서만 푼다. 허브와 입력 장치는 그보다 먼저다
+	[ "$kind" = other ] && max=4
 	if [ "$kind" = other ] && ethernet_only "$dev"; then
 		return
 	fi
@@ -160,6 +220,7 @@ relieve() {
 		1) shed_ethernet linkless ;;
 		2) shed_ethernet all ;;
 		3) shed_audio ;;
+		4) make_room "$dev" "$now" ;;
 		esac && {
 			step=$level
 			break
@@ -182,10 +243,24 @@ relieve() {
 # 커널 기록 줄을 읽어 판단한다. 줄은 "초[.소수] 나머지"(journalctl -o short-unix)다. 다시 붙여야 하면 `$1`을 부른다
 watch_lines() {
 	local act=$1 line now hits=() kept last=-$QUIET
-	local pending="" pending_at=0 level=0 shed_at=-$SHED_GAP exhausted=0
-	while IFS= read -r line; do
-		now=${line%%[ .]*}
-		[[ $now =~ ^[0-9]+$ ]] || continue
+	local pending="" pending_at=0 level=0 shed_at=-$SHED_GAP exhausted=0 held=() held_until=0 rc
+	while :; do
+		if IFS= read -r -t "$TICK" line; then
+			now=${line%%[ .]*}
+			[[ $now =~ ^[0-9]+$ ]] || continue
+		else
+			rc=$?
+			((rc > 128)) || break
+			# 기록이 없는 동안에도 풀어 둔 허브는 때가 되면 다시 붙이고, 뒤따르는 줄 없이 남은 자원 부족은 정한다
+			now=$(date +%s)
+			if [ -n "$pending" ] && ((now - pending_at >= 2)); then
+				relieve other "$pending" "" "$pending_at"
+				pending=""
+			fi
+			give_back "$now"
+			continue
+		fi
+		give_back "$now"
 		# 자원 부족 다음 줄로 누가 모자랐는지 정한다. 사이의 대역폭 줄은 건너뛴다
 		if [ -n "$pending" ] && [[ ! $line =~ $BANDWIDTH ]]; then
 			if [[ $line =~ $AUDIO_FAIL ]] && [ "${BASH_REMATCH[1]}" = "$pending" ]; then
@@ -226,6 +301,8 @@ watch_lines() {
 	done
 	# 기록이 끝났는데 정하지 못한 자원 부족이 남았다(시험의 마지막 줄)
 	[ -n "$pending" ] && relieve other "$pending" "" "$pending_at"
+	# 풀어 둔 허브는 남겨 두지 않는다
+	give_back "$((held_until))"
 	return 0
 }
 
@@ -317,6 +394,57 @@ selftest() {
 	shed "an Ethernet adapter that lacks resources does not take anything" "" \
 		"100.1 kernel: usb 2-1.4.3: Not enough host controller resources for new device state." \
 		"101.1 kernel: usb 2-1.4.3: Not enough host controller resources for new device state."
+
+	# 4단계: 독의 허브 차림(2026-12-09). 1-1에는 동글과 키보드가, 1-1.4 밑에는 빈 허브 둘이 달려 있다. 2-1과 2-1.4는
+	# DisplayLink(2-1.4.4)의 윗 허브다
+	hubs() {
+		local d=$root/sys/bus/usb/devices hub
+		for hub in 1-1 1-1.4 1-1.4.1 1-1.4.3 2-1 2-1.4; do
+			mkdir -p "$d/$hub"
+			echo 09 >"$d/$hub/bDeviceClass"
+			echo 1 >"$d/$hub/bConfigurationValue"
+		done
+		mkdir -p "$d/1-1.1" "$d/1-1.2" "$d/2-1.4.3" "$d/2-1.4.4" "$d/1-1.4:1.0"
+		echo 00 >"$d/1-1.1/bDeviceClass"
+		echo 00 >"$d/1-1.2/bDeviceClass"
+		echo ff >"$d/2-1.4.3/bDeviceClass"
+		echo ef >"$d/2-1.4.4/bDeviceClass"
+	}
+	room() {
+		local name=$1 want=$2 got
+		dock
+		hubs
+		printf '%s\n' "${@:3}" | SYS=$root/sys RECORD=$root/record watch_lines record >/dev/null 2>&1
+		got=$(grep -v '^log: ' "$root/record" | sed 's/^bus\/usb\///' | tr '\n' ';')
+		if [ "$got" = "$want" ]; then
+			echo "ok: $name"
+		else
+			echo "FAIL: $name: want [$want] got [$got]"
+			fail=1
+		fi
+	}
+	local hold="devices/1-1.4/bConfigurationValue <- 0;" back="devices/1-1.4/bConfigurationValue <- 1;"
+	room "the DisplayLink screen finally gets the empty hub tree for a while, and the hubs come back" \
+		"$eth1$eth2$snd$hold$back" \
+		"100.1 $r" "105.1 $r" "110.1 $r" "115.1 $r" "116.1 $r" "122.9 $r" \
+		"123.1 kernel: usb 2-1.4.4: something else" "124.1 kernel: evdi: [I] (card2) Connector state: connected"
+	room "the hubs stay off until the hold is over" "$eth1$eth2$snd$hold$back" \
+		"100.1 $r" "105.1 $r" "110.1 $r" "115.1 $r" "116.1 $r" "117.1 $r"
+	room "audio never takes a hub" "$eth1$eth2" \
+		"100.1 $r" "100.1 kernel: usb 2-1.4.4: 4:1: usb_set_interface failed (-12)" \
+		"105.1 $r" "105.1 kernel: usb 2-1.4.4: 4:1: usb_set_interface failed (-12)" \
+		"110.1 $r" "110.1 kernel: usb 2-1.4.4: 4:1: usb_set_interface failed (-12)"
+	# 풀린 허브 목록: 키보드가 달린 1-1과 DisplayLink의 윗 허브는 풀지 않고, 빈 허브 가운데 가장 위의 것만 푼다
+	dock
+	hubs
+	local found
+	found=$(SYS=$root/sys idle_hubs 2-1.4.4 | tr '\n' ' ')
+	if [ "$found" = "1-1.4 " ]; then
+		echo "ok: only the topmost empty hub is taken"
+	else
+		echo "FAIL: only the topmost empty hub is taken: got [$found]"
+		fail=1
+	fi
 	rm -rf "$root"
 	return $fail
 }
