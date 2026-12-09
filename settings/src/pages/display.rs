@@ -9,8 +9,15 @@
 //! 보이는지 알린다. 화면에 보내는 실제 해상도는 그대로다
 //! 「다음으로 사용」으로 한 화면을 다른 화면의 미러(복제본)로 쓸 수 있다(SetOutputMirror). 복제본은 배치 판에서
 //! 원본 뒤에 겹쳐 그리고, 원본 쪽에는 「미러링 중지」를 둔다. 복제본의 화면 크기는 원본을 따르므로 숨긴다
+//! 고급의 「회전」으로 세워 쓰는 모니터를 바로 보이게 돌린다(SetOutputRotation). macOS처럼 돌린 뒤 15초 안에
+//! 「유지」를 누르지 않으면 이전 회전으로 되돌린다: 잘못 돌리면 화면을 읽고 누르기가 어렵다
 
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    rc::Rc,
+    time::Duration,
+};
 
 use bunt_i18n::{FluentArgs, Translations};
 use gtk4::{self as gtk, gio, glib, prelude::*};
@@ -36,6 +43,10 @@ const REFRESH_DELAY: Duration = Duration::from_millis(300);
 /// 배치 판의 크기 (페이지, 정렬 시트)
 const CANVAS_SIZE: (i32, i32) = (460, 170);
 const SHEET_CANVAS_SIZE: (i32, i32) = (520, 300);
+/// 고를 수 있는 회전: 모니터를 시계 방향으로 돌린 각도 (컴포지터의 SetOutputRotation과 같다)
+const ROTATIONS: [u32; 4] = [0, 90, 180, 270];
+/// 회전을 바꾼 뒤 「유지」를 기다리는 시간. 지나면 이전 회전으로 되돌린다 (macOS와 같은 15초)
+const KEEP_SECONDS: u32 = 15;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Output {
@@ -62,6 +73,8 @@ struct Output {
     primary: bool,
     /// 이 화면이 복제하는 원본 화면의 이름. 미러가 아니면 빈 문자열 (예전 컴포지터는 이 값이 없다)
     mirror_of: String,
+    /// 모니터를 시계 방향으로 돌린 각도. 예전 컴포지터는 이 값이 없고 회전을 바꾸지 못하므로 줄을 숨긴다
+    rotation: Option<u32>,
 }
 
 /// 「다음으로 사용」의 항목
@@ -116,6 +129,7 @@ impl Output {
             logical_height: props.get("logical-height").unwrap_or(0),
             primary: props.bool("primary"),
             mirror_of: props.string("mirror-of"),
+            rotation: props.get("rotation"),
         }
     }
 
@@ -200,6 +214,40 @@ impl Output {
         rates.dedup();
         rates
     }
+}
+
+/// 회전 목록의 이름: 표준, 90°, 180°, 270° (ROTATIONS의 차례)
+fn rotation_labels(tr: &Translations) -> Vec<String> {
+    ROTATIONS
+        .iter()
+        .map(|degrees| rotation_label(tr, *degrees))
+        .collect()
+}
+
+fn rotation_label(tr: &Translations, degrees: u32) -> String {
+    if degrees == 0 {
+        return tr.get("display-rotation-standard");
+    }
+    let mut args = FluentArgs::new();
+    args.set("degrees", degrees);
+    tr.get_with("display-rotation-degrees", &args)
+}
+
+/// 「유지」 확인 창의 첫 줄: 무엇을 어떻게 돌렸는지
+fn keep_message(tr: &Translations, name: &str, degrees: u32) -> String {
+    let mut args = name_args(name);
+    if degrees == 0 {
+        return tr.get_with("display-keep-standard", &args);
+    }
+    args.set("degrees", degrees);
+    tr.get_with("display-keep-rotated", &args)
+}
+
+/// 「유지」 확인 창의 남은 시간
+fn keep_countdown(tr: &Translations, seconds: u32) -> String {
+    let mut args = FluentArgs::new();
+    args.set("seconds", seconds);
+    tr.get_with("display-keep-countdown", &args)
 }
 
 /// 처음 고를 화면: 주 디스플레이, 없으면 내장 화면, 그것도 없으면 첫 화면
@@ -816,6 +864,9 @@ impl DisplayPage {
                 &tr.get_with("display-refresh-value", &args),
             ));
         }
+        if let Some(rotation) = output.rotation {
+            list.append(&self.rotation_row(tr, output, rotation));
+        }
         if let Some(source) = &source {
             list.append(&widgets::info_row(
                 &tr.get("display-size"),
@@ -825,6 +876,124 @@ impl DisplayPage {
             list.append(&widgets::info_row(&tr.get("display-size"), ""));
             list.append(&self.scale_row(tr, output));
         }
+    }
+
+    /// 회전: 표준 · 90° · 180° · 270°. 고르면 곧바로 돌리고 「유지」를 묻는다
+    fn rotation_row(
+        self: &Rc<Self>,
+        tr: &Translations,
+        output: &Output,
+        rotation: u32,
+    ) -> gtk::ListBoxRow {
+        let labels = rotation_labels(tr);
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let dropdown = gtk::DropDown::from_strings(&refs);
+        if let Some(index) = ROTATIONS.iter().position(|degrees| *degrees == rotation) {
+            dropdown.set_selected(index as u32);
+        }
+        let page = self.clone();
+        let (name, label) = (output.name.clone(), output.label(tr));
+        dropdown.connect_selected_notify(move |dropdown| {
+            if let Some(degrees) = ROTATIONS.get(dropdown.selected() as usize)
+                && *degrees != rotation
+            {
+                page.rotate(&name, &label, *degrees, rotation);
+            }
+        });
+        widgets::row(&tr.get("display-rotation"), &dropdown)
+    }
+
+    /// 화면을 돌리고 「유지」를 묻는다. 「되돌리기」, Esc, 창 닫기, 시간이 다 되면 `previous`로 되돌린다
+    fn rotate(self: &Rc<Self>, name: &str, label: &str, degrees: u32, previous: u32) {
+        let Some(compositor) = self.compositor.borrow().clone() else {
+            return;
+        };
+        let page = self.clone();
+        let (name, label) = (name.to_owned(), label.to_owned());
+        glib::spawn_future_local(async move {
+            let args = (name.as_str(), degrees).to_variant();
+            if let Err(err) = compositor
+                .call(COMPOSITOR_INTERFACE, "SetOutputRotation", Some(args))
+                .await
+            {
+                page.context
+                    .notify_error("display-error", dbus::message(&err));
+                page.schedule_refresh();
+                return;
+            }
+            page.ask_to_keep(&name, &label, degrees, previous);
+        });
+    }
+
+    fn ask_to_keep(self: &Rc<Self>, name: &str, label: &str, degrees: u32, previous: u32) {
+        let tr = &self.context.tr;
+        let sheet = widgets::Sheet::new(
+            self.context.window().as_ref(),
+            Some(&badge(ICON, Tint::Blue, BadgeSize::Large)),
+            &tr.get("display-keep-title"),
+            Some(&keep_message(tr, label, degrees)),
+            Some(&tr.get("display-keep-revert")),
+            &tr.get("display-keep"),
+        );
+        let countdown = gtk::Label::builder()
+            .label(keep_countdown(tr, KEEP_SECONDS))
+            .xalign(0.0)
+            .css_classes(["sheet-description"])
+            .build();
+        sheet.content.append(&countdown);
+        // 「유지」를 누른 것만 남긴다. 「되돌리기」, Esc, 창 닫기는 모두 창을 닫으므로 닫힐 때 되돌린다
+        let kept = Rc::new(Cell::new(false));
+        let window = sheet.window.clone();
+        sheet.confirm.connect_clicked(glib::clone!(
+            #[strong]
+            kept,
+            move |_| {
+                kept.set(true);
+                window.close();
+            }
+        ));
+        let left = Rc::new(Cell::new(KEEP_SECONDS));
+        let timer = glib::timeout_add_seconds_local(
+            1,
+            glib::clone!(
+                #[weak(rename_to = window)]
+                sheet.window,
+                #[strong]
+                left,
+                #[strong(rename_to = tr)]
+                self.context.tr,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    let seconds = left.get().saturating_sub(1);
+                    left.set(seconds);
+                    if seconds == 0 {
+                        window.close();
+                        return glib::ControlFlow::Break;
+                    }
+                    countdown.set_label(&keep_countdown(&tr, seconds));
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+        let timer = Rc::new(RefCell::new(Some(timer)));
+        let page = Rc::downgrade(self);
+        let name = name.to_owned();
+        sheet.window.connect_close_request(move |_| {
+            // 시간이 다 되어 닫혔으면 타이머는 이미 끝났다
+            if left.get() > 0
+                && let Some(timer) = timer.borrow_mut().take()
+            {
+                timer.remove();
+            }
+            if !kept.get()
+                && let Some(page) = page.upgrade()
+            {
+                page.call_compositor("SetOutputRotation", (name.as_str(), previous).to_variant());
+            }
+            glib::Propagation::Proceed
+        });
+        sheet.present();
     }
 
     fn resolution_row(
@@ -1135,6 +1304,7 @@ mod tests {
             logical_height: 800,
             primary: false,
             mirror_of: String::new(),
+            rotation: Some(0),
         }
     }
 
@@ -1252,6 +1422,64 @@ mod tests {
         // 끝의 괄호와 공백은 건너뛴다
         assert!(has_final_consonant("DELL (P2423DL) "));
         assert!(!has_final_consonant(""));
+    }
+
+    /// 시안 4·5: 회전 목록과 「유지」 확인 창의 문구
+    #[test]
+    fn rotation_texts_read_naturally() {
+        let ko =
+            Translations::from_source("ko", include_str!("../../../i18n/ko/bunt-settings.ftl"));
+        assert_eq!(rotation_labels(&ko), ["표준", "90°", "180°", "270°"]);
+        assert_eq!(keep_message(&ko, "VG258", 90), "VG258을 90°로 돌렸습니다.");
+        assert_eq!(
+            keep_message(&ko, "V15FPGL-144", 270),
+            "V15FPGL-144를 270°로 돌렸습니다."
+        );
+        assert_eq!(
+            keep_message(&ko, "내장 디스플레이", 0),
+            "내장 디스플레이를 표준 방향으로 돌렸습니다."
+        );
+        assert_eq!(
+            keep_countdown(&ko, 15),
+            "15초 후에 이전 설정으로 되돌립니다."
+        );
+        assert_eq!(
+            ko.get("display-keep-title"),
+            "이 디스플레이 설정을 유지하겠습니까?"
+        );
+        let en =
+            Translations::from_source("en", include_str!("../../../i18n/en/bunt-settings.ftl"));
+        assert_eq!(rotation_labels(&en), ["Standard", "90°", "180°", "270°"]);
+        assert_eq!(keep_message(&en, "VG258", 90), "VG258 was rotated 90°.");
+        assert_eq!(
+            keep_countdown(&en, 1),
+            "Reverting to the previous settings in 1 second."
+        );
+        assert_eq!(
+            keep_countdown(&en, 15),
+            "Reverting to the previous settings in 15 seconds."
+        );
+        // 고를 수 있는 각도는 컴포지터와 같고, 목록 차례가 각도 차례다
+        assert_eq!(ROTATIONS, [0, 90, 180, 270]);
+        assert_eq!(KEEP_SECONDS, 15);
+    }
+
+    /// 회전을 알리지 않는 예전 컴포지터에서는 회전 줄을 숨긴다(None). 알리면 그 각도다
+    #[test]
+    fn rotation_comes_from_the_compositor_when_it_knows_it() {
+        let props = |rotation: Option<u32>| {
+            let dict = glib::VariantDict::new(None);
+            dict.insert("name", "DVI-I-1");
+            dict.insert("width", 1920i32);
+            dict.insert("height", 1080i32);
+            if let Some(rotation) = rotation {
+                dict.insert("rotation", rotation);
+            }
+            Props::new(dict.end())
+        };
+        assert_eq!(Output::from_props(&props(None)).rotation, None);
+        assert_eq!(Output::from_props(&props(Some(270))).rotation, Some(270));
+        assert_eq!(Output::from_props(&props(Some(0))).rotation, Some(0));
     }
 
     /// 시안의 문구가 조사까지 맞게 나온다

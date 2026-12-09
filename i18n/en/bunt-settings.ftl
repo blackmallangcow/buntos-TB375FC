@@ -343,6 +343,19 @@ display-resolution = { $width } × { $height }
 display-resolution-preferred = { $width } × { $height } (Recommended)
 display-refresh = Refresh Rate
 display-refresh-value = { $refresh } Hz
+display-rotation = Rotation
+display-rotation-standard = Standard
+display-rotation-degrees = { $degrees }°
+display-keep-title = Keep these display settings?
+display-keep-rotated = { $name } was rotated { $degrees }°.
+display-keep-standard = { $name } was turned back to the standard orientation.
+display-keep-countdown =
+    { $seconds ->
+        [one] Reverting to the previous settings in 1 second.
+       *[other] Reverting to the previous settings in { $seconds } seconds.
+    }
+display-keep-revert = Revert
+display-keep = Keep
 display-brightness = Brightness
 display-error = Could not change the display settings: { $error }
 display-unavailable-title = Display Settings Are Unavailable

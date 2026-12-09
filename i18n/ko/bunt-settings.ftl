@@ -337,6 +337,24 @@ display-resolution = { $width } × { $height }
 display-resolution-preferred = { $width } × { $height } (권장)
 display-refresh = 주사율
 display-refresh-value = { $refresh } Hz
+# 회전: 모니터를 시계 방향으로 돌린 각도를 고른다. 돌린 뒤 「유지」를 누르지 않으면 되돌린다
+display-rotation = 회전
+display-rotation-standard = 표준
+display-rotation-degrees = { $degrees }°
+display-keep-title = 이 디스플레이 설정을 유지하겠습니까?
+display-keep-rotated =
+    { $name }{ $final ->
+        [yes] 을
+       *[no] 를
+    } { $degrees }°로 돌렸습니다.
+display-keep-standard =
+    { $name }{ $final ->
+        [yes] 을
+       *[no] 를
+    } 표준 방향으로 돌렸습니다.
+display-keep-countdown = { $seconds }초 후에 이전 설정으로 되돌립니다.
+display-keep-revert = 되돌리기
+display-keep = 유지
 display-brightness = 밝기
 display-error = 디스플레이 설정을 바꾸지 못했습니다: { $error }
 display-unavailable-title = 디스플레이 설정을 사용할 수 없습니다
