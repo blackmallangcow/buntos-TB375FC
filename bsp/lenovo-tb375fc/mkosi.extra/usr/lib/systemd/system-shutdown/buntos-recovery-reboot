@@ -1,0 +1,57 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 리눅스에서 복구 메뉴로 다시 켜기(설치기·복구 설계안 5.1절, 2026-12-11).
+#   systemctl reboot --reboot-argument=recovery
+# 로 다시 켜면, systemd-shutdown이 마지막에 이 훅을 부를 때 misc 맨 앞 bootloader_message의 command 칸(32바이트)에
+# "boot-recovery"를 적는다. LK는 이것을 보고 복구 모드(b_mode 2)로 boot_b를 띄우고, initramfs가 복구 메뉴를 연다.
+# 메뉴에서 다시 켜거나 안드로이드로 갈 때 recovery-action이 이 명령을 지운다(남아 있으면 LK가 계속 복구로 켠다).
+# 다른 이름의 재부팅 인자, 끄기, 인자 없는 재부팅에는 아무것도 하지 않는다.
+#
+# 다시 켜기 직전에 적으므로 재부팅이 취소되면 misc가 바뀌지 않는다. 데스크톱 쪽은 logind의 SetRebootParameter로 같은
+# 인자를 줄 수 있다(polkit org.freedesktop.login1.set-reboot-parameter). 커널에는 reboot-mode 드라이버가 없어(장치 트리에서
+# 뺐다) 인자를 커널이 따로 쓰지 않는다.
+# 이 자리에서는 서비스가 모두 끝났고 /는 읽기 전용이다. /run과 /dev는 남아 있다(systemd-shutdown(8)).
+# 시험의 환경 변수: BUNTOS_REBOOT_PARAM(재부팅 인자 파일), BUNTOS_MISC(misc 장치), BUNTOS_KMSG(기록)
+set -u
+
+param_file=${BUNTOS_REBOOT_PARAM:-/run/systemd/reboot-param}
+misc=${BUNTOS_MISC:-/dev/disk/by-partlabel/misc}
+kmsg=${BUNTOS_KMSG:-/dev/kmsg}
+
+# 다음 켜기의 pstore와 이번 콘솔에 남긴다
+say() {
+	echo "buntos: recovery-reboot: $*" >"$kmsg" 2>/dev/null || :
+}
+
+[ "${1:-}" = reboot ] || exit 0
+[ -r "$param_file" ] || exit 0
+# 인자 파일은 한 줄이다. 줄 끝을 떼고 정확히 recovery일 때만 한다
+param=$(head -n 1 "$param_file" 2>/dev/null)
+[ "$param" = recovery ] || exit 0
+
+if [ ! -b "$misc" ] && [ ! -f "$misc" ]; then
+	say "no misc partition ($misc); booting normally"
+	exit 0
+fi
+# A/B misc인지 본다: 0x800의 bootloader_control 매직(BCAB). 다른 꼴의 파티션에는 쓰지 않는다
+magic=$(dd if="$misc" bs=1 skip=2052 count=4 2>/dev/null)
+if [ "$magic" != BCAB ]; then
+	say "misc has no A/B bootloader_control; not writing boot-recovery"
+	exit 0
+fi
+
+want=626f6f742d7265636f76657279$(printf '%038d' 0)
+# command 칸 32바이트: "boot-recovery"(13바이트)와 0 19바이트. 앞에 남은 다른 명령(bootonce-bootloader 등)을 덮는다.
+# 앞뒤가 따로 파이프에 들어오므로 fullblock이 없으면 dd가 13바이트만 읽고 끝날 수 있다(시험에서 가끔 0이 빠졌다)
+if { printf '%s' boot-recovery && head -c 19 /dev/zero; } |
+	dd of="$misc" bs=32 count=1 iflag=fullblock conv=notrunc oflag=dsync 2>/dev/null; then
+	# 32바이트를 모두 다시 읽어 맞댄다
+	if [ "$(dd if="$misc" bs=32 count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \n')" = "$want" ]; then
+		say "misc set to boot-recovery; the bootloader starts the recovery menu"
+		exit 0
+	fi
+fi
+say "could not write boot-recovery to misc; booting normally"
+exit 0
