@@ -12,6 +12,14 @@
  * - 기기 값이 없는 내장 트리: wifi에 새 phandle을 주고 겹치지 않는다
  * - 실패마다 NULL과 경고 하나, 내장 트리는 그대로: 값이 없거나 길이가 틀림, 셀 수, 너무 많은 예약 영역, 이름 겹침,
  *   버퍼가 모자람, 깨진 머리. 실패 뒤의 합치기도 처음처럼 된다
+ * 바뀐 곳(2026-12-11): 부팅 모드(/chosen atag,boot). 보통(0)이 아니면 LK가 connsys·GPUEB를 비울 수 있다
+ * - 복구(2): connsys·GPUEB 값이 없거나 0이고 그 예약 영역도 없다. 메모리·예약 영역·퓨즈 사본은 LK 것이 되고,
+ *   consys·wifi·bluetooth·gpufreq·gpu가 꺼지며, 꺼진 묶음은 보드 dts의 값(emi-addr 0, GPUEB 메모리·wifi
+ *   memory-region 없음)으로 돌아가고 가리킬 곳 없는 phandle이 남지 않는다. 없는 것과 0은 같게 다룬다
+ * - 꺼진 채 충전(8·9): connsys만 꺼지고 GPUEB 값은 LK 것이 된다
+ * - 보통이 아닌 모드라도 LK가 채운 묶음은 보통처럼 맞춰 보고 합친다(기준 기기 값이면 내장 트리와 같다)
+ * - 실패: 보통 부팅이나 모드를 모를 때 비거나 0인 묶음, 반만 찬 묶음(GPUEB 주소만, emi만 있고 wifi 자리 없음),
+ *   길이가 틀린 값, 예약 영역이 하나도 없음
  */
 #include "kshim.h"
 #include "extracted.c"
@@ -61,6 +69,22 @@ static const struct carve other[] = {
 	{ "mblock-37-consys_emi_reserved", "mblock-37-consys-emi-reserved@8cc00000", 0x8cc00000, 0xd00000, 1, 0 },
 };
 #define NOTHER (int)(sizeof(other) / sizeof(other[0]))
+
+/* 바뀐 곳(2026-12-11): 복구 모드(2)의 다른 기기. LK가 connsys·GPUEB를 올리지 않아 wifi·consys 자리가 없다 */
+static const struct carve rec[] = {
+	{ "mblock-1-aee_debug_kinfo", "mblock-1-aee-debug-kinfo@48080000", 0x48080000, 0x10000, 1, 0 },
+	{ "mblock-5-aee_lk", "mblock-5-aee-lk@7e000000", 0x7e000000, 0x800000, 0, 0 },
+	{ "mblock-29-GZ_Reserved", "mblock-29-gz-reserved@60000000", 0x60000000, 0x2000000, 1, 0 },
+};
+#define NREC (int)(sizeof(rec) / sizeof(rec[0]))
+
+/* 꺼진 채 충전(8·9)의 다른 기기: connsys 자리만 없다 */
+static const struct carve chg[] = {
+	{ "mblock-1-aee_debug_kinfo", "mblock-1-aee-debug-kinfo@48080000", 0x48080000, 0x10000, 1, 0 },
+	{ "mblock-5-aee_lk", "mblock-5-aee-lk@7e000000", 0x7e000000, 0x800000, 0, 0 },
+	{ "mblock-43-me_gpueb_shared", "mblock-43-me-gpueb-shared@2a0000000", 0x2a0000000ULL, 0x200000, 1, 0 },
+};
+#define NCHG (int)(sizeof(chg) / sizeof(chg[0]))
 
 #define REF_EMI 0x8cc00000ULL
 #define REF_GPUEB_ADDR 0x7fe70000ULL
@@ -173,17 +197,28 @@ static void make_builtin(const struct builtin_opts *o)
 	must(fdt_setprop_u32(f, off, "phandle", 0x77), "phandle");
 	off = node(f, "/soc", "wifi@18000000");
 	must(fdt_setprop_string(f, off, "compatible", "mediatek,mt6897-wifi"), "compatible");
+	/* 바뀐 곳(2026-12-11): test-stage.dtsi처럼 켜 둔다. 복구·충전 모드에서 끄는지 본다 */
+	must(fdt_setprop_string(f, at(f, "/soc/wifi@18000000"), "status", "okay"), "status");
 	if (o->device_values)
 		must(fdt_setprop_u32(f, at(f, "/soc/wifi@18000000"), "memory-region", WIFI_PHANDLE), "memory-region");
 	if (!o->no_consys) {
 		off = node(f, "/soc", "consys@18001000");
 		must(fdt_setprop_string(f, off, "compatible", "mediatek,mt6897-consys"), "compatible");
 		u64prop(f, "/soc/consys@18001000", "emi-addr", o->device_values ? REF_EMI : 0);
+		must(fdt_setprop_string(f, at(f, "/soc/consys@18001000"), "status", "okay"), "status");
 	}
+	off = node(f, "/soc", "bluetooth@18800000");
+	must(fdt_setprop_string(f, off, "compatible", "mediatek,mt6897-bluetooth"), "compatible");
+	must(fdt_setprop_string(f, at(f, "/soc/bluetooth@18800000"), "status", "okay"), "status");
+	off = node(f, "/soc", "gpu@13000000");
+	must(fdt_setprop_string(f, off, "compatible", "mediatek,mt6897-mali"), "compatible");
+	must(fdt_appendprop_string(f, at(f, "/soc/gpu@13000000"), "compatible", "arm,mali-valhall-csf"), "compatible");
+	must(fdt_setprop_string(f, at(f, "/soc/gpu@13000000"), "status", "okay"), "status");
 	off = node(f, "/soc", "gpueb@13c2fd1c");
 	must(fdt_setprop_string(f, off, "compatible", "mediatek,mt6897-gpufreq"), "compatible");
 	u64prop(f, "/soc/gpueb@13c2fd1c", "gpueb_mem_addr", o->device_values ? REF_GPUEB_ADDR : 0);
 	u64prop(f, "/soc/gpueb@13c2fd1c", "gpueb_mem_size", o->device_values ? REF_GPUEB_SIZE : 0);
+	must(fdt_setprop_string(f, at(f, "/soc/gpueb@13c2fd1c"), "status", "okay"), "status");
 	must(fdt_pack(f), "pack");
 	memcpy(builtin_before, builtin, sizeof(builtin));
 }
@@ -198,6 +233,15 @@ struct lk_opts {
 	int no_emi, short_gpueb, mem_reg_len, no_memory, size_cells, no_wifi_region, wifi_without_phandle;
 	int extra_carves;  /* 이름이 다른 예약 영역을 이만큼 더한다 */
 	int twin;          /* 바뀐 이름이 겹치는 예약 영역을 하나 더한다 */
+	/* 바뀐 곳(2026-12-11): 부팅 모드와 LK가 비운 묶음 */
+	u32 bootmode;      /* /chosen atag,boot의 모드 */
+	int no_atag_boot;  /* atag,boot가 없다(모드를 모름) */
+	int short_atag_boot; /* atag,boot가 8바이트뿐이다 */
+	int no_gpueb;      /* gpueb_mem_addr·size가 없다 */
+	int half_gpueb;    /* gpueb_mem_addr만 있다 */
+	int zero_emi, zero_gpueb; /* 값은 있는데 0이다 */
+	int short_emi;     /* emi-addr가 4바이트다 */
+	int wifi_on_size_only; /* wifi memory-region이 크기만 있는 예약 영역(8바이트 reg)을 가리킨다 */
 };
 
 static void make_lk(const struct lk_opts *o)
@@ -211,6 +255,16 @@ static void make_lk(const struct lk_opts *o)
 	node(f, "/", "chosen");
 	off = at(f, "/chosen");
 	must(fdt_setprop_u64(f, off, "kaslr-seed", 0x1234), "kaslr-seed");
+	/* 바뀐 곳(2026-12-11): LK처럼 세 번째 32비트 칸(리틀 엔디언)에 부팅 모드를 둔다 */
+	if (!o->no_atag_boot) {
+		u8 boot[12] = { 0x0c, 0, 0, 0, 0x02, 0x00, 0x41, 0x54 };
+
+		boot[8] = o->bootmode & 0xff;
+		boot[9] = (o->bootmode >> 8) & 0xff;
+		boot[10] = (o->bootmode >> 16) & 0xff;
+		boot[11] = (o->bootmode >> 24) & 0xff;
+		must(fdt_setprop(f, at(f, "/chosen"), "atag,boot", boot, o->short_atag_boot ? 8 : 12), "atag,boot");
+	}
 	devinfo(f, "/chosen", o->devinfo_len ? o->devinfo_len : 0x200, o->devinfo_fill ? o->devinfo_fill : 0x11);
 	if (!o->no_memory) {
 		off = node(f, "/", "memory");
@@ -232,6 +286,8 @@ static void make_lk(const struct lk_opts *o)
 	reg(f, off, 0x48090000, 0xe0000);
 	off = node(f, "/reserved-memory", "mblock-50-size_only");
 	must(fdt_setprop_u64(f, off, "reg", 0x1000), "reg");
+	if (o->wifi_on_size_only)
+		must(fdt_setprop_u32(f, at(f, "/reserved-memory/mblock-50-size_only"), "phandle", LK_WIFI_PHANDLE), "phandle");
 	for (int i = 0; i < o->n; i++) {
 		char path[128];
 
@@ -259,16 +315,23 @@ static void make_lk(const struct lk_opts *o)
 	if (!o->no_wifi_region)
 		must(fdt_setprop_u32(f, off, "memory-region", LK_WIFI_PHANDLE), "memory-region");
 	off = node(f, "/", "consys@18000000");
-	if (!o->no_emi)
+	if (o->short_emi)
+		must(fdt_setprop_u32(f, off, "emi-addr", 0x8cc00000), "emi-addr");
+	else if (o->zero_emi)
+		u64prop(f, "/consys@18000000", "emi-addr", 0);
+	else if (!o->no_emi)
 		u64prop(f, "/consys@18000000", "emi-addr", o->emi ? o->emi : REF_EMI);
 	off = node(f, "/", "soc");
 	cells(f, off, 2, 2);
 	off = node(f, "/soc", "gpueb@13c00000");
-	u64prop(f, "/soc/gpueb@13c00000", "gpueb_mem_addr", o->gpueb_addr ? o->gpueb_addr : REF_GPUEB_ADDR);
+	if (!o->no_gpueb)
+		u64prop(f, "/soc/gpueb@13c00000", "gpueb_mem_addr",
+			o->zero_gpueb ? 0 : o->gpueb_addr ? o->gpueb_addr : REF_GPUEB_ADDR);
 	if (o->short_gpueb)
 		must(fdt_setprop_u32(f, at(f, "/soc/gpueb@13c00000"), "gpueb_mem_size", 0x18), "gpueb_mem_size");
-	else
-		u64prop(f, "/soc/gpueb@13c00000", "gpueb_mem_size", o->gpueb_size ? o->gpueb_size : REF_GPUEB_SIZE);
+	else if (!o->no_gpueb && !o->half_gpueb)
+		u64prop(f, "/soc/gpueb@13c00000", "gpueb_mem_size",
+			o->zero_gpueb ? 0 : o->gpueb_size ? o->gpueb_size : REF_GPUEB_SIZE);
 	must(fdt_pack(f), "pack");
 }
 
@@ -521,6 +584,212 @@ static void test_generic_builtin(void)
 	CHECK(same_tree(builtin, from_generic), "기기 값 없는 트리에서 합친 것이 gen_dts.py의 결과와 다르다");
 }
 
+/* 바뀐 곳(2026-12-11): 노드의 status. 없으면 켜진 것("okay")으로 본다 */
+static const char *status_of(const void *fdt, const char *path)
+{
+	int off = fdt_path_offset(fdt, path);
+	const char *v = off < 0 ? NULL : fdt_getprop(fdt, off, "status", NULL);
+
+	return off < 0 ? "(없음)" : v ? v : "okay";
+}
+
+static int has_prop(const void *fdt, const char *path, const char *name)
+{
+	int off = fdt_path_offset(fdt, path);
+
+	return off >= 0 && fdt_getprop(fdt, off, name, NULL) != NULL;
+}
+
+/* memory-region이 가리킬 곳 없는 phandle을 가진 노드 수 */
+static int dangling(const void *fdt)
+{
+	int off, bad = 0;
+
+	for (off = fdt_next_node(fdt, -1, NULL); off >= 0; off = fdt_next_node(fdt, off, NULL)) {
+		int len;
+		const fdt32_t *p = fdt_getprop(fdt, off, "memory-region", &len);
+
+		for (int i = 0; p && i < len / 4; i++)
+			if (fdt_node_offset_by_phandle(fdt, fdt32_to_cpu(p[i])) < 0) {
+				printf("    가리킬 곳 없는 memory-region: %s\n", fdt_get_name(fdt, off, NULL));
+				bad++;
+			}
+	}
+	return bad;
+}
+
+/* 예약 영역의 mblock-* 이름들이 carves의 것과 꼭 같은지(수와 이름, reg) */
+static int carveouts_are(const void *m, const struct carve *carves, int n)
+{
+	int child, seen = 0, ok = 1;
+
+	fdt_for_each_subnode(child, m, fdt_path_offset(m, "/reserved-memory")) {
+		const char *nm = fdt_get_name(m, child, NULL);
+		int found = 0;
+
+		if (strncmp(nm, "mblock-", 7))
+			continue;
+		seen++;
+		for (int j = 0; j < n; j++) {
+			char path[128];
+
+			if (strcmp(carves[j].name, nm))
+				continue;
+			found = 1;
+			snprintf(path, sizeof(path), "/reserved-memory/%s", nm);
+			if (get64(m, path, "reg", 0) != carves[j].addr || get64(m, path, "reg", 1) != carves[j].size ||
+			    !!has_prop(m, path, "no-map") != carves[j].nomap || has_prop(m, path, "phandle") ||
+			    has_prop(m, path, "compatible"))
+				ok = 0, printf("    %s의 속성이 LK와 다르다\n", nm);
+		}
+		if (!found)
+			ok = 0, printf("    LK에 없는 예약 영역: %s\n", nm);
+	}
+	if (seen != n)
+		printf("    mblock-* %d개, LK는 %d개\n", seen, n);
+	return ok && seen == n;
+}
+
+static void test_bootmode_of(void)
+{
+	struct lk_opts l = { .carves = ref, .n = NREF, .bootmode = 8 };
+
+	puts("  부팅 모드: atag,boot의 세 번째 칸, 없거나 짧으면 모름(U32_MAX)");
+	make_lk(&l);
+	CHECK(tb375fc_lk_bootmode_of(lk) == 8, "모드 8을 읽지 못했다: %u", tb375fc_lk_bootmode_of(lk));
+	l.bootmode = 0x01020304;
+	make_lk(&l);
+	CHECK(tb375fc_lk_bootmode_of(lk) == 0x01020304, "리틀 엔디언: %#x", tb375fc_lk_bootmode_of(lk));
+	l.no_atag_boot = 1;
+	make_lk(&l);
+	CHECK(tb375fc_lk_bootmode_of(lk) == U32_MAX, "atag,boot 없음: %u", tb375fc_lk_bootmode_of(lk));
+	l.no_atag_boot = 0, l.short_atag_boot = 1;
+	make_lk(&l);
+	CHECK(tb375fc_lk_bootmode_of(lk) == U32_MAX, "8바이트 atag,boot: %u", tb375fc_lk_bootmode_of(lk));
+}
+
+/* 복구 모드에서 합친 트리를 본다. 다른 기기 값(메모리 12 GiB, 퓨즈 사본 0x5a)이 들어갔는지와 꺼진 노드 */
+static void check_recovery(const void *m, const char *what)
+{
+	const u8 *dv;
+	int len;
+
+	CHECK(get64(m, "/memory@40000000", "reg", 1) == 0x300000000ULL, "%s: 메모리 크기", what);
+	dv = fdt_getprop(m, fdt_path_offset(m, "/chosen"), "atag,devinfo", &len);
+	CHECK(dv && len == 0x300 && dv[0] == 0x5a && dv[len - 1] == 0x5a, "%s: 퓨즈 사본", what);
+	CHECK(carveouts_are(m, rec, NREC), "%s: 예약 영역이 LK의 것이 아니다", what);
+	CHECK(fdt_path_offset(m, "/reserved-memory/framebuffer@fc16f000") >= 0 &&
+	      fdt_path_offset(m, "/reserved-memory/ramoops@48090000") >= 0, "%s: 보드의 framebuffer·ramoops를 잃었다", what);
+	CHECK(!strcmp(status_of(m, "/soc/consys@18001000"), "disabled"), "%s: consys가 %s", what, status_of(m, "/soc/consys@18001000"));
+	CHECK(!strcmp(status_of(m, "/soc/wifi@18000000"), "disabled"), "%s: wifi가 %s", what, status_of(m, "/soc/wifi@18000000"));
+	CHECK(!strcmp(status_of(m, "/soc/bluetooth@18800000"), "disabled"), "%s: bluetooth가 %s", what,
+	      status_of(m, "/soc/bluetooth@18800000"));
+	CHECK(!strcmp(status_of(m, "/soc/gpueb@13c2fd1c"), "disabled"), "%s: gpufreq가 %s", what, status_of(m, "/soc/gpueb@13c2fd1c"));
+	CHECK(!strcmp(status_of(m, "/soc/gpu@13000000"), "disabled"), "%s: gpu가 %s", what, status_of(m, "/soc/gpu@13000000"));
+	/* 꺼진 묶음은 보드 dts의 값으로: emi-addr 0, GPUEB 메모리와 wifi memory-region 없음 */
+	CHECK(has_prop(m, "/soc/consys@18001000", "emi-addr") && get64(m, "/soc/consys@18001000", "emi-addr", 0) == 0,
+	      "%s: emi-addr가 0이 아니다", what);
+	CHECK(!has_prop(m, "/soc/gpueb@13c2fd1c", "gpueb_mem_addr") && !has_prop(m, "/soc/gpueb@13c2fd1c", "gpueb_mem_size"),
+	      "%s: 기준 기기의 GPUEB 메모리가 남았다", what);
+	CHECK(!has_prop(m, "/soc/wifi@18000000", "memory-region"), "%s: wifi memory-region이 남았다", what);
+	CHECK(dangling(m) == 0, "%s: 가리킬 곳 없는 phandle", what);
+	CHECK(fdt_node_offset_by_phandle(m, WIFI_PHANDLE) < 0, "%s: 기준 기기의 wifi 자리 phandle이 남았다", what);
+	/* 상관없는 것은 그대로 */
+	CHECK(fdt_node_offset_by_phandle(m, 0x77) == fdt_path_offset(m, "/soc/pinctrl@10005000"), "%s: 다른 phandle이 흔들렸다", what);
+	CHECK(!strcmp(fdt_getprop(m, fdt_path_offset(m, "/chosen"), "bootargs", NULL), "console=tty0 root=PARTLABEL=buntos"),
+	      "%s: bootargs가 바뀌었다", what);
+	CHECK(shim_infos == 1 && shim_warns == 0, "%s: 알림 %d, 경고 %d", what, shim_infos, shim_warns);
+	CHECK(!memcmp(builtin, builtin_before, sizeof(builtin)), "%s: 내장 트리를 고쳤다", what);
+}
+
+static void test_recovery_mode(void)
+{
+	struct builtin_opts b = { .device_values = 1 };
+	struct lk_opts l = { .carves = rec, .n = NREC, .bootmode = 2, .mem_size = 0x300000000ULL, .devinfo_len = 0x300,
+			     .devinfo_fill = 0x5a, .no_emi = 1, .no_gpueb = 1, .no_wifi_region = 1 };
+	static u8 absent[TREE_SIZE];
+	void *m;
+
+	puts("  복구 모드(2), 다른 기기: connsys·GPUEB 값이 없어도 메모리·예약 영역·퓨즈 사본은 합치고 쓰는 노드를 끈다");
+	reset();
+	make_builtin(&b);
+	make_lk(&l);
+	m = tb375fc_merge_lk(builtin, lk);
+	CHECK(m == tb375fc_fdt, "합치지 못했다");
+	if (!m)
+		return;
+	check_recovery(m, "값 없음");
+	memcpy(absent, m, fdt_totalsize(m));
+
+	puts("  복구 모드(2): 값이 0이고 wifi가 크기만 있는 자리를 가리켜도 값이 없을 때와 같다");
+	l.no_emi = 0, l.no_gpueb = 0, l.no_wifi_region = 0;
+	l.zero_emi = 1, l.zero_gpueb = 1, l.wifi_on_size_only = 1;
+	reset();
+	make_builtin(&b);
+	make_lk(&l);
+	m = tb375fc_merge_lk(builtin, lk);
+	CHECK(m != NULL, "합치지 못했다");
+	if (!m)
+		return;
+	check_recovery(m, "값 0");
+	CHECK(same_tree(absent, m), "값이 0일 때와 없을 때가 다르다");
+
+	puts("  기기 값이 없는 내장 트리도 복구 모드에서 같은 결과");
+	reset();
+	make_builtin(&(struct builtin_opts){ .device_values = 0 });
+	make_lk(&l);
+	m = tb375fc_merge_lk(builtin, lk);
+	CHECK(m != NULL && same_tree(absent, m), "기기 값 없는 내장 트리에서 다르게 합쳤다");
+}
+
+static void test_charging_mode(void)
+{
+	struct builtin_opts b = { .device_values = 1 };
+	struct lk_opts l = { .carves = chg, .n = NCHG, .mem_size = 0x300000000ULL, .gpueb_addr = 0x2a0000000ULL,
+			     .gpueb_size = 0x200000, .no_emi = 1, .no_wifi_region = 1 };
+	void *m;
+
+	for (u32 mode = 8; mode <= 9; mode++) {
+		printf("  꺼진 채 충전(%u): connsys만 끄고 GPUEB 값은 LK 것\n", mode);
+		l.bootmode = mode;
+		reset();
+		make_builtin(&b);
+		make_lk(&l);
+		m = tb375fc_merge_lk(builtin, lk);
+		CHECK(m != NULL, "%u: 합치지 못했다", mode);
+		if (!m)
+			continue;
+		CHECK(get64(m, "/memory@40000000", "reg", 1) == 0x300000000ULL, "%u: 메모리 크기", mode);
+		CHECK(carveouts_are(m, chg, NCHG), "%u: 예약 영역이 LK의 것이 아니다", mode);
+		CHECK(get64(m, "/soc/gpueb@13c2fd1c", "gpueb_mem_addr", 0) == 0x2a0000000ULL &&
+		      get64(m, "/soc/gpueb@13c2fd1c", "gpueb_mem_size", 0) == 0x200000, "%u: GPUEB 메모리", mode);
+		CHECK(!strcmp(status_of(m, "/soc/gpueb@13c2fd1c"), "okay") && !strcmp(status_of(m, "/soc/gpu@13000000"), "okay"),
+		      "%u: GPUEB 쪽을 껐다", mode);
+		CHECK(!strcmp(status_of(m, "/soc/consys@18001000"), "disabled") &&
+		      !strcmp(status_of(m, "/soc/wifi@18000000"), "disabled") &&
+		      !strcmp(status_of(m, "/soc/bluetooth@18800000"), "disabled"), "%u: connsys 쪽이 켜져 있다", mode);
+		CHECK(get64(m, "/soc/consys@18001000", "emi-addr", 0) == 0 && !has_prop(m, "/soc/wifi@18000000", "memory-region"),
+		      "%u: connsys 값이 남았다", mode);
+		CHECK(dangling(m) == 0, "%u: 가리킬 곳 없는 phandle", mode);
+		CHECK(shim_infos == 1 && shim_warns == 0, "%u: 알림 %d, 경고 %d", mode, shim_infos, shim_warns);
+	}
+}
+
+static void test_partial_mode_filled(void)
+{
+	struct builtin_opts b = { .device_values = 1 };
+	struct lk_opts l = { .carves = ref, .n = NREF, .bootmode = 2 };
+	void *m;
+
+	puts("  보통이 아닌 모드라도 LK가 다 채웠으면 보통처럼 합친다(기준 기기면 내장 트리와 같다)");
+	reset();
+	make_builtin(&b);
+	make_lk(&l);
+	m = tb375fc_merge_lk(builtin, lk);
+	CHECK(m != NULL && same_tree(builtin, m), "다 채운 복구 모드 트리");
+	CHECK(shim_infos == 1 && shim_warns == 0, "알림 %d, 경고 %d", shim_infos, shim_warns);
+}
+
 static void expect_fail(const char *what, const struct builtin_opts *b, const struct lk_opts *l, const void *lk_tree)
 {
 	void *m;
@@ -566,6 +835,29 @@ static void test_failures(void)
 	expect_fail("퓨즈 사본이 버퍼에 안 들어간다", &b, &l, lk);
 	expect_fail("내장 트리에 connsys 없음", &no_consys, &ok, lk);
 	expect_fail("내장 트리에 /reserved-memory 없음", &no_reserved, &ok, lk);
+
+	/* 바뀐 곳(2026-12-11): 부팅 모드에 따른 실패 */
+	puts("  실패: 보통 부팅이나 모르는 모드에서 비거나 0인 묶음, 어느 모드든 반만 찬 묶음과 틀린 길이");
+	l = ok, l.zero_emi = 1;
+	expect_fail("보통 부팅에 emi-addr 0", &b, &l, lk);
+	l = ok, l.no_gpueb = 1;
+	expect_fail("보통 부팅에 GPUEB 없음", &b, &l, lk);
+	l = ok, l.zero_gpueb = 1;
+	expect_fail("보통 부팅에 GPUEB 0", &b, &l, lk);
+	l = (struct lk_opts){ .carves = rec, .n = NREC, .no_atag_boot = 1, .no_emi = 1, .no_gpueb = 1, .no_wifi_region = 1 };
+	expect_fail("모르는 모드에 복구 모양 트리", &b, &l, lk);
+	l.no_atag_boot = 0, l.short_atag_boot = 1, l.bootmode = 2;
+	expect_fail("8바이트 atag,boot에 복구 모양 트리", &b, &l, lk);
+	l = ok, l.bootmode = 2, l.short_emi = 1;
+	expect_fail("복구 모드에 4바이트 emi-addr", &b, &l, lk);
+	l = ok, l.bootmode = 2, l.half_gpueb = 1;
+	expect_fail("복구 모드에 gpueb_mem_addr만", &b, &l, lk);
+	l = ok, l.bootmode = 2, l.no_gpueb = 1, l.no_wifi_region = 1;
+	expect_fail("복구 모드에 emi-addr만 있고 wifi memory-region 없음", &b, &l, lk);
+	l = ok, l.bootmode = 2, l.short_gpueb = 1;
+	expect_fail("복구 모드에 4바이트 gpueb_mem_size", &b, &l, lk);
+	l = (struct lk_opts){ .carves = rec, .n = 0, .bootmode = 2, .no_emi = 1, .no_gpueb = 1, .no_wifi_region = 1 };
+	expect_fail("복구 모드에 예약 영역이 하나도 없다", &b, &l, lk);
 	reset();
 	make_builtin(&b);
 	make_lk(&ok);
@@ -629,6 +921,12 @@ static int check_files(const char *builtin_path, const char *lk_path)
 	void *m;
 
 	printf("  내장 트리 %u바이트, LK 트리 %u바이트, 합칠 버퍼 %d바이트\n", fdt_totalsize(b), fdt_totalsize(l), TB375FC_FDT_SIZE);
+	/* 바뀐 곳(2026-12-11): 보통 부팅(0)이 아니면 꺼지는 노드와 빠진 예약 영역만큼 다르게 나오는 것이 맞다 */
+	if (tb375fc_lk_bootmode_of(l) == U32_MAX)
+		puts("  LK 부팅 모드: 모름(보통 부팅처럼 모든 값이 있어야 합친다)");
+	else
+		printf("  LK 부팅 모드: %u%s\n", tb375fc_lk_bootmode_of(l),
+		       tb375fc_lk_bootmode_of(l) ? " (보통이 아니다: LK가 비운 묶음은 꺼지고 그만큼 다른 줄이 나온다)" : " (보통)");
 	m = tb375fc_merge_lk(b, l);
 	if (!m) {
 		puts("  합치지 못했다(까닭은 위 경고)");
@@ -658,6 +956,11 @@ int main(int argc, char **argv)
 	test_other_device();
 	test_generic_builtin();
 	test_failures();
+	/* 바뀐 곳(2026-12-11): 부팅 모드 */
+	test_bootmode_of();
+	test_recovery_mode();
+	test_charging_mode();
+	test_partial_mode_filled();
 	if (failures) {
 		printf("  실패 %d개\n", failures);
 		return 1;

@@ -17,6 +17,12 @@
 # 바뀐 곳(2026-12-10): 기기에서 맞대 보니 같았으므로 LK 값 합치기를 켰다(설계안 3.1절 (2)). 내장 트리를 쓰기 가능한 사본에
 # 옮기고 LK 트리의 메모리, 예약 영역(mblock-*), connsys·GPUEB 펌웨어 자리, 퓨즈 사본을 넣어 그 사본으로 켠다(tb375fc_merge_lk).
 # 값을 모두 먼저 맞춰 보고, 하나라도 맞지 않으면 내장 트리 그대로 켠다. 시험: tests/lk-merge-test.c, 굽기 전 확인 tests/merge-check.sh
+#
+# 바뀐 곳(2026-12-11): 보통 부팅(모드 0)이 아니면 LK가 펌웨어를 덜 올린다. 복구(2)에서는 connsys·GPUEB 둘 다,
+# 꺼진 채 충전(8·9)에서는 connsys를 올리지 않고 그 값과 예약 영역도 넣지 않는다. 그래서 복구 모드는 합치기에 실패해
+# 다른 기기에서도 이 기기의 메모리·예약 영역·퓨즈 사본으로 켜졌다(#380 기기 시험). 이제 그런 모드에서는 LK가 넣은
+# 메모리·예약 영역·퓨즈 사본은 합치고, LK가 비운 묶음(connsys 또는 GPUEB)은 그것을 쓰는 노드를 꺼서 내장 값이 더는
+# 잡혀 있지 않은 메모리를 가리키지 않게 한다. 보통 부팅이나 모드를 모를 때는 예전처럼 모든 값이 있어야 합친다.
 import os
 import sys
 t = sys.argv[1]; dtb = sys.argv[2]
@@ -80,6 +86,19 @@ static void __init tb375fc_lk_bootreason_from(const char *s, const char *e)
 	tb375fc_lk_bootreason[i] = '\\0';
 }
 
+/*
+ * The MediaTek boot mode from the bootloader's /chosen atag,boot, or U32_MAX when it is not
+ * there. Changed 2026-12-11: split out of tb375fc_lk_boot_info() so that tb375fc_merge_lk()
+ * reads the mode from the same tree it merges.
+ */
+static u32 __init tb375fc_lk_bootmode_of(const void *fdt)
+{
+	int off = fdt_path_offset(fdt, "/chosen"), len = 0;
+	const u8 *p = off < 0 ? NULL : fdt_getprop(fdt, off, "atag,boot", &len);
+
+	return p && len >= 12 ? get_unaligned_le32(p + 8) : U32_MAX;
+}
+
 static void __init tb375fc_lk_boot_info(phys_addr_t lk)
 {
 	u64 start = 0, end = 0, n;
@@ -101,12 +120,11 @@ static void __init tb375fc_lk_boot_info(phys_addr_t lk)
 		tb375fc_lk_fdt_size = size;
 		tb375fc_lk_fdt_crc = crc32_be(~0, fdt, size);
 	}
+	/* Changed 2026-12-11: the same reading, now in tb375fc_lk_bootmode_of() */
+	tb375fc_lk_bootmode = tb375fc_lk_bootmode_of(fdt);
 	off = fdt_path_offset(fdt, "/chosen");
 	if (off < 0)
 		return;
-	p = fdt_getprop(fdt, off, "atag,boot", &len);
-	if (p && len >= 12)
-		tb375fc_lk_bootmode = get_unaligned_le32((const u8 *)p + 8);
 	p = fdt_getprop(fdt, off, "linux,initrd-start", &len);
 	if (p)
 		start = tb375fc_lk_cells(p, len);
@@ -186,6 +204,16 @@ late_initcall(tb375fc_lk_fdt_init);
  * every value is read and checked before the copy changes, and when one is missing or does not
  * fit the built-in tree is used as it is, as before. The copy is not __initdata because
  * /sys/firmware/fdt reads it after boot. Its size is the built-in tree's plus 64 KiB.
+ *
+ * Changed 2026-12-11: outside normal boot (mode 0) LK starts less firmware. In recovery (2) it
+ * starts neither connsys nor GPUEB, in power-off charging (8, 9) no connsys, and it then leaves
+ * their values out (or zero) and does not carve out their memory. The rest still fits this
+ * device, so memory, carve-outs and the fuse copy are merged, and whatever uses a group LK left
+ * empty is turned off: its built-in values point at memory this tree no longer reserves. Such a
+ * group goes back to the board tree's values (emi-addr 0, no GPUEB memory, no wifi
+ * memory-region). A group LK did fill in is checked and merged as in normal boot. In normal
+ * boot, or when the mode is unknown, every value is still needed. This is what the stock
+ * recovery kernel gets: it boots with LK's tree as it is.
  */
 #define TB375FC_FDT_SIZE @FDT_SIZE@
 #define TB375FC_MAX_CARVEOUTS 96
@@ -239,6 +267,45 @@ static int __init tb375fc_carveout_name(char *out, int size, const char *lk_name
 	return 0;
 }
 
+/*
+ * Changed 2026-12-11: an 8-byte value LK fills in for firmware it started. 1 when it is there
+ * and not zero, 0 when it, its node or its value is missing (LK did not start that firmware),
+ * -FDT_ERR_BADVALUE when it has another length.
+ */
+static int __init tb375fc_lk_u64(const void *fdt, int node, const char *name, const void **v)
+{
+	int len = 0;
+
+	*v = node < 0 ? NULL : fdt_getprop(fdt, node, name, &len);
+	if (!*v)
+		return 0;
+	if (len != 8)
+		return -FDT_ERR_BADVALUE;
+	return get_unaligned_be64(*v) != 0;
+}
+
+/* Changed 2026-12-11: a property that is already gone is fine */
+static int __init tb375fc_delprop(void *fdt, int node, const char *name)
+{
+	int err = fdt_delprop(fdt, node, name);
+
+	return err == -FDT_ERR_NOTFOUND ? 0 : err;
+}
+
+/* Changed 2026-12-11: status "disabled" on every node with this compatible; none is fine */
+static int __init tb375fc_disable(void *fdt, const char *compatible)
+{
+	int node = -1, err;
+
+	/* The node keeps its offset when its own property grows, so the search goes on from it */
+	while ((node = fdt_node_offset_by_compatible(fdt, node, compatible)) >= 0) {
+		err = fdt_setprop_string(fdt, node, "status", "disabled");
+		if (err)
+			return err;
+	}
+	return node == -FDT_ERR_NOTFOUND ? 0 : node;
+}
+
 #define TB375FC_FAIL(_what, _err)	\\
 	do {				\\
 		what = (_what);		\\
@@ -250,10 +317,12 @@ static void *__init tb375fc_merge_lk(const void *builtin, const void *lk)
 {
 	const void *mem, *emi, *gpueb_addr, *gpueb_size, *devinfo;
 	int mem_len, devinfo_len, n = 0, i, j, node, res, err = 0;
+	int connsys, gpueb, gpueb_size_set;
 	struct tb375fc_carveout c;
 	const fdt32_t *ph;
 	const char *what;
-	u32 wifi_lk, wifi_ph;
+	u32 mode, wifi_lk = 0, wifi_ph = 0;
+	bool partial;
 	char name[96];
 	void *dst = tb375fc_fdt;
 
@@ -265,30 +334,35 @@ static void *__init tb375fc_merge_lk(const void *builtin, const void *lk)
 		TB375FC_FAIL("tree header", -FDT_ERR_BADSTRUCTURE);
 	if (!tb375fc_cells_2_2(lk, 0) || !tb375fc_cells_2_2(builtin, 0))
 		TB375FC_FAIL("root #address-cells, #size-cells", -FDT_ERR_BADNCELLS);
+	/* Changed 2026-12-11: only a known mode other than normal may leave groups empty */
+	mode = tb375fc_lk_bootmode_of(lk);
+	partial = mode != 0 && mode != U32_MAX;
 
 	/* Read and check every value first */
 	node = fdt_node_offset_by_prop_value(lk, -1, "device_type", "memory", sizeof("memory"));
 	mem = tb375fc_prop(lk, node, "reg", 16, 16 * 16, &mem_len);
 	if (!mem || mem_len % 16)
 		TB375FC_FAIL("memory reg", -FDT_ERR_BADVALUE);
-	node = fdt_path_offset(lk, "/consys@18000000");
-	emi = tb375fc_prop(lk, node, "emi-addr", 8, 8, NULL);
-	if (!emi)
-		TB375FC_FAIL("connsys emi-addr", -FDT_ERR_NOTFOUND);
+	/* Changed 2026-12-11: connsys and GPUEB may be empty outside normal boot, never half filled */
+	connsys = tb375fc_lk_u64(lk, fdt_path_offset(lk, "/consys@18000000"), "emi-addr", &emi);
+	if (connsys < 0 || (!connsys && !partial))
+		TB375FC_FAIL("connsys emi-addr", connsys < 0 ? connsys : -FDT_ERR_NOTFOUND);
 	node = fdt_path_offset(lk, "/soc/gpueb@13c00000");
-	gpueb_addr = tb375fc_prop(lk, node, "gpueb_mem_addr", 8, 8, NULL);
-	gpueb_size = tb375fc_prop(lk, node, "gpueb_mem_size", 8, 8, NULL);
-	if (!gpueb_addr || !gpueb_size)
-		TB375FC_FAIL("GPUEB memory", -FDT_ERR_NOTFOUND);
+	gpueb = tb375fc_lk_u64(lk, node, "gpueb_mem_addr", &gpueb_addr);
+	gpueb_size_set = tb375fc_lk_u64(lk, node, "gpueb_mem_size", &gpueb_size);
+	if (gpueb < 0 || gpueb_size_set < 0 || gpueb != gpueb_size_set || (!gpueb && !partial))
+		TB375FC_FAIL("GPUEB memory", gpueb < 0 ? gpueb : gpueb_size_set < 0 ? gpueb_size_set : -FDT_ERR_NOTFOUND);
 	node = fdt_path_offset(lk, "/chosen");
 	devinfo = tb375fc_prop(lk, node, "atag,devinfo", 1, TB375FC_FDT_SIZE, &devinfo_len);
 	if (!devinfo)
 		TB375FC_FAIL("fuse copy", -FDT_ERR_NOTFOUND);
-	node = fdt_path_offset(lk, "/wifi@18000000");
-	ph = tb375fc_prop(lk, node, "memory-region", 4, 4, NULL);
-	wifi_lk = ph ? fdt32_to_cpu(*ph) : 0;
-	if (!wifi_lk || wifi_lk == (u32)-1)
-		TB375FC_FAIL("wifi memory-region", -FDT_ERR_BADPHANDLE);
+	if (connsys) {
+		node = fdt_path_offset(lk, "/wifi@18000000");
+		ph = tb375fc_prop(lk, node, "memory-region", 4, 4, NULL);
+		wifi_lk = ph ? fdt32_to_cpu(*ph) : 0;
+		if (!wifi_lk || wifi_lk == (u32)-1)
+			TB375FC_FAIL("wifi memory-region", -FDT_ERR_BADPHANDLE);
+	}
 
 	res = fdt_path_offset(lk, "/reserved-memory");
 	if (!tb375fc_cells_2_2(lk, res))
@@ -304,7 +378,8 @@ static void *__init tb375fc_merge_lk(const void *builtin, const void *lk)
 			TB375FC_FAIL("carve-outs (too many)", -FDT_ERR_NOSPACE);
 		c.node = node;
 		c.addr = get_unaligned_be64(reg);
-		c.wifi = fdt_get_phandle(lk, node) == wifi_lk;
+		/* Changed 2026-12-11: without connsys wifi_lk is 0, which a node without a phandle also gives */
+		c.wifi = wifi_lk && fdt_get_phandle(lk, node) == wifi_lk;
 		/* Highest address first: each new node goes first, so the copy lists them lowest first */
 		for (j = n++; j > 0 && tb375fc_carveouts[j - 1].addr < c.addr; j--)
 			tb375fc_carveouts[j] = tb375fc_carveouts[j - 1];
@@ -312,9 +387,12 @@ static void *__init tb375fc_merge_lk(const void *builtin, const void *lk)
 	}
 	if (node != -FDT_ERR_NOTFOUND)
 		TB375FC_FAIL("/reserved-memory", node);
+	/* Changed 2026-12-11: no carve-outs at all is its own failure; one wifi carve-out only with connsys */
+	if (!n)
+		TB375FC_FAIL("carve-outs (none)", -FDT_ERR_NOTFOUND);
 	for (i = j = 0; i < n; i++)
 		j += tb375fc_carveouts[i].wifi;
-	if (!n || j != 1)
+	if (connsys && j != 1)
 		TB375FC_FAIL("wifi carve-out", -FDT_ERR_NOTFOUND);
 
 	/* Then change the copy */
@@ -325,14 +403,26 @@ static void *__init tb375fc_merge_lk(const void *builtin, const void *lk)
 	err = node < 0 ? node : fdt_setprop(dst, node, "reg", mem, mem_len);
 	if (err)
 		TB375FC_FAIL("memory reg", err);
+	/* Changed 2026-12-11: an empty group gets the board tree's values back */
 	node = fdt_node_offset_by_compatible(dst, -1, "mediatek,mt6897-consys");
-	err = node < 0 ? node : fdt_setprop(dst, node, "emi-addr", emi, 8);
+	if (node < 0)
+		err = node;
+	else if (connsys)
+		err = fdt_setprop(dst, node, "emi-addr", emi, 8);
+	else
+		err = fdt_setprop_u64(dst, node, "emi-addr", 0);
 	if (err)
 		TB375FC_FAIL("connsys emi-addr", err);
 	node = fdt_node_offset_by_compatible(dst, -1, "mediatek,mt6897-gpufreq");
-	err = node < 0 ? node : fdt_setprop(dst, node, "gpueb_mem_addr", gpueb_addr, 8);
+	if (node < 0)
+		err = node;
+	else if (gpueb)
+		err = fdt_setprop(dst, node, "gpueb_mem_addr", gpueb_addr, 8);
+	else
+		err = tb375fc_delprop(dst, node, "gpueb_mem_addr");
 	if (!err)
-		err = fdt_setprop(dst, node, "gpueb_mem_size", gpueb_size, 8);
+		err = gpueb ? fdt_setprop(dst, node, "gpueb_mem_size", gpueb_size, 8) :
+			      tb375fc_delprop(dst, node, "gpueb_mem_size");
 	if (err)
 		TB375FC_FAIL("GPUEB memory", err);
 	node = fdt_path_offset(dst, "/chosen");
@@ -344,11 +434,14 @@ static void *__init tb375fc_merge_lk(const void *builtin, const void *lk)
 	node = fdt_node_offset_by_compatible(dst, -1, "mediatek,mt6897-wifi");
 	if (node < 0)
 		TB375FC_FAIL("wifi node", node);
-	ph = tb375fc_prop(dst, node, "memory-region", 4, 4, NULL);
-	wifi_ph = ph ? fdt32_to_cpu(*ph) : 0;
-	err = wifi_ph ? 0 : fdt_generate_phandle(dst, &wifi_ph);
-	if (err)
-		TB375FC_FAIL("wifi phandle", err);
+	/* Changed 2026-12-11: only with connsys; otherwise no carve-out is the wifi one */
+	if (connsys) {
+		ph = tb375fc_prop(dst, node, "memory-region", 4, 4, NULL);
+		wifi_ph = ph ? fdt32_to_cpu(*ph) : 0;
+		err = wifi_ph ? 0 : fdt_generate_phandle(dst, &wifi_ph);
+		if (err)
+			TB375FC_FAIL("wifi phandle", err);
+	}
 
 	/* Drop the reference tablet's carve-outs (gen_dts.py names them mblock-*) */
 	res = fdt_path_offset(dst, "/reserved-memory");
@@ -389,13 +482,45 @@ static void *__init tb375fc_merge_lk(const void *builtin, const void *lk)
 		if (err)
 			TB375FC_FAIL("carve-out", err);
 	}
+	/*
+	 * Changed 2026-12-11: without connsys the wifi memory-region would point at the removed
+	 * built-in carve-out, so it goes, and the users of connsys are turned off.
+	 */
 	node = fdt_node_offset_by_compatible(dst, -1, "mediatek,mt6897-wifi");
-	err = node < 0 ? node : fdt_setprop_u32(dst, node, "memory-region", wifi_ph);
-	if (!err)
-		err = fdt_pack(dst);
+	if (node < 0)
+		err = node;
+	else if (connsys)
+		err = fdt_setprop_u32(dst, node, "memory-region", wifi_ph);
+	else
+		err = tb375fc_delprop(dst, node, "memory-region");
 	if (err)
 		TB375FC_FAIL("wifi memory-region", err);
-	pr_info("buntos: the bootloader's memory, %d carve-outs, connsys, GPUEB and fuse values are in the tree\\n", n);
+	if (!connsys) {
+		err = tb375fc_disable(dst, "mediatek,mt6897-consys");
+		if (!err)
+			err = tb375fc_disable(dst, "mediatek,mt6897-wifi");
+		if (!err)
+			err = tb375fc_disable(dst, "mediatek,mt6897-bluetooth");
+		if (err)
+			TB375FC_FAIL("connsys off", err);
+	}
+	/* Changed 2026-12-11: the GPU's clocks and power domain are the GPUEB's */
+	if (!gpueb) {
+		err = tb375fc_disable(dst, "mediatek,mt6897-gpufreq");
+		if (!err)
+			err = tb375fc_disable(dst, "mediatek,mt6897-mali");
+		if (err)
+			TB375FC_FAIL("GPUEB off", err);
+	}
+	err = fdt_pack(dst);
+	if (err)
+		TB375FC_FAIL("packed tree", err);
+	/* Changed 2026-12-11: the normal boot line is as before; other modes say what is off */
+	if (connsys && gpueb)
+		pr_info("buntos: the bootloader's memory, %d carve-outs, connsys, GPUEB and fuse values are in the tree\\n", n);
+	else
+		pr_info("buntos: boot mode %u: the bootloader's memory, %d carve-outs and fuse values are in the tree; connsys %s, GPUEB %s\\n",
+			mode, n, connsys ? "too" : "off", gpueb ? "too" : "off");
 	return dst;
 
 fail:
