@@ -1,0 +1,144 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# boot.conf를 만들고 보고 고치는 도구(설치기·복구 설계안 4.2절과 7.3절, 2026-12-10). root로 돈다.
+# initramfs와 boot-ok는 boot.conf가 있을 때만 켜기를 센다. 새로 설치하는 기기는 설치기가 만들고, 지금 기기처럼 손으로
+# 옮겨 온 기기는 이 도구의 init으로 만든다.
+#   buntos-bootconf status                 boot.conf, 이번 시동이 고른 것(/run/buntos/boot-choice), 지금 /의 서브볼륨
+#   buntos-bootconf init                   boot.conf가 없으면 지금 /의 서브볼륨을 default로 만든다. 그 뒤로는 로그인 화면이
+#                                          세 번 이어 뜨지 않으면 넷째 켜기에서 복구 메뉴가 뜬다
+#   buntos-bootconf try <서브볼륨> [횟수]  다음 켜기부터 그 루트를 횟수(1~9, 기본 3)만큼 먼저 켜 본다. 로그인 화면이 뜨면
+#                                          boot-ok가 default로 올리고, 끝내 안 뜨면 initramfs가 default로 돌아간다
+#   buntos-bootconf cancel                 try를 지운다
+# 맨 위(subvolid=5)는 /run/buntos 아래에 잠깐 붙였다가 뗀다. 쓰기는 bootconf.sh가 새 파일에 쓰고 이름을 바꾼다.
+set -u
+# shellcheck source-path=SCRIPTDIR source=../lib/buntos/bootconf.sh
+. /usr/lib/buntos/bootconf.sh
+RUN=/run/buntos
+CHOICE=$RUN/boot-choice
+
+usage() {
+	echo "사용법: buntos-bootconf status | init | try <서브볼륨> [횟수] | cancel" >&2
+	exit 2
+}
+
+die() {
+	echo "buntos-bootconf: $*" >&2
+	exit 1
+}
+
+top=''
+cleanup() {
+	[ -n "$top" ] || return 0
+	umount "$top" 2>/dev/null || umount -l "$top" 2>/dev/null
+	rmdir "$top" 2>/dev/null
+	top=''
+}
+
+# 맨 위를 붙이고 conf(boot.conf 경로)와 cur(지금 /의 서브볼륨)를 정한다
+open_top() {
+	local dev fsroot
+	[ "$(id -u)" = 0 ] || die "run this as root"
+	[ "$(findmnt -no FSTYPE /)" = btrfs ] || die "/ is not on btrfs"
+	fsroot=$(findmnt -no FSROOT /)
+	dev=$(findmnt -nvo SOURCE /)
+	cur=${fsroot#/}
+	mkdir -p "$RUN" || die "cannot make $RUN"
+	top=$(mktemp -d "$RUN/bootconf.XXXXXX") || die "cannot make a mount point in $RUN"
+	trap cleanup EXIT
+	trap 'exit 1' HUP INT TERM
+	if ! mount -t btrfs -o subvolid=5 "$dev" "$top"; then
+		rmdir "$top"
+		top=''
+		die "cannot mount the top of $dev"
+	fi
+	conf=$top/boot.conf
+}
+
+show_conf() {
+	if [ -f "$conf" ]; then
+		echo "boot.conf:"
+		grep -v '^#' "$conf" | sed 's/^/  /'
+	else
+		echo "boot.conf: none (the command line's rootflags pick the root)"
+	fi
+}
+
+do_status() {
+	local kind root
+	open_top
+	show_conf
+	kind=$(sed -n 's/^kind=//p' "$CHOICE" 2>/dev/null)
+	root=$(sed -n 's/^root=//p' "$CHOICE" 2>/dev/null)
+	echo "this boot: ${kind:-unknown}${root:+ $root}"
+	echo "/ is: ${cur:-the top of the filesystem}"
+	if systemctl is-enabled --quiet buntos-boot-ok.service 2>/dev/null; then
+		echo "buntos-boot-ok.service: enabled"
+	else
+		echo "buntos-boot-ok.service: not enabled"
+	fi
+}
+
+do_init() {
+	open_top
+	if [ -f "$conf" ]; then
+		echo "boot.conf exists already; leaving it"
+		show_conf
+		return 0
+	fi
+	# boot.conf를 읽는 initramfs(2026-12-09부터)는 boot.conf가 없어도 kind=legacy를 남긴다
+	[ -f "$CHOICE" ] || die "no $CHOICE: this boot image's initramfs does not read boot.conf"
+	# 잘 켜졌다고 적는 쪽이 없으면 켜기마다 실패로 세어 넷째 켜기에서 복구 메뉴가 뜬다
+	for u in buntos-boot-check.service buntos-boot-ok.service; do
+		systemctl is-enabled --quiet "$u" 2>/dev/null ||
+			die "$u is not enabled: every boot would count as failed and the fourth would open the recovery menu"
+	done
+	bootconf_name_ok "$cur" || die "/ is '${cur:-the top}', not a subvolume boot.conf can name"
+	bootconf_is_subvol "$top" "$cur" || die "$cur is not a subvolume at the top"
+	bc_default=$cur bc_try='' bc_tries='' bc_pending=0 bc_extra=''
+	bootconf_write "$conf" || die "could not write boot.conf"
+	echo "boot.conf: default=$cur. From the next boot the initramfs counts boots; three in a row without the login" \
+		"screen open the recovery menu"
+}
+
+do_try() {
+	local sub="$1" n="${2:-3}"
+	case $n in
+	[1-9]) ;;
+	*) die "tries must be 1 to 9, not '$n'" ;;
+	esac
+	bootconf_name_ok "$sub" || die "'$sub' is not a subvolume path from the top"
+	open_top
+	bootconf_read "$conf" || die "no boot.conf; run buntos-bootconf init first"
+	bootconf_name_ok "$bc_default" || die "boot.conf has no usable default"
+	[ "$sub" != "$bc_default" ] || die "$sub is the default already"
+	bootconf_is_subvol "$top" "$sub" || die "$sub is not a subvolume at the top"
+	bc_try=$sub bc_tries=$n
+	bootconf_num_ok "$bc_pending" || bc_pending=0
+	bootconf_write "$conf" || die "could not write boot.conf"
+	echo "boot.conf: try=$sub for $n boots. It becomes the default when its login screen comes up;" \
+		"otherwise $bc_default comes back"
+}
+
+do_cancel() {
+	open_top
+	bootconf_read "$conf" || die "no boot.conf"
+	if [ -z "$bc_try" ]; then
+		echo "nothing to cancel"
+		return 0
+	fi
+	bootconf_name_ok "$bc_default" || die "boot.conf has no usable default"
+	bc_try='' bc_tries=''
+	bootconf_num_ok "$bc_pending" || bc_pending=0
+	bootconf_write "$conf" || die "could not write boot.conf"
+	echo "boot.conf: try removed; default=$bc_default"
+}
+
+case ${1:-} in
+status) [ $# = 1 ] || usage; do_status ;;
+init) [ $# = 1 ] || usage; do_init ;;
+try) [ $# = 2 ] || [ $# = 3 ] || usage; do_try "$2" "${3:-3}" ;;
+cancel) [ $# = 1 ] || usage; do_cancel ;;
+*) usage ;;
+esac

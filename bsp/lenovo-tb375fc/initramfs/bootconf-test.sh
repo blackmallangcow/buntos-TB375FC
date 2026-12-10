@@ -5,7 +5,7 @@
 # boot.conf 라이브러리(../mkosi.extra/usr/lib/buntos/bootconf.sh)의 단위 시험. 기기도 QEMU도 없이 돈다.
 # initramfs와 같은 busybox sh, 그리고 dash가 있으면 dash로도 같은 사례를 돈다. 서브볼륨은 보통 디렉터리로 흉내 낸다
 # (bootconf_is_subvol을 다시 정의한다). 실제 btrfs와 켜기 차례는 test.sh(QEMU)가 본다.
-# 끝에 루트의 boot-ok(../mkosi.extra/usr/libexec/buntos/boot-ok)를 dash로 돌린다. findmnt·mount·umount·systemctl·sleep을 흉내 내고,
+# 끝에 루트의 boot-ok(../mkosi.extra/usr/libexec/buntos/boot-ok)를 dash로, buntos-bootconf(../mkosi.extra/usr/sbin)도 dash로 돌린다. findmnt·mount·umount·systemctl·sleep을 흉내 내고,
 # 맨 위는 디렉터리 링크로 대신한다.
 # 사용법: bootconf-test.sh
 set -euo pipefail
@@ -228,6 +228,104 @@ bootok_cases() {
 	return "$fails"
 }
 
+# 바뀐 곳(2026-12-10): buntos-bootconf(boot.conf를 만들고 고치는 도구). boot-ok처럼 경로만 바꾼 사본을 흉내 명령과 돌린다.
+# 서브볼륨은 디렉터리로 흉내 낸다(bootconf_is_subvol을 source 뒤에 다시 정의한다). $1은 셸
+tool_cases() {
+	local sh=$1 b=$work/bc fails=0 out conf
+	ok() { echo "  통과: $*"; }
+	bad() { echo "  실패: $*"; fails=$((fails + 1)); }
+	rm -rf "$b"
+	mkdir -p "$b/bin" "$b/run" "$b/top/roots/b" "$b/top/buntos-full" "$b/top/plain"
+	conf=$b/top/boot.conf
+	sed -e "s|/usr/lib/buntos/bootconf.sh|$lib|" -e "s|^RUN=/run/buntos$|RUN=$b/run|" \
+		-e '/^\. .*bootconf\.sh$/a bootconf_is_subvol() { [ -d "$1/$2" ] && [ "$2" != plain ]; }' \
+		"$here/../mkosi.extra/usr/sbin/buntos-bootconf" >"$b/tool"
+	grep -q '^bootconf_is_subvol()' "$b/tool" && grep -q "^RUN=$b/run$" "$b/tool" || { bad "시험 사본을 만들지 못했다"; return 1; }
+	cat >"$b/bin/findmnt" <<-'F'
+		#!/bin/sh
+		case "$*" in *FSTYPE*) echo "${FAKE_FSTYPE:-btrfs}" ;; *FSROOT*) echo "$FAKE_FSROOT" ;; *SOURCE*) echo /dev/vda8 ;; esac
+	F
+	cat >"$b/bin/mount" <<-'F'
+		#!/bin/sh
+		echo "mount $*" >>"$FAKE_LOG"
+		[ -n "${FAKE_MOUNT_FAIL:-}" ] && exit 32
+		for t; do :; done
+		rmdir "$t" && ln -s "$FAKE_TOP" "$t"
+	F
+	cat >"$b/bin/umount" <<-'F'
+		#!/bin/sh
+		echo "umount $*" >>"$FAKE_LOG"
+		for t; do :; done
+		rm "$t" && mkdir "$t"
+	F
+	# is-enabled: FAKE_DISABLED에 든 유닛만 꺼져 있다
+	cat >"$b/bin/systemctl" <<-'F'
+		#!/bin/sh
+		for u; do :; done
+		case " ${FAKE_DISABLED:-} " in *" $u "*) exit 1 ;; esac
+		exit 0
+	F
+	printf '#!/bin/sh\necho "${FAKE_UID:-0}"\n' >"$b/bin/id"
+	chmod 755 "$b"/bin/*
+	export FAKE_LOG=$b/log FAKE_TOP=$b/top
+	# shellcheck disable=SC2086 # "busybox sh"는 낱말 둘이다
+	run() { PATH=$b/bin:$PATH FAKE_FSROOT=${FAKE_FSROOT:-/buntos-full} $sh "$b/tool" "$@" 2>&1; }
+	left() { ls "$b/run" | grep -c '^bootconf\.' || true; }
+
+	out=$(run status)
+	case $out in *"boot.conf: none"*"/ is: buntos-full"*) ok "status: boot.conf가 없다고 알린다" ;; *) bad "status: $out" ;; esac
+	if out=$(run init); then bad "boot-choice 없이 만들었다"; else
+		[ ! -e "$conf" ] && ok "boot.conf를 읽지 못하는 initramfs면 만들지 않는다: ${out##*: }" || bad "만들었다"
+	fi
+	printf 'kind=legacy\nroot=\n' >"$b/run/boot-choice"
+	if out=$(FAKE_DISABLED=buntos-boot-ok.service run init); then bad "boot-ok가 꺼졌는데 만들었다"; else
+		[ ! -e "$conf" ] && ok "boot-ok가 꺼져 있으면 만들지 않는다(켜기마다 실패로 센다)" || bad "만들었다"
+	fi
+	if out=$(FAKE_FSROOT=/plain run init); then bad "서브볼륨이 아닌 /로 만들었다"; else ok "/가 서브볼륨이 아니면 만들지 않는다"; fi
+	if out=$(FAKE_FSROOT=/ run init); then bad "맨 위를 default로 적었다"; else ok "/가 맨 위면 만들지 않는다"; fi
+	if out=$(FAKE_FSTYPE=ext4 run init); then bad "btrfs가 아닌데 만들었다"; else ok "/가 btrfs가 아니면 멈춘다"; fi
+	if out=$(FAKE_UID=1000 run init); then bad "root가 아닌데 돌았다"; else ok "root가 아니면 멈춘다"; fi
+	[ ! -e "$conf" ] && ok "실패한 init은 아무것도 남기지 않는다" || bad "boot.conf가 생겼다"
+	out=$(run init)
+	grep -qx default=buntos-full "$conf" && grep -qx pending=0 "$conf" && ! grep -q '^try' "$conf" &&
+		ok "init: 지금 루트를 default로, pending=0" || bad "init: $out / $(cat "$conf" 2>/dev/null)"
+	cp "$conf" "$b/before"
+	out=$(run init) && cmp -s "$b/before" "$conf" && case $out in *exists*) true ;; *) false ;; esac &&
+		ok "두 번째 init은 건드리지 않는다" || bad "두 번째 init: $out"
+
+	out=$(run try roots/b 2)
+	grep -qx try=roots/b "$conf" && grep -qx tries=2 "$conf" && grep -qx default=buntos-full "$conf" &&
+		ok "try: roots/b를 두 번" || bad "try: $out / $(cat "$conf")"
+	printf 'future=1\n' >>"$conf"
+	out=$(run try roots/b)
+	grep -qx tries=3 "$conf" && grep -qx future=1 "$conf" && ok "횟수를 빼면 3, 모르는 줄은 남긴다" || bad "try 기본: $(cat "$conf")"
+	cp "$conf" "$b/before"
+	for bad_try in "buntos-full" "../x" "roots/gone" "plain" "/roots/b" "roots/b 0" "roots/b 10" "roots/b x" "roots/b 2 3" ""; do
+		# shellcheck disable=SC2086 # 인자 여러 개를 낱말로 나눈다
+		if run try $bad_try >/dev/null; then bad "try '$bad_try'를 받았다"; fi
+	done
+	cmp -s "$b/before" "$conf" && ok "잘못된 try 열 가지는 boot.conf를 건드리지 않는다" || bad "잘못된 try가 고쳤다: $(cat "$conf")"
+	out=$(run status)
+	case $out in *"try=roots/b"*"tries=3"*) ok "status: try와 횟수를 보인다" ;; *) bad "status: $out" ;; esac
+	out=$(run cancel)
+	! grep -q '^try' "$conf" && grep -qx default=buntos-full "$conf" && grep -qx future=1 "$conf" &&
+		ok "cancel: try를 지운다" || bad "cancel: $out / $(cat "$conf")"
+	cp "$conf" "$b/before"
+	out=$(run cancel) && cmp -s "$b/before" "$conf" && ok "지울 try가 없으면 그대로" || bad "빈 cancel: $out"
+
+	: >"$FAKE_LOG"
+	if out=$(FAKE_MOUNT_FAIL=1 run status); then bad "마운트 실패인데 성공했다"; else ok "맨 위를 못 붙이면 멈춘다: ${out##*: }"; fi
+	grep -q 'mount -t btrfs -o subvolid=5 /dev/vda8' "$FAKE_LOG" && ok "맨 위를 subvolid=5로 붙인다" || bad "마운트 인자"
+	[ "$(left)" = 0 ] && ok "임시 마운트 자리를 남기지 않는다" || bad "bootconf.* 가 남았다"
+	rm -f "$conf"
+	if run try roots/b >/dev/null; then bad "boot.conf 없이 try를 받았다"; else ok "boot.conf가 없으면 try는 init을 먼저 하라고 한다"; fi
+	if run bogus >/dev/null 2>&1 || run >/dev/null 2>&1 || run status extra >/dev/null 2>&1; then bad "모르는 명령을 받았다"; else
+		ok "모르는 명령, 빈 명령, 남는 인자는 사용법"
+	fi
+	[ "$(left)" = 0 ] && ok "끝에도 임시 자리가 없다" || bad "bootconf.* 가 남았다"
+	return "$fails"
+}
+
 total=0
 for sh in "${shells[@]}"; do
 	echo "== $sh"
@@ -243,6 +341,13 @@ if command -v dash >/dev/null; then
 	bootok_cases || total=$((total + $?))
 else
 	echo "== boot-ok: dash가 없어 건너뛴다"
+fi
+# 루트에서 도는 도구라 루트의 /bin/sh(dash)로만 돈다. busybox sh는 mount 같은 애플릿을 PATH의 흉내보다 먼저 쓴다
+if command -v dash >/dev/null; then
+	echo "== buntos-bootconf (dash)"
+	tool_cases dash || total=$((total + $?))
+else
+	echo "== buntos-bootconf: dash가 없어 건너뛴다"
 fi
 if ((total)); then
 	echo "실패 $total개"

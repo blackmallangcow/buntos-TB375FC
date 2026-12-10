@@ -172,7 +172,7 @@ screen /dev/ttyACM0 115200
 
 ### 켤 루트 고르기와 부팅 횟수 (boot.conf)
 
-2026-12-09부터 initramfs가 btrfs 루트(`rootfstype=btrfs`)의 맨 위(subvolid=5)에 `boot.conf`가 있으면 그것으로 켤 서브볼륨을 고른다(설치기·복구 설계안 4.2절. 설계안은 `.handoff/installer-recovery/DESIGN.md`에 두고 저장소에는 넣지 않는다). 없으면 이전처럼 명령줄의 `rootflags=subvol=…`로 켠다. 지금 기기는 `boot.conf`가 없으니 달라지는 것이 없다.
+2026-12-09부터 initramfs가 btrfs 루트(`rootfstype=btrfs`)의 맨 위(subvolid=5)에 `boot.conf`가 있으면 그것으로 켤 서브볼륨을 고른다(설치기·복구 설계안 4.2절. 설계안은 `.handoff/installer-recovery/DESIGN.md`에 두고 저장소에는 넣지 않는다). 없으면 이전처럼 명령줄의 `rootflags=subvol=…`로 켠다. 지금 기기는 `boot.conf`가 없으니 달라지는 것이 없다(만들려면 아래 `buntos-bootconf init`).
 
 ```
 default=roots/2026.12.08
@@ -187,8 +187,9 @@ pending=0
 - 꺼진 채 충전(부팅 모드 8·9)은 `default`로 켜되 세지 않는다.
 - 고른 것은 `/run/buntos/boot-choice`(`kind=try|default|charger|recovery|legacy`, `root=`)에 남는다. `boot.conf`가 이상하면(`default`가 서브볼륨이 아님, 이상한 글자, `..`) 믿지 않고 명령줄로 켠다. 모르는 줄은 남겨 쓴다.
 - 읽고 쓰는 코드는 initramfs와 루트가 함께 쓰는 `mkosi.extra/usr/lib/buntos/bootconf.sh` 하나다. 쓰기는 새 파일에 쓰고 디스크에 내린 뒤 이름을 바꾼다.
+- 루트에서 만들고 고치는 도구는 `buntos-bootconf`다(2026-12-10). `status`는 boot.conf와 이번 시동이 고른 것, `init`은 boot.conf가 없을 때 지금 `/`의 서브볼륨을 `default`로 만든다(손으로 옮겨 온 지금 기기용. 새 설치는 설치기가 만든다). `try <서브볼륨> [횟수]`는 새 루트를 1~9번(기본 3) 먼저 켜 보게 하고, `cancel`은 그것을 지운다. `init`은 initramfs가 `boot-choice`를 남기지 않거나(boot.conf를 읽지 못하는 부트 이미지) `buntos-boot-check`·`buntos-boot-ok.service`가 켜져 있지 않으면 만들지 않는다. 그러면 켜기마다 실패로 세어 넷째 켜기에서 복구 메뉴가 뜨기 때문이다.
 
-시험은 `initramfs/bootconf-test.sh`(기기·QEMU 없이 busybox sh와 dash로, `boot-ok`는 흉내 명령으로)와 `initramfs/test.sh`의 `bootconf` 경우(QEMU, 실제 btrfs 서브볼륨, btrfs-progs 6.11 이상)다.
+시험은 `initramfs/bootconf-test.sh`(기기·QEMU 없이 busybox sh와 dash로, `boot-ok`·`buntos-bootconf`는 흉내 명령으로)와 `initramfs/test.sh`의 `bootconf` 경우(QEMU, 실제 btrfs 서브볼륨, btrfs-progs 6.11 이상)다.
 
 ```bash
 bsp/lenovo-tb375fc/initramfs/bootconf-test.sh
