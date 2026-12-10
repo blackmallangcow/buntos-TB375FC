@@ -10,7 +10,7 @@ TB375FC initramfs의 복구 메뉴와 그것이 쓰는 작은 도구다(설치�
 | 명령 | 하는 일 | 부르는 곳 |
 |---|---|---|
 | `menu --entry auto\|manual\|bootloader` | DRM 덤 버퍼에 메뉴를 그리고 evdev에서 음량·전원 키를 읽는다. 고른 일은 `recovery-action`(셸)에 맡기고, 끝나면 init이 할 일을 표준 출력 한 낱말(`boot`, `reboot`, `poweroff`)로 낸다. 화면이나 키를 열지 못하면 1로 끝나고 init은 셸로 남는다 | initramfs `/init` |
-| `keys-held` | 음량 아래 키가 눌려 있으면 0 | `/init`(손으로 들어가기) |
+| `keys-held` | 음량 아래 키가 눌려 있으면 0. 키 드라이버가 뜨기 전부터 눌려 있던 키도 커널이 알아야 한다: TB375FC의 음량 아래 키는 `mt6779-keypad`이고, 이 드라이버는 상태가 바뀔 때만 알려 켤 때부터 누른 키를 놓쳤다(2026-12-10 기기에서 세 번 안 뜸). 커널 패치 0274가 뜰 때 한 번 읽는다 | `/init`(손으로 들어가기) |
 | `snapshot SRC DSTDIR NAME [--rw]` | btrfs 스냅숏(`BTRFS_IOC_SNAP_CREATE_V2`). SRC가 서브볼륨이 아니면 멈춘다 | `recovery-action prev-system` |
 | `slot MISC a\|b` | misc의 `bootloader_control`(AOSP 꼴, 오프셋 0x800)에서 슬롯을 활성으로 한다. 우선순위 15, 시도 6, `successful_boot`는 그대로, 다른 슬롯으로 갈 때만 verity 표시를 지운다(AOSP `SetActiveBootSlot`과 같다) | `recovery-action android` |
 | `clear-recovery MISC` | misc 맨 앞의 `boot-recovery` 명령을 지운다. 보통으로 다시 켤 때마다 부른다 | `recovery-action` |
