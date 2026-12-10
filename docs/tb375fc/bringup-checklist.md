@@ -992,7 +992,7 @@ mtu3·xsphy, 보드 `dr_mode = "peripheral"`, configfs ACM + NCM이다. 2026-11-
 
 ### 9.1 2d Wi-Fi
 
-**결과(2026-11-04).** 시험 커널은 트리를 안에 넣어 LK의 값을 받지 못하므로 `gen_dts.py`가 순정 트리의 `emi-addr`, `memory-region`을 옮겨 적는다. 1~5단계의 줄이 `firmware running`까지 나왔다. 펌웨어가 uni 명령을 받지 않아(`unified command probe: -110`, 시험을 건너뛰면 CE 0x8a에 답이 온다) 레거시 명령 길(패치 0061~0065)로 바꾸고 시험을 없앴다. 7단계까지 간다: 스캔이 되고, 비밀번호를 사용자가 직접 넣은 2.4 GHz WPA2-PSK 연결이 4-way, DHCP, 인터넷까지 돈다. 내려받기 최고 138 Mbit/s, 올리기 87 Mbit/s, 약 10분 유지, `tx failed` 0이다. 5 GHz(5745 MHz, 80 MHz) WPA2-PSK 연결도 인터넷까지 된다(짧은 시험이라 속도는 재지 않았다). 처음 본 EXT 0x3e 시간 초과는 명령을 몰아 보내 링이 멈춘 뒤의 일이었고, 멀쩡한 펌웨어에서는 EXT 명령에 답이 온다. 보정 파일은 기기 파티션을 열지 않고 백업에서 꺼내 넣었다. 남은 것: RX 순서 정리, `regulatory.db` 거부, AP 소실 감지, 6단계의 FEM 맞대기([Wi-Fi 문서](wifi-soc7_0.md) 7절). 부팅 블랙리스트는 그대로 두었다.
+**결과(2026-11-04).** 시험 커널은 트리를 안에 넣어 LK의 값을 받지 못하므로 `gen_dts.py`가 순정 트리의 `emi-addr`, `memory-region`을 옮겨 적는다(2026-12-11부터는 커널이 부팅 때 LK 트리에서 옮겨 받고 `gen_dts.py`는 없앴다. `kernel/tb375fc/test-kernel/README.md`). 1~5단계의 줄이 `firmware running`까지 나왔다. 펌웨어가 uni 명령을 받지 않아(`unified command probe: -110`, 시험을 건너뛰면 CE 0x8a에 답이 온다) 레거시 명령 길(패치 0061~0065)로 바꾸고 시험을 없앴다. 7단계까지 간다: 스캔이 되고, 비밀번호를 사용자가 직접 넣은 2.4 GHz WPA2-PSK 연결이 4-way, DHCP, 인터넷까지 돈다. 내려받기 최고 138 Mbit/s, 올리기 87 Mbit/s, 약 10분 유지, `tx failed` 0이다. 5 GHz(5745 MHz, 80 MHz) WPA2-PSK 연결도 인터넷까지 된다(짧은 시험이라 속도는 재지 않았다). 처음 본 EXT 0x3e 시간 초과는 명령을 몰아 보내 링이 멈춘 뒤의 일이었고, 멀쩡한 펌웨어에서는 EXT 명령에 답이 온다. 보정 파일은 기기 파티션을 열지 않고 백업에서 꺼내 넣었다. 남은 것: RX 순서 정리, `regulatory.db` 거부, AP 소실 감지, 6단계의 FEM 맞대기([Wi-Fi 문서](wifi-soc7_0.md) 7절). 부팅 블랙리스트는 그대로 두었다.
 
 아래는 코드와 자료로 짠 차례다. 2a(부팅, 콘솔), 2b(SPMI·PMIC·핀·USB 가젯)가 된 뒤에 한다.
 위에서 아래로 하고, 앞 단계를 채운 뒤 다음으로 간다. 장치 트리는 단계마다 적은 노드를 켠다.

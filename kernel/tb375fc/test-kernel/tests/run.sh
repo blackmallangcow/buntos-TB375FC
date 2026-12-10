@@ -9,6 +9,7 @@
 #    작업 트리의 libfdt로 컴파일해 lk-fdt-test.c의 경계 조건을 돌린다. LK 값 합치기는 lk-merge-test.c(2026-12-10)
 # 3) 빌드 번호(../../buildno.sh): 첫 번호, 커널 링크 횟수 이어 세기, 깨진 파일, 상한, build-test.sh가 쓰는 읽기 길
 # 4) build.sh와 빌드 번호(통합): 가짜 make로 kernel·dtbs·config가 넘기는 LOCALVERSION·KBUILD_BUILD_VERSION을 본다
+# 5) 바뀐 곳(2026-12-11): 내장 트리 검사(device-values.sh). 2)에는 merge-check.sh를 견본 트리로 끝까지 돌리는 통합 시험을 더했다
 # 사용법: tests/run.sh [커널 작업 트리]   (기본 ${BUNTOS_BUILD_DIR:-~/buntos-build}/tb375fc/linux-7.2.12-tb375fc)
 #         작업 트리에는 arch/arm64/kernel/{setup.c,Makefile}과 scripts/dtc/libfdt만 있으면 된다
 set -euo pipefail
@@ -107,6 +108,24 @@ else
 			-o "$work/lk-merge-test" 2>"$work/cc.log"; then
 			ok "합치기 코드가 흉내 함수와 함께 컴파일된다 (-Wall -Wextra -Werror, ASan·UBSan)"
 			if "$work/lk-merge-test"; then ok "lk-merge-test"; else bad "lk-merge-test"; fi
+			# 바뀐 곳(2026-12-11): 굽기 전 확인(merge-check.sh)을 견본 트리로 끝까지 돌린다(통합). 견본은 만든 값이다
+			s=$work/samples
+			mkdir -p "$s"
+			"$work/lk-merge-test" --samples "$s" >/dev/null
+			mc() { "$here/merge-check.sh" "$@" "$T" >"$work/mc.log" 2>&1; }
+			mc "$s/builtin.dtb" "$s/lk.dtb" "$s/builtin-old.dtb" && grep -q '다른 줄 0개(phandle 번호만 다른 속성 2개' "$work/mc.log" &&
+				ok "merge-check: 지금 내장 트리로 합친 것이 옛 트리(기기가 지금 쓰는 트리)와 phandle 번호만 다르다" ||
+				{ bad "merge-check: 옛 트리와 맞대기"; sed 's/^/    /' "$work/mc.log" | tail -n 8; }
+			rc=0 && mc "$s/builtin.dtb" "$s/lk.dtb" "$s/builtin.dtb" || rc=$?
+			[[ $rc == 3 ]] && ok "merge-check: 기기 값 없는 트리와 맞대면 다르다(3)" || bad "merge-check: 다른 트리에 $rc"
+			rc=0 && mc "$s/builtin.dtb" "$s/lk-nomem.dtb" - || rc=$?
+			[[ $rc == 1 ]] && grep -q 'cannot boot' "$work/mc.log" && ok "merge-check: 메모리 없는 LK 트리는 합치지 못한다(1)" ||
+				bad "merge-check: 합치지 못하는 트리에 $rc"
+			mc -o "$s/merged.dtb" "$s/builtin.dtb" "$s/lk.dtb" - && [[ $(stat -c %a "$s/merged.dtb") == 600 ]] &&
+				mc "$s/builtin.dtb" "$s/lk.dtb" "$s/merged.dtb" && grep -q '다른 줄 0개(phandle 번호만 다른 속성 0개' "$work/mc.log" &&
+				ok "merge-check: -o로 쓴 합친 트리(0600)와 다시 맞대면 바이트까지 같다" || bad "merge-check -o"
+			rc=0 && "$here/merge-check.sh" "$s/builtin.dtb" "$s/lk.dtb" >/dev/null 2>&1 || rc=$?
+			[[ $rc == 2 ]] && ok "merge-check: 기대 트리를 주지 않으면 멈춘다(2)" || bad "merge-check: 기대 트리 없이 $rc"
 		else
 			bad "컴파일 실패"
 			sed 's/^/    /' "$work/cc.log" | head -40
@@ -223,6 +242,37 @@ FAKE
 	fi
 	exit "$fails"
 ) || fails=$((fails + $?))
+
+# 바뀐 곳(2026-12-11): 시험 dts에서 기기 값을 뺐다. build-test.sh가 만든 트리에 기기 값이 남았거나 합치기가 값을 넣을
+# 노드가 없으면 멈추는 검사(device-values.sh)를 작은 트리로 본다
+echo "5. 내장 트리 검사(device-values.sh)"
+if command -v dtc >/dev/null && command -v fdtget >/dev/null; then
+	(
+		fails=0
+		# shellcheck source-path=SCRIPTDIR source=../device-values.sh
+		. "$tk/device-values.sh"
+		mk() { # mk <이름> <dts에 더할 줄들>: 보드 모양의 작은 트리
+			printf '/dts-v1/;\n/ { #address-cells = <2>; #size-cells = <2>;\n chosen { %s };\n memory@40000000 { device_type = "memory"; reg = <0 0x40000000 0 0x40000000>; };\n reserved-memory { #address-cells = <2>; #size-cells = <2>; ranges; framebuffer@fc16f000 { reg = <0 0xfc16f000 0 0x3e90000>; no-map; }; %s };\n soc { #address-cells = <2>; #size-cells = <2>;\n  consys@18001000 { compatible = "mediatek,mt6897-consys"; emi-addr = /bits/ 64 <%s>; };\n  wifi@18000000 { compatible = "mediatek,mt6897-wifi"; %s };\n  gpueb@13c2fd1c { compatible = "mediatek,mt6897-gpufreq"; %s };\n }; };\n' \
+				"$2" "$3" "$4" "$5" "$6" | dtc -q -I dts -O dtb -o "$work/$1.dtb" -
+		}
+		mk clean '' '' 0 '' ''
+		[[ -z $(fdt_device_values "$work/clean.dtb") && -z $(fdt_merge_targets "$work/clean.dtb") ]] &&
+			ok "기기 값 없고 노드가 다 있는 트리는 통과" || bad "깨끗한 트리를 막았다: $(fdt_device_values "$work/clean.dtb") $(fdt_merge_targets "$work/clean.dtb")"
+		mk dirty 'atag,devinfo = [11 22];' 'w: mblock-38-wifi@8d900000 { reg = <0 0x8d900000 0 0x1400000>; };' 0x8cc00000 \
+			'memory-region = <&w>;' 'gpueb_mem_addr = /bits/ 64 <0x7fe70000>; gpueb_mem_size = /bits/ 64 <0x180000>;'
+		got=$(fdt_device_values "$work/dirty.dtb" | paste -sd'|')
+		[[ $got == 'atag,devinfo|mblock-38-wifi@8d900000|/soc/consys@18001000 emi-addr|/soc/wifi@18000000 memory-region|/soc/gpueb@13c2fd1c gpueb_mem_addr|/soc/gpueb@13c2fd1c gpueb_mem_size' ]] &&
+			ok "옛 시험 dts의 기기 값 여섯을 다 찾는다" || bad "기기 값 찾기: $got"
+		printf '/dts-v1/;\n/ { chosen { }; };\n' | dtc -q -I dts -O dtb -o "$work/bare.dtb" -
+		[[ $(fdt_device_values "$work/bare.dtb") == '/soc/consys@18001000 emi-addr' ]] &&
+			ok "connsys를 읽지 못하면 남은 것으로 본다(모르면 멈춘다)" || bad "connsys 없는 트리: $(fdt_device_values "$work/bare.dtb")"
+		[[ $(fdt_merge_targets "$work/bare.dtb" | wc -l) == 5 ]] && ok "노드 없는 트리에서 빠진 다섯을 낸다" ||
+			bad "빠진 노드: $(fdt_merge_targets "$work/bare.dtb" | paste -sd'|')"
+		exit "$fails"
+	) || fails=$((fails + $?))
+else
+	echo "  건너뜀: dtc·fdtget이 없다 (device-tree-compiler)"
+fi
 
 if ((fails)); then
 	echo "실패 $fails개"

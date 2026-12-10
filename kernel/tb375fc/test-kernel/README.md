@@ -4,15 +4,15 @@
 
 **왜 있나.** 이 기기의 LK에는 `fastboot boot`가 없고, 서명 없는 `dtbo`를 거부하며, 우리 트리에 펌웨어 적재가 찾는 벤더 노드가 없으면 `app_load_scp`에서 멈춘다. 그래서 `_b`에 순정 `vendor_boot`와 `dtbo`를 두어 LK를 통과하고, 커널은 자기 트리를 쓴다. 정식 길이 아니라 시험용이다.
 
-**한계.** LK가 더하는 값(메모리 크기, 예약 영역)을 받지 못한다. [mt6897-lenovo-tb375fc-test.dts](mt6897-lenovo-tb375fc-test.dts)의 값은 8GiB 기기의 16.0.20.091 LK에서 읽은 것이다. 다른 기기나 다른 LK에서는 맞지 않을 수 있다. UART는 레지스터 접근에서 멈출 수 있어 꺼 두었다.
+**한계.** 2026-12-10까지는 LK가 더하는 값(메모리 크기, 예약 영역, 펌웨어 주소, 퓨즈 사본)을 받지 못해 8GiB 기기의 16.0.20.091 LK에서 읽은 값을 시험 dts에 박았고, 그 부트 이미지는 다른 기기에 맞지 않았다. 지금은 커널이 부팅 때 LK 트리에서 그 값을 옮겨 받고(아래 "LK 값 합치기"), 2026-12-11부터 시험 dts에는 어느 기기의 값도 없다. UART는 레지스터 접근에서 멈출 수 있어 꺼 두었다.
 
 | 파일 | 내용 |
 |---|---|
-| `gen_dts.py` | 안드로이드의 `/sys/firmware/fdt`에서 예약 영역과 LK가 적는 값(`emi-addr`, `memory-region`, `gpueb_mem_*`)을 읽어 시험 dts를 만든다. 퓨즈 사본 `atag,devinfo`는 기기 값이라 셋째 인자의 `lk-private.dtsi`로 내고 저장소에 넣지 않는다(`.handoff/tb375fc-test-kernel/`). 원본 트리에는 식별자가 있어 저장소에 넣지 않는다 |
-| `mt6897-lenovo-tb375fc-test.dts` | 위에서 만든 트리. 보드 dts를 포함하고 메모리, 예약 영역을 더한다. 명령줄은 2026-12-09부터 부트 프로필에서 온다 |
+| `mt6897-lenovo-tb375fc-test.dts` | 커널에 넣는 트리. 보드 dts와 `test-stage.dtsi`를 포함하고 UART를 끈다. 명령줄은 2026-12-09부터 부트 프로필에서 온다. 2026-12-10까지 `gen_dts.py`가 적던 기준 기기 값(메모리, 예약 영역, 펌웨어 주소, 저장소 밖 `lk-private.dtsi`의 퓨즈 사본)은 2026-12-11에 뺐고 `gen_dts.py`도 없앴다 |
+| `device-values.sh` | `build-test.sh`가 만든 트리를 본다: 기기 값이 남았으면(퓨즈 사본, `mblock-*`, 0이 아닌 `emi-addr`, wifi `memory-region`, `gpueb_mem_*`), 또는 합치기가 값을 넣을 노드가 없으면 멈춘다 |
 | `profiles/dev.cmdline`, `profiles/release.cmdline` | 부트 프로필(내장 명령줄). 개발용은 그 전까지 dts에 박혀 있던 명령줄에 `buntos.usbshell=1`(initramfs의 USB 직렬 셸)만 더했고, 출시용은 개발용 문(`buntos.usbdebug`, `buntos.usbshell`, `buntos.telnet`, `buntos.autoreboot`, `buntos.dump`, `ignore_loglevel`)을 뺐다 |
 | `profile.sh` | 프로필을 한 줄로 낸다. 출시용에 개발용 낱말이 있거나, `root=PARTLABEL=buntos`가 없거나, 너무 길면 멈춘다 |
-| `tests/run.sh` | 단위 시험: 프로필, `builtin-dtb.py`가 넣는 C 코드를 커널 함수 흉내(`tests/kshim.h`)와 함께 사용자 공간에서 돌린다. 빌드 번호(`../buildno.sh`)와, 가짜 make로 `build.sh`가 넘기는 판 이름도 본다 |
+| `tests/run.sh` | 단위 시험: 프로필, `builtin-dtb.py`가 넣는 C 코드를 커널 함수 흉내(`tests/kshim.h`)와 함께 사용자 공간에서 돌린다. 빌드 번호(`../buildno.sh`)와, 가짜 make로 `build.sh`가 넘기는 판 이름도 본다. 합치기(`tests/lk-merge-test.c`), 굽기 전 확인 `tests/merge-check.sh`를 견본 트리로 끝까지 돌리는 통합 시험, `device-values.sh`도 본다 |
 | `test-stage.dtsi` | 시험하는 단계까지 켤 노드(지금 핀, 클럭, SPMI, USB, UFS, 입력, connsys, RTC, 열, 게이지, GPU, 충전, 화면). 보드 dts는 그대로 두고 여기서만 `okay`로 바꾼다 |
 | `builtin-dtb.py` | 작업 트리의 `setup_machine_fdt()`를 고쳐 커널에 넣은 트리를 쓰게 한다. LK의 부팅 모드와 켠 까닭을 명령줄로 넘기고, LK의 트리를 남겨 `/sys/firmware/buntos/lk_fdt`(root만 읽기)로 내놓는다 |
 | `build-test.sh` | 빌드 VM에서 시험 커널과 `boot.img`를 만든다. `build.sh kernel`의 빌드 번호를 그대로 써서 판(`7.2.12-tb375fc-<번호>`)이 모듈과 같고, initramfs의 모듈이 다른 빌드 것이면 멈춘다 |
@@ -61,27 +61,27 @@ ssh root@172.16.42.1
 
 ## LK 트리 보기
 
-커널은 LK가 넘긴 트리를 그대로 남겨 `/sys/firmware/buntos/lk_fdt`로 내놓는다(root만 읽는다, 기기 식별자가 있다). 부팅 뒤에 그 자리가 덮어쓰였으면 CRC가 달라 파일을 만들지 않고 커널 기록에 `the bootloader's tree changed after boot`를 남긴다. 안드로이드 없이 `gen_dts.py`를 돌려 지금 시험 트리와 맞댈 수 있다. 같으면 커널이 LK 값을 합쳐도 지금과 같은 트리가 된다(설치기·복구 설계안 3.1절).
+커널은 LK가 넘긴 트리를 그대로 남겨 `/sys/firmware/buntos/lk_fdt`로 내놓는다(root만 읽는다, 기기 식별자가 있다). 부팅 뒤에 그 자리가 덮어쓰였으면 CRC가 달라 파일을 만들지 않고 커널 기록에 `the bootloader's tree changed after boot`를 남긴다. 기기가 실제로 쓰는 트리(합친 트리)는 `/sys/firmware/fdt`다. 둘을 같은 부팅에서 떠 오면 굽기 전 확인(아래)에 쓴다. 둘 다 퓨즈 사본이 있어 저장소 밖(`.handoff/`)에 두고, 보통·복구·충전 부팅마다 따로 뜬다.
 
 ```bash
-scp kernel/tb375fc/test-kernel/gen_dts.py root@172.16.42.1:/tmp/
-ssh root@172.16.42.1 'python3 -I /tmp/gen_dts.py /sys/firmware/buntos/lk_fdt /tmp/lk.dts /tmp/lk-private.dtsi'
-ssh root@172.16.42.1 cat /tmp/lk.dts | diff kernel/tb375fc/test-kernel/mt6897-lenovo-tb375fc-test.dts -
-ssh root@172.16.42.1 cat /tmp/lk-private.dtsi | diff .handoff/tb375fc-test-kernel/lk-private.dtsi -
+mkdir -p .handoff/lk-fdt-$(date +%Y%m%d) && cd .handoff/lk-fdt-$(date +%Y%m%d)
+ssh root@172.16.42.1 cat /sys/firmware/buntos/lk_fdt >lk_fdt.dtb
+ssh root@172.16.42.1 cat /sys/firmware/fdt >fdt.dtb
+ssh root@172.16.42.1 cat /proc/cmdline | tr ' ' '\n' | grep lk_bootmode
 ```
 
-`/tmp/lk-private.dtsi`에는 퓨즈 사본이 있으니 맞댄 뒤 기기에서 지운다.
+2026-12-10까지는 `gen_dts.py`로 `lk_fdt`를 시험 dts 꼴로 풀어 맞댔다. 2026-12-11에 시험 dts에서 기기 값을 빼며 없앴다.
 
 ## LK 값 합치기
 
-2026-12-10부터 커널은 내장 트리의 쓰기 가능한 사본에 LK 트리의 기기 값을 옮겨 그 사본으로 켠다(설치기·복구 설계안 3.1절 (2), `builtin-dtb.py`의 `tb375fc_merge_lk`). 옮기는 것은 `gen_dts.py`가 기준 기기에서 읽어 시험 dts에 박은 값과 같다: 메모리(`device_type = "memory"`의 `reg`), `/reserved-memory`의 LK 예약 영역(보드 dts에 있는 `mblock-14-framebuffer`·`mblock-2-pstore`와 `reg`가 16바이트가 아닌 것은 빼고, 이름은 `gen_dts.py`처럼 바꾼다), `/consys@18000000`의 `emi-addr`, `/soc/gpueb@13c00000`의 `gpueb_mem_addr`·`gpueb_mem_size`, `/chosen`의 `atag,devinfo`. 내장 트리의 `mblock-*` 노드는 지우고 LK 것으로 바꾸며, wifi가 가리키는 자리는 내장 트리의 phandle을 그대로 쓴다.
+2026-12-10부터 커널은 내장 트리의 쓰기 가능한 사본에 LK 트리의 기기 값을 옮겨 그 사본으로 켠다(설치기·복구 설계안 3.1절 (2), `builtin-dtb.py`의 `tb375fc_merge_lk`). 옮기는 것은 2026-12-10까지 `gen_dts.py`가 기준 기기에서 읽어 시험 dts에 박던 값과 같다: 메모리(`device_type = "memory"`의 `reg`), `/reserved-memory`의 LK 예약 영역(보드 dts에 있는 `mblock-14-framebuffer`·`mblock-2-pstore`와 `reg`가 16바이트가 아닌 것은 빼고, 이름은 밑줄을 `-`로, 소문자로, 주소를 붙여 바꾼다), `/consys@18000000`의 `emi-addr`, `/soc/gpueb@13c00000`의 `gpueb_mem_addr`·`gpueb_mem_size`, `/chosen`의 `atag,devinfo`. wifi가 가리키는 자리에는 새 phandle을 준다(옛 내장 트리처럼 wifi에 phandle이 있으면 그것을 쓴다).
 
-- 모두 아니면 아무것도: 값을 모두 먼저 읽고 맞는지 본 뒤에 사본을 고친다. 하나라도 없거나 길이가 틀리거나 사본(내장 트리 + 64 KiB)에 안 들어가면 내장 트리를 그대로 쓴다. 지금까지와 같은 동작이다.
-- 부팅 모드(바뀐 곳, 2026-12-11): LK 트리 `/chosen`의 `atag,boot`(세 번째 32비트 칸)가 보통 부팅(0)이 아니면 LK가 펌웨어를 덜 올린다. 복구(2)와 꺼진 채 충전(8·9)은 connsys를 올리지 않고 그 값을 비우거나 0으로 두며 그 예약 영역도 넣지 않는다. 복구 모드의 실제 LK 트리(#381, 2026-12-11)는 `emi-addr`을 순정 트리의 4바이트 0으로 남기고 wifi `memory-region`은 없앴으며, GPUEB 값과 그 예약 영역은 채웠다. 그래서 없는 값, 8바이트 0, 4바이트 0을 모두 "비움"으로 본다. 그런 모드에서는 LK가 비운 묶음만 빼고 합친다. 메모리·예약 영역·퓨즈 사본은 LK 것이 되고, 빈 묶음을 쓰는 노드는 끈다(connsys면 `consys`·`wifi`·`bluetooth`, GPUEB면 `gpueb`(gpufreq)·`gpu`). 내장 값이 더는 잡혀 있지 않은 메모리를 가리키기 때문이다. 꺼진 묶음의 값은 보드 dts의 것으로 돌린다(`emi-addr` 0, `gpueb_mem_*`와 wifi `memory-region` 없음). LK가 채운 묶음은 보통 부팅처럼 맞춰 보고 옮긴다. 반만 찬 묶음(주소만 있는 GPUEB, `emi-addr`만 있고 wifi 자리가 없는 connsys)과 길이가 틀린 값은 어느 모드든 실패다. 보통 부팅이나 모드를 모를 때는 예전처럼 모든 값이 있어야 한다. 순정 복구 커널도 LK 트리를 그대로 받아 같은 예약 영역으로 켜진다. 2026-12-10까지는 복구 모드에서 합치기가 실패해(`connsys emi-addr did not fit (-1)`, #380) 다른 기기에서도 이 기기의 메모리 배치로 켜졌다. 기기 확인(#382, bbc21c3, 2026-12-11): 복구는 31개, 충전은 40개 예약 영역을 합쳤고, 두 모드 모두 기기가 쓰는 트리(`/sys/firmware/fdt`)가 같은 LK 트리로 돌린 `merge-check.sh`의 결과와 바이트까지 같았다. 복구 모드에서 LK가 VCP 영역을 다른 자리(0xbf600000)에 두는 것도 이제 그대로 예약된다.
-- 커널 기록: 합쳤으면 `buntos: the bootloader's memory, N carve-outs, connsys, GPUEB and fuse values are in the tree`, 보통이 아닌 모드에서 묶음을 껐으면 `buntos: boot mode M: the bootloader's memory, N carve-outs and fuse values are in the tree; connsys off, GPUEB off`(LK가 채운 묶음은 `merged`), 못 합쳤으면 `buntos: the built-in tree is used as it is: …`와 까닭.
-- 기준 기기(지금 태블릿)에서는 합친 트리가 내장 트리와 같아야 한다. 굽기 전에 맥에서 `tests/merge-check.sh <test.dtb> <lk_fdt 사본>`으로 커널과 같은 코드를 돌려 본다. 다른 줄이 없으면 0으로 끝난다. 퓨즈 사본은 값을 보이지 않고 같은지만 말한다. 부팅 모드는 LK 트리에서 읽어 보이며, 복구나 충전 모드에서 뜬 사본이면 꺼진 노드와 빠진 예약 영역만큼 다른 줄이 나오는 것이 맞다(3으로 끝난다).
-- 구운 뒤에는 기기의 `/sys/firmware/fdt`가 합친 트리다. `dtc -I dtb -O dts -s`로 풀어 `test.dtb`와 맞댄다.
-- 시험 dts의 기기 값과 `lk-private.dtsi`는 아직 남긴다. 합치기가 실패할 때 지금처럼 켜지게 하는 예비다. 빼는 것은 기기에서 합치기를 확인한 뒤에 정한다.
+- 시험 dts에서 기기 값을 뺐다(바뀐 곳, 2026-12-11): 세 모드의 합치기를 기기에서 확인한 뒤(#382) 시험 dts의 메모리·예약 영역·펌웨어 주소와 저장소 밖 퓨즈 사본(`lk-private.dtsi`)을 뺐다. 그래서 부트 이미지 하나가 다른 기기(12GB, TB373FU, 다른 LK 판)에도 맞고, 빌드에 `.handoff`의 파일이 필요 없다. `build-test.sh`는 트리에 기기 값이 남았거나 합치기가 값을 넣을 노드가 없으면 멈춘다(`device-values.sh`).
+- 꼭 있어야 하는 것(바뀐 곳, 2026-12-11): 메모리·예약 영역·퓨즈 사본. 값을 모두 먼저 읽고 맞는지 본 뒤에 사본을 고친다. 하나라도 없거나 길이가 틀리거나 사본(내장 트리 + 64 KiB)에 안 들어가면 켤 트리가 없다(내장 트리로 켜면 펌웨어 메모리를 쓰고, 퓨즈 사본이 없으면 efuse와 LVTS가 뜨지 않아 열 보호가 없다). 그때 커널은 PSCI `SYSTEM_RESET`으로 다시 켜고, LK가 슬롯 `_b` 재시도를 다 쓰면(7번) 안드로이드로 간다. 2026-12-10까지는 내장 트리를 그대로 썼다. 사용자 결정(2026-12-11)이다. 다시 켜기 전의 커널 기록은 남지 않으니, 안드로이드에서 root로 `/sys/firmware/fdt`(LK가 넘긴 트리)를 떠 와 굽기 전 확인을 `-`로 돌리면 까닭을 본다.
+- 묶음(connsys, GPUEB): LK 트리 `/chosen`의 `atag,boot`(세 번째 32비트 칸)가 보통 부팅(0)이 아니면 LK가 펌웨어를 덜 올린다(바뀐 곳, 2026-12-11). 복구(2)와 꺼진 채 충전(8·9)은 connsys를 올리지 않고 그 값을 비우거나 0으로 두며 그 예약 영역도 넣지 않는다. 복구 모드의 실제 LK 트리(#381)는 `emi-addr`을 순정 트리의 4바이트 0으로 남기고 wifi `memory-region`은 없앴으며, GPUEB 값과 그 예약 영역은 채웠다. 그래서 없는 값, 8바이트 0, 4바이트 0을 모두 "비움"으로 본다. 빈 묶음과 틀린 묶음(반만 참: 주소만 있는 GPUEB, `emi-addr`만 있고 wifi 자리가 없는 connsys, 길이가 틀린 값)은 어느 모드든 그 묶음을 쓰는 노드만 끄고 합친다(connsys면 `consys`·`wifi`·`bluetooth`, GPUEB면 `gpueb`(gpufreq)·`gpu`). 예약 영역은 모두 LK 것이라 꺼도 안전하다. 꺼진 묶음의 값은 보드 dts의 것으로 돌린다(`emi-addr` 0, `gpueb_mem_*`와 wifi `memory-region` 없음). 보통 부팅이나 모드를 모를 때 빈 묶음, 그리고 어느 모드든 틀린 묶음은 까닭을 경고로 남긴다. 2026-12-10까지는 보통 부팅에서 그런 묶음이 있으면 합치기 전체가 내장 트리로 물러났다. LK가 채운 묶음은 맞춰 보고 옮긴다. 순정 복구 커널도 LK 트리를 그대로 받아 같은 예약 영역으로 켜진다. 기기 확인(#382, bbc21c3, 2026-12-11): 복구는 31개, 충전은 40개 예약 영역을 합쳤고, 두 모드 모두 기기가 쓰는 트리(`/sys/firmware/fdt`)가 같은 LK 트리로 돌린 `merge-check.sh`의 결과와 바이트까지 같았다. 복구 모드에서 LK가 VCP 영역을 다른 자리(0xbf600000)에 두는 것도 그대로 예약된다.
+- 커널 기록: 합쳤으면 `buntos: the bootloader's memory, N carve-outs, connsys, GPUEB and fuse values are in the tree`, 묶음을 껐으면 `buntos: boot mode M: the bootloader's memory, N carve-outs and fuse values are in the tree; connsys off, GPUEB off`(LK가 채운 묶음은 `merged`, 모드를 모르면 `unknown`)와, 까닭을 남길 때 그 앞에 `buntos: connsys, Wi-Fi and Bluetooth are off: …` 또는 `buntos: GPUEB and the GPU are off: …`. 못 합쳤으면 `buntos: cannot boot: … restarting`(기록은 다시 켜지며 사라진다).
+- 굽기 전 확인(바뀐 곳, 2026-12-11): 맥에서 `tests/merge-check.sh <새 test.dtb> <lk_fdt 사본> <같은 부팅의 fdt 사본>`으로 커널과 같은 코드를 돌린다. 지금 기기가 쓰는 트리와 맞대어, 다른 줄이 없으면 새 커널도 이 기기에서 지금과 같은 트리로 켜진다(0으로 끝난다). 빌드가 달라 dtc가 phandle 번호를 다르게 매긴 것은 같은 노드를 가리키면 같은 것으로 보고 그 수만 알린다. 퓨즈 사본은 값을 보이지 않고 같은지만 말한다. 보드 dts나 `test-stage.dtsi`를 바꿨으면 그만큼 다른 줄이 나오는 것이 맞다(3). 합치지 못하면 1이다(그 커널은 이 기기에서 다시 켜진다). 처음 보는 기기에서는 기대 트리 자리에 `-`를 주어 합쳐지는지만 보고, `-o <파일>`로 합친 트리를 써서 `dtc -I dtb -O dts -s`로 읽는다(퓨즈 사본이 있어 0600으로 쓴다). 복구·충전 모드는 그 모드에서 뜬 `lk_fdt`와 `fdt`로 따로 본다.
+- 구운 뒤에는 기기의 `/sys/firmware/fdt`가 합친 트리다. 같은 방법으로 떠서 굽기 전 확인의 `-o` 결과와 맞댄다.
 
 ## 기록 읽기
 
@@ -91,4 +91,4 @@ ssh root@172.16.42.1 cat /tmp/lk-private.dtsi | diff .handoff/tb375fc-test-kerne
 
 USB 가젯이 켜진 뒤로는 맥에서 `/dev/cu.usbmodem*`(직렬 셸)나 `172.16.42.1`(telnet)로 들어간다. 부팅 때 프리로더도 약 3초 동안 같은 꼴의 포트를 내니, `ioreg -p IOUSB`에 `TB375FC`가 보일 때만 쓴다. 들어가서 `touch /run/buntos/no-autoreboot`를 하면 자동 재부팅이 멈춘다. 안드로이드로 돌아가려면 `reboot -f`로 재시도를 다 쓴다.
 
-셸에 머물게 하려면 시험 dts에서 `buntos.autoreboot`를 빼고 다시 만든다. 빠져나오는 키는 전원 + 볼륨 올림이고, 그 뒤 `fastboot --set-active=a`로 안드로이드로 돌아간다.
+셸에 머물게 하려면 부트 프로필(`profiles/dev.cmdline`)에서 `buntos.autoreboot`를 빼고 다시 만든다. 빠져나오는 키는 전원 + 볼륨 올림이고, 그 뒤 `fastboot --set-active=a`로 안드로이드로 돌아간다.
