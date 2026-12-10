@@ -285,6 +285,31 @@ for run in "${runs[@]}"; do
 	check "export-stop: 떼었다" '! grep -q " $work/run/recovery-export " /proc/mounts'
 	check "export-stop: 서버가 멈췄다" '! curl -fsS -m 2 "http://127.0.0.1:$port/" >/dev/null 2>&1'
 
+	# 바뀐 곳(2026-12-10): share.pid가 좀비(끝났지만 아무도 거두지 않은 프로세스)를 가리키면 켜져 있다고 보지 않고 다시
+	# 띄운다. 메뉴가 도는 동안 끝난 파일 서버가 PID 1의 좀비로 남으면 kill -0은 성공해 "켜져 있다"고 잘못 봤다
+	fresh
+	python3 -I -c 'import os, sys, time
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+open(sys.argv[1], "w").write(f"{pid}\n")
+time.sleep(30)' "$work/run/share.pid" </dev/null >/dev/null 2>&1 &
+	zparent=$!
+	zombie=''
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		zombie=$(cat "$work/run/share.pid" 2>/dev/null || true)
+		[[ -n $zombie ]] && grep -q '^State:[[:space:]]*Z' "/proc/$zombie/status" 2>/dev/null && break
+		sleep 0.2
+	done
+	check "export: (준비) share.pid가 좀비를 가리킨다" 'grep -q "^State:[[:space:]]*Z" "/proc/$zombie/status"'
+	act export
+	page=$(curl -fsS -m 5 -H "Host: 127.0.0.1:$port" "http://127.0.0.1:$port/user/" || true)
+	check "export: 좀비는 죽은 것으로 보고 서버를 다시 띄운다" \
+		'[ $rc = 0 ] && [ "$(cat "$work/run/share.pid")" != "$zombie" ] && printf "%s" "$page" | grep -q "문서"'
+	act export-stop
+	kill "$zparent" 2>/dev/null || true
+	wait "$zparent" 2>/dev/null || true
+
 	# 새 배치: /home이 @home 서브볼륨이면 그것을 보이고, 이전 시스템도 /home을 남긴다고 알린다
 	fresh
 	on_top 'btrfs -q subvolume create @home && mkdir -p @home/새사람 && echo n >@home/새사람/a.txt'

@@ -316,8 +316,18 @@ do_prev_kernel() {
 	echo next=reboot
 }
 
+# 바뀐 곳(2026-12-10): kill -0은 좀비에도 성공한다. 메뉴가 도는 동안 끝난 파일 서버가 PID 1의 좀비로 남으면 "켜져 있다"고
+# 보고 다시 띄우지 않았다. /proc의 상태가 Z(좀비)나 X(사라지는 중)면 죽은 것으로 본다
 pid_alive() {
-	[ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null
+	local pid st
+	pid=$(cat "$1" 2>/dev/null) || return 1
+	case $pid in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	st=$(sed -n 's/^State:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null)
+	case $st in
+	'' | Z* | X*) return 1 ;;
+	esac
 }
 
 do_export() {

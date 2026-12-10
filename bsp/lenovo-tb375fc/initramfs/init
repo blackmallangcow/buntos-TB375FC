@@ -6,7 +6,7 @@
 # 커널이 이것을 PID 1로 띄운다.
 # - proc·sys·devtmpfs·devpts·tmpfs(/run)·configfs·pstore·debugfs를 붙이고 initramfs의 모듈을 올린다
 # - 직전 부팅의 pstore 기록을 /run/buntos/pstore에 떠 두고(지우지 않는다) 콘솔 기록의 끝을 보인다
-# - 커널, 명령줄, 장치 트리, CPU의 EL(설계안 12.1절), 화면을 알리고 LK가 넘긴 트리를 /run/buntos/fdt.dtb에 뜬다
+# - 커널, 명령줄, 장치 트리, CPU의 EL(설계안 12.1절), 화면을 알리고 커널이 쓰는 트리를 /run/buntos/fdt.dtb에 뜬다
 # - 명령줄에 root=가 있으면 그 파티션을 /sysroot에 붙여 switch_root로 넘어간다(try_root). /proc·/sys·/dev·/run을 함께
 #   옮기므로 /run/buntos의 기록이 진짜 루트에 남는다. 안드로이드 파티션은 건드리지 않는다
 # - 못 넘어가면(장치 없음, 붙지 않음, init이 돌지 못함) 까닭을 남기고 root=가 없을 때와 똑같이 이어 간다.
@@ -431,7 +431,12 @@ recovery() {
 	fi
 	printf 'root_dev=%s\nmodel=TB375FC\n' "$2" >/run/buntos/recovery.env
 	say "recovery: menu ($1)"
-	word=$("$RECOVERY" menu --entry "$1" 2>>/run/buntos/recovery.log)
+	# 바뀐 곳(2026-12-10): 메뉴를 배경으로 띄우고 wait로 기다린다. 예전처럼 $(…)로 부르면 PID 1이 메뉴의 출력을 읽는
+	# 동안 아무 자식도 거두지 않아, recovery-action이 띄운 뒤 고아가 된 파일 서버·터미널 셸이 끝나면 메뉴가 끝날 때까지
+	# 좀비로 남았다(#377 기기). wait는 기다리는 동안 PID 1의 다른 자식도 거둔다. 메뉴는 표준 입력을 읽지 않는다
+	"$RECOVERY" menu --entry "$1" >/run/buntos/recovery.word 2>>/run/buntos/recovery.log &
+	wait $!
+	word=$(cat /run/buntos/recovery.word 2>/dev/null)
 	# 바뀐 곳(2026-12-10): 메뉴가 돌고 끝난 부팅은 슬롯 b의 남은 횟수를 되돌린다(recovery-action keep-slot의 설명).
 	# 메뉴가 뜨지 못했으면 되돌리지 않는다. 그래야 화면도 못 띄우는 판이 되풀이될 때 LK가 안드로이드로 돌아간다
 	case $word in
@@ -546,8 +551,16 @@ main() {
 	fold -s -w 200 /proc/cmdline | while IFS= read -r l; do say "cmdline: $l"; done
 	say "device tree: model '$(tr -d '\0' </proc/device-tree/model 2>/dev/null)'," \
 		"compatible '$(tr '\0' ' ' </proc/device-tree/compatible 2>/dev/null)'"
-	# LK가 고친 뒤의 트리. 우리 트리의 무엇을 바꾸는지 견준다(설계안 2.2절)
-	cp /sys/firmware/fdt /run/buntos/fdt.dtb 2>/dev/null && say "device tree from LK saved to /run/buntos/fdt.dtb"
+	# 커널이 쓰는 트리. 바뀐 곳(2026-12-10): 예전 기록은 "device tree from LK"라 했지만, 시험 커널은 LK의 트리를
+	# 내장 트리로 바꿔 쓰므로 /sys/firmware/fdt는 내장 트리다. LK가 넘긴 트리는 커널이 /sys/firmware/buntos/lk_fdt로
+	# 따로 내놓는다(기기 식별자가 있어 뜨지 않고 자리만 알린다)
+	if cp /sys/firmware/fdt /run/buntos/fdt.dtb 2>/dev/null; then
+		if [ -e /sys/firmware/buntos/lk_fdt ]; then
+			say "device tree in use (built-in) saved to /run/buntos/fdt.dtb; LK's tree is /sys/firmware/buntos/lk_fdt"
+		else
+			say "device tree in use saved to /run/buntos/fdt.dtb"
+		fi
+	fi
 	if [ -f /etc/buntos/vendor_boot ]; then
 		say "vendor_boot: $(cat /etc/buntos/vendor_boot)"
 	else
