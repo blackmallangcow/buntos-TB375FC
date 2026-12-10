@@ -219,7 +219,8 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initra
 - 디스크 일은 `mkosi.extra/usr/libexec/buntos/recovery-action`(busybox sh)이 한다. 실패 화면은 디스크를 바꾸기 전에 멈췄을 때만 "아무것도 바꾸지 않았습니다"라고 쓴다.
 - initramfs의 PID 1은 메뉴를 배경으로 띄우고 `wait`로 기다린다(메뉴가 낸 낱말은 `/run/buntos/recovery.word`). 바뀐 곳(2026-12-10): 예전에는 `$(…)`로 메뉴의 출력을 읽는 동안 아무 자식도 거두지 않아, 메뉴에서 켰다가 끝난 파일 서버·터미널 셸이 메뉴가 끝날 때까지 좀비로 남았다.
 - 자동·LK로 들어온 메뉴는 10분 동안 아무 키도 누르지 않으면 끈다(파일 꺼내기·터미널을 켜 둔 동안은 세지 않는다). 배터리가 다 닳지 않게 한다.
-- 보통으로 다시 켤 때마다 misc의 `boot-recovery` 명령을 지운다. LK가 다시 복구로 켜지 않게 한다.
+- 보통으로 다시 켤 때마다 misc의 `boot-recovery` 명령을 지운다. 바뀐 곳(2026-12-11): 이 기기의 LK는 misc 명령을 읽지 않는다(기기에서 적어 두고 다시 켜도 보통 모드로 켜졌고, 명령도 그대로 남았다). 그러니 지우는 것은 순정 쪽이 남긴 명령을 치우는 일일 뿐이다.
+- 리눅스에서 복구 메뉴로 다시 켜려면 `systemctl reboot --reboot-argument=recovery`, LK fastboot로는 `--reboot-argument=bootloader`(2026-12-11, 이것이 든 부트 이미지부터). 커널의 `syscon-reboot-mode`가 워치독의 `NONRST_REG2`(0x1c00a000 + 0x24, 아래 4비트)에 2나 3을 쓰고, LK가 그 값으로 복구 모드(부팅 모드 2)나 fastboot로 켠다. 순정 안드로이드와 같은 길이다(장치 트리는 `kernel/tb375fc/dts/README.md`의 워치독 줄). 인자 없는 재부팅은 아무것도 쓰지 않는다. 데스크톱은 logind의 `SetRebootParameter`로 같은 인자를 줄 수 있다. LK가 읽은 값을 지우는지는 기기 확인 전이다.
 - 메뉴를 쓰지 않으려면 명령줄에 `buntos.recovery=0`을 준다. 그러면 예전처럼 셸로 남는다.
 - 메뉴가 쓰는 키 장치는 `evdev` 모듈이 만든다(`initramfs/modules.list`). 커널 설정에서 내장이면 넣지 않는다.
 

@@ -2470,10 +2470,33 @@
 			status = "disabled";
 		};
 
-		/* TOPRGU, already running when the bootloader hands over */
+		/*
+		 * TOPRGU, already running when the bootloader hands over.
+		 *
+		 * Changed 2026-12-11: syscon, simple-mfd and the reboot-mode
+		 * child are back, as in the stock tree. LK reads the boot mode
+		 * from NONRST_REG2 (offset 0x24, kept across a watchdog reset),
+		 * not from the bootloader_message in misc: a "boot-recovery"
+		 * written there was neither read nor cleared on the device. So
+		 * "reboot recovery" has to go through this register. Only the
+		 * two modes Linux needs are listed; the stock tree also has
+		 * charger (1), dm-verity-dev-corrupt (4), kpoc (5),
+		 * ddr-reserve (6), meta (7) and rpmbpk (8), which ask LK for
+		 * factory or key provisioning paths and are left out on purpose.
+		 * The mainline binding does not describe this yet.
+		 */
 		watchdog: watchdog@1c00a000 {
-			compatible = "mediatek,mt6897-wdt", "mediatek,mt6589-wdt";
+			compatible = "mediatek,mt6897-wdt", "mediatek,mt6589-wdt",
+				     "syscon", "simple-mfd";
 			reg = <0 0x1c00a000 0 0x100>;
+
+			reboot-mode {
+				compatible = "syscon-reboot-mode";
+				offset = <0x24>;
+				mask = <0x0f>;
+				mode-recovery = <2>;
+				mode-bootloader = <3>;
+			};
 		};
 
 		/* Bus protection registers, disabled like ifr_bus */

@@ -185,7 +185,9 @@ prev_kernel_dir() {
 	echo "$d"
 }
 
-# 다시 켜기 전에: LK가 복구 모드로 켜게 한 misc의 boot-recovery를 지운다(남아 있으면 LK가 계속 복구로 켠다)
+# 다시 켜기 전에: misc의 boot-recovery를 지운다.
+# 바뀐 곳(2026-12-11): 이 기기의 LK는 misc 명령을 읽지 않고 워치독의 NONRST_REG2로 복구 모드를 정한다(기기 시험).
+# 그래서 이것은 순정 쪽이 남긴 명령을 치우는 일일 뿐, LK가 복구로 켜는 것을 막지는 않는다
 leave_recovery_mode() {
 	[ -n "$misc" ] && [ -e "$misc" ] || return 0
 	"$TOOL" clear-recovery "$misc" >/dev/null 2>&1 || say "could not clear the recovery command in $misc"
