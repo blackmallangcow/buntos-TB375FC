@@ -18,11 +18,14 @@
 # 옮기고 LK 트리의 메모리, 예약 영역(mblock-*), connsys·GPUEB 펌웨어 자리, 퓨즈 사본을 넣어 그 사본으로 켠다(tb375fc_merge_lk).
 # 값을 모두 먼저 맞춰 보고, 하나라도 맞지 않으면 내장 트리 그대로 켠다. 시험: tests/lk-merge-test.c, 굽기 전 확인 tests/merge-check.sh
 #
-# 바뀐 곳(2026-12-11): 보통 부팅(모드 0)이 아니면 LK가 펌웨어를 덜 올린다. 복구(2)에서는 connsys·GPUEB 둘 다,
-# 꺼진 채 충전(8·9)에서는 connsys를 올리지 않고 그 값과 예약 영역도 넣지 않는다. 그래서 복구 모드는 합치기에 실패해
+# 바뀐 곳(2026-12-11): 보통 부팅(모드 0)이 아니면 LK가 펌웨어를 덜 올린다. 복구(2)에서는 connsys를 올리지 않고
+# 그 값과 예약 영역도 넣지 않는다(꺼진 채 충전 8·9도 connsys를 올리지 않는다). 그래서 복구 모드는 합치기에 실패해
 # 다른 기기에서도 이 기기의 메모리·예약 영역·퓨즈 사본으로 켜졌다(#380 기기 시험). 이제 그런 모드에서는 LK가 넣은
 # 메모리·예약 영역·퓨즈 사본은 합치고, LK가 비운 묶음(connsys 또는 GPUEB)은 그것을 쓰는 노드를 꺼서 내장 값이 더는
 # 잡혀 있지 않은 메모리를 가리키지 않게 한다. 보통 부팅이나 모드를 모를 때는 예전처럼 모든 값이 있어야 합친다.
+# 바뀐 곳(2026-12-11, #381 기기 시험): 복구 모드의 실제 LK 트리는 connsys emi-addr을 지우지 않고 순정 트리의
+# 4바이트 0으로 남겼다(8바이트만 받던 #381은 -15로 물러났다). 4바이트 0도 "비움"으로 본다. GPUEB 값과 그 예약 영역은
+# 복구 모드에서도 LK가 채웠다.
 import os
 import sys
 t = sys.argv[1]; dtb = sys.argv[2]
@@ -205,9 +208,11 @@ late_initcall(tb375fc_lk_fdt_init);
  * fit the built-in tree is used as it is, as before. The copy is not __initdata because
  * /sys/firmware/fdt reads it after boot. Its size is the built-in tree's plus 64 KiB.
  *
- * Changed 2026-12-11: outside normal boot (mode 0) LK starts less firmware. In recovery (2) it
- * starts neither connsys nor GPUEB, in power-off charging (8, 9) no connsys, and it then leaves
- * their values out (or zero) and does not carve out their memory. The rest still fits this
+ * Changed 2026-12-11: outside normal boot (mode 0) LK starts less firmware. In recovery (2) and
+ * power-off charging (8, 9) it starts no connsys, and then leaves its values out or zero (in
+ * recovery the stock tree's one-cell 0 emi-addr and no wifi memory-region, seen on #381) and
+ * does not carve out its memory. GPUEB was filled in even in recovery on the reference tablet;
+ * a mode that leaves it empty is handled the same way. The rest still fits this
  * device, so memory, carve-outs and the fuse copy are merged, and whatever uses a group LK left
  * empty is turned off: its built-in values point at memory this tree no longer reserves. Such a
  * group goes back to the board tree's values (emi-addr 0, no GPUEB memory, no wifi
@@ -269,8 +274,8 @@ static int __init tb375fc_carveout_name(char *out, int size, const char *lk_name
 
 /*
  * Changed 2026-12-11: an 8-byte value LK fills in for firmware it started. 1 when it is there
- * and not zero, 0 when it, its node or its value is missing (LK did not start that firmware),
- * -FDT_ERR_BADVALUE when it has another length.
+ * and not zero, 0 when it, its node or its value is missing or zero (LK did not start that
+ * firmware), -FDT_ERR_BADVALUE for any other length or a non-zero one-cell value.
  */
 static int __init tb375fc_lk_u64(const void *fdt, int node, const char *name, const void **v)
 {
@@ -278,6 +283,9 @@ static int __init tb375fc_lk_u64(const void *fdt, int node, const char *name, co
 
 	*v = node < 0 ? NULL : fdt_getprop(fdt, node, name, &len);
 	if (!*v)
+		return 0;
+	/* Changed 2026-12-11 (#381 in recovery): LK leaves the stock tree's one-cell 0 in place */
+	if (len == 4 && !fdt32_ld(*v))
 		return 0;
 	if (len != 8)
 		return -FDT_ERR_BADVALUE;
