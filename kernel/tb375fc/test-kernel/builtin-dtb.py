@@ -643,10 +643,12 @@ assert new1.count('@FDT_SIZE@') == 1
 new1 = new1.replace('@FDT_SIZE@', hex(fdt_size))
 assert s.count(old1) == 1 and s.count(old2) == 1 and s.count(inc) == 1
 # 바뀐 곳(2026-12-09): LK 트리를 내놓는 데 crc32, kobject, sysfs를 더 쓴다
-# 바뀐 곳(2026-12-11): 합치지 못하면 PSCI로 다시 켠다(arm-smccc, psci. setup.c가 psci.h를 이미 넣지만 기대지 않는다)
+# 바뀐 곳(2026-12-11): 합치지 못하면 PSCI로 다시 켠다(arm-smccc, psci). PSCI_0_2_FN_SYSTEM_RESET은 uapi/linux/psci.h에 있고
+# 7.2의 linux/psci.h는 그 헤더를 넣지 않는다. 처음(912a2f2)에는 linux/psci.h만 넣어 맥 빌드에서 setup.c가 컴파일되지 않았다
+# (단위 시험은 kshim.h가 상수를 따로 정의해 못 봤다. 이제 tests/run.sh가 넣은 코드가 쓰는 이름마다 헤더를 본다)
 s = s.replace(inc, inc + '#include <linux/arm-smccc.h>\n#include <linux/crc32.h>\n#include <linux/ctype.h>\n#include <linux/io.h>\n'
               '#include <linux/kobject.h>\n#include <linux/libfdt.h>\n#include <linux/psci.h>\n#include <linux/sysfs.h>\n'
-              '#include <linux/unaligned.h>\n')
+              '#include <linux/unaligned.h>\n#include <uapi/linux/psci.h>\n')
 s = s.replace(old1, new1).replace(old2, new2)
 open(p, 'w').write(s)
 # REUSE-IgnoreStart
