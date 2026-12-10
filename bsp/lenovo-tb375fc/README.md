@@ -220,7 +220,6 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initra
 - initramfs의 PID 1은 메뉴를 배경으로 띄우고 `wait`로 기다린다(메뉴가 낸 낱말은 `/run/buntos/recovery.word`). 바뀐 곳(2026-12-10): 예전에는 `$(…)`로 메뉴의 출력을 읽는 동안 아무 자식도 거두지 않아, 메뉴에서 켰다가 끝난 파일 서버·터미널 셸이 메뉴가 끝날 때까지 좀비로 남았다.
 - 자동·LK로 들어온 메뉴는 10분 동안 아무 키도 누르지 않으면 끈다(파일 꺼내기·터미널을 켜 둔 동안은 세지 않는다). 배터리가 다 닳지 않게 한다.
 - 보통으로 다시 켤 때마다 misc의 `boot-recovery` 명령을 지운다. LK가 다시 복구로 켜지 않게 한다.
-- 리눅스에서 복구 메뉴로 다시 켜려면 `systemctl reboot --reboot-argument=recovery`(2026-12-11). systemd가 다시 켜기 직전에 부르는 훅(`mkosi.extra/usr/lib/systemd/system-shutdown/buntos-recovery-reboot`)이 misc 맨 앞에 `boot-recovery`를 적고, LK가 그것을 보고 복구 모드로 켜 `bootloader`로 들어온다(LK가 이 명령을 듣는지는 기기 확인 전). 인자가 다르거나 끄기면 아무것도 하지 않고, 0x800에 A/B `bootloader_control`이 없는 misc에는 쓰지 않는다. 데스크톱은 logind의 `SetRebootParameter`로 같은 인자를 줄 수 있다. 커널에는 reboot-mode 드라이버가 없어 인자를 커널이 따로 쓰지 않는다. 메뉴에서 아무것도 고르지 않아 10분 뒤 꺼지면 명령이 남아, 다음에 켤 때도 복구 메뉴가 뜬다. 시험은 `bsp/lenovo-tb375fc/slot/test.sh`(가짜 misc, 메뉴 도구의 `clear-recovery`가 지우는지까지)
 - 메뉴를 쓰지 않으려면 명령줄에 `buntos.recovery=0`을 준다. 그러면 예전처럼 셸로 남는다.
 - 메뉴가 쓰는 키 장치는 `evdev` 모듈이 만든다(`initramfs/modules.list`). 커널 설정에서 내장이면 넣지 않는다.
 
