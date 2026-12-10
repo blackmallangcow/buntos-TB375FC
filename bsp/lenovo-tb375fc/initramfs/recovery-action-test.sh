@@ -334,7 +334,12 @@ shell, action, state = sys.argv[1].split(), sys.argv[2], sys.argv[3]
 master, slave = os.openpty()
 tty = os.ttyname(slave)
 os.close(slave)
-env = dict(os.environ, BUNTOS_RECOVERY_TTY=tty, BUNTOS_RECOVERY_UDC_STATE=state)
+# 바뀐 곳(2026-12-10): 셸이 환경 파일을 한 번만 읽는지 본다. 로그인 셸이면 $HOME/.profile도 읽어 표시가 두 번 나온다
+home = os.path.join(os.path.dirname(state), "home")
+os.makedirs(home, exist_ok=True)
+for f in (os.path.join(home, ".profile"), os.path.join(home, "env")):
+    open(f, "w").write("echo PROFILE-READ\n")
+env = dict(os.environ, BUNTOS_RECOVERY_TTY=tty, BUNTOS_RECOVERY_UDC_STATE=state, HOME=home, ENV=os.path.join(home, "env"))
 def holders():
     n = 0
     for fd in glob.glob("/proc/[0-9]*/fd/*"):
@@ -356,6 +361,7 @@ while time.time() < end and b"hi-42" not in out:
     if select.select([master], [], [], 0.3)[0]:
         out += os.read(master, 4096)
 print("answer", int(b"hi-42" in out))
+print("profiles", out.count(b"PROFILE-READ"))
 subprocess.run(shell + [action, "terminal-stop"], env=env, capture_output=True)
 time.sleep(1.5)
 print("after", holders())
@@ -363,6 +369,7 @@ EOF
 )
 	check "terminal: 호스트가 붙기 전에는 tty를 열지 않는다" 'printf "%s\n" "$term" | grep -qx "start 0 next=hold" && printf "%s\n" "$term" | grep -qx "before 0"'
 	check "terminal: 붙으면 셸이 답한다" 'printf "%s\n" "$term" | grep -qx "answer 1"'
+	check "terminal: 환경 파일을 한 번만 읽는다" 'printf "%s\n" "$term" | grep -qx "profiles 1"'
 	check "terminal-stop: 셸을 닫는다" 'printf "%s\n" "$term" | grep -qx "after 0"'
 	act factory
 	check "factory는 아직 없다" '[ $rc != 0 ] && [[ $err == "factory reset needs the images/ layout"* ]]'
