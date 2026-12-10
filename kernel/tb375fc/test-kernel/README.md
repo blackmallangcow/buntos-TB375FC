@@ -72,6 +72,16 @@ ssh root@172.16.42.1 cat /tmp/lk-private.dtsi | diff .handoff/tb375fc-test-kerne
 
 `/tmp/lk-private.dtsi`에는 퓨즈 사본이 있으니 맞댄 뒤 기기에서 지운다.
 
+## LK 값 합치기
+
+2026-12-10부터 커널은 내장 트리의 쓰기 가능한 사본에 LK 트리의 기기 값을 옮겨 그 사본으로 켠다(설치기·복구 설계안 3.1절 (2), `builtin-dtb.py`의 `tb375fc_merge_lk`). 옮기는 것은 `gen_dts.py`가 기준 기기에서 읽어 시험 dts에 박은 값과 같다: 메모리(`device_type = "memory"`의 `reg`), `/reserved-memory`의 LK 예약 영역(보드 dts에 있는 `mblock-14-framebuffer`·`mblock-2-pstore`와 `reg`가 16바이트가 아닌 것은 빼고, 이름은 `gen_dts.py`처럼 바꾼다), `/consys@18000000`의 `emi-addr`, `/soc/gpueb@13c00000`의 `gpueb_mem_addr`·`gpueb_mem_size`, `/chosen`의 `atag,devinfo`. 내장 트리의 `mblock-*` 노드는 지우고 LK 것으로 바꾸며, wifi가 가리키는 자리는 내장 트리의 phandle을 그대로 쓴다.
+
+- 모두 아니면 아무것도: 값을 모두 먼저 읽고 맞는지 본 뒤에 사본을 고친다. 하나라도 없거나 길이가 틀리거나 사본(내장 트리 + 64 KiB)에 안 들어가면 내장 트리를 그대로 쓴다. 지금까지와 같은 동작이다.
+- 커널 기록: 합쳤으면 `buntos: the bootloader's memory, N carve-outs, connsys, GPUEB and fuse values are in the tree`, 못 합쳤으면 `buntos: the built-in tree is used as it is: …`와 까닭.
+- 기준 기기(지금 태블릿)에서는 합친 트리가 내장 트리와 같아야 한다. 굽기 전에 맥에서 `tests/merge-check.sh <test.dtb> <lk_fdt 사본>`으로 커널과 같은 코드를 돌려 본다. 다른 줄이 없으면 0으로 끝난다. 퓨즈 사본은 값을 보이지 않고 같은지만 말한다.
+- 구운 뒤에는 기기의 `/sys/firmware/fdt`가 합친 트리다. `dtc -I dtb -O dts -s`로 풀어 `test.dtb`와 맞댄다.
+- 시험 dts의 기기 값과 `lk-private.dtsi`는 아직 남긴다. 합치기가 실패할 때 지금처럼 켜지게 하는 예비다. 빼는 것은 기기에서 합치기를 확인한 뒤에 정한다.
+
 ## 기록 읽기
 
 명령줄의 `buntos.autoreboot=15`가 따뜻한 재부팅을 반복하게 한다. 재시도를 다 쓰면 LK가 `_a`로 돌아가고, 안드로이드에서 root로 `/sys/fs/pstore/console-ramoops-0`을 읽으면 마지막 부팅의 기록 전체가 나온다. 전원 + 볼륨 올림으로 리셋하면 pstore가 비어 있다. `expdb` 앞에 LK의 kedump가 남아 있으면 부팅마다 옛 기록을 되살리므로 지워야 한다(실측 보고서 7절).

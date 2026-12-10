@@ -11,6 +11,7 @@
 #define KSHIM_H
 
 #include <ctype.h>
+#include <stdbool.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -36,14 +37,17 @@ typedef uint64_t phys_addr_t;
 #define PAGE_KERNEL 0
 #define MEMREMAP_WB 1
 #define MAX_FDT_SIZE (2 * 1024 * 1024)
+#define __aligned(x) __attribute__((aligned(x)))
 
 #define SHIM_RAM_BASE 0x40000000ULL
 #define SHIM_RAM_SIZE (8u << 20)
 /* 물리 주소의 정렬이 배열 안 위치의 정렬과 같도록 쪽 크기로 맞춘다 */
 static u8 shim_ram[SHIM_RAM_SIZE] __attribute__((aligned(4096)));
 
-static int shim_warns;
+static int shim_warns, shim_infos;
 #define pr_warn(...) (shim_warns++, printf("    pr_warn: " __VA_ARGS__))
+/* 바뀐 곳(2026-12-10): LK 값 합치기가 성공을 알린다 */
+#define pr_info(...) (shim_infos++, printf("    pr_info: " __VA_ARGS__))
 
 /* late_initcall(fn): 시험이 직접 부르도록 함수 포인터만 남긴다 */
 #define late_initcall(fn) static int (*const shim_late_initcall)(void) = fn
@@ -60,6 +64,17 @@ static inline u32 get_unaligned_le32(const void *p)
 	const u8 *b = p;
 
 	return b[0] | b[1] << 8 | b[2] << 16 | (u32)b[3] << 24;
+}
+
+/* include/linux/unaligned.h의 get_unaligned_be64 (LK 값 합치기가 예약 영역의 주소를 읽는다) */
+static inline u64 get_unaligned_be64(const void *p)
+{
+	const u8 *b = p;
+	u64 v = 0;
+
+	for (int i = 0; i < 8; i++)
+		v = v << 8 | b[i];
+	return v;
 }
 
 /* lib/string.c의 strnstr: s1의 앞 len바이트 안에서 s2를 찾는다 */

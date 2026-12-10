@@ -6,7 +6,7 @@
 # 1) 부트 프로필(profile.sh): 개발용이 옛 내장 명령줄(+ buntos.usbshell=1)과 같은지, 출시용이 개발용에서 개발용 낱말만 뺀 것인지,
 #    잘못된 프로필(개발용 낱말, 빠진 root=, 따옴표, 너무 긴 줄, 모르는 이름)을 막는지, fdtput으로 넣고 읽으면 같은지
 # 2) builtin-dtb.py: 커널 작업 트리의 setup.c 사본에 적용되는지 보고, 넣은 C 코드만 떠서 커널 함수 흉내(kshim.h)와
-#    작업 트리의 libfdt로 컴파일해 lk-fdt-test.c의 경계 조건을 돌린다
+#    작업 트리의 libfdt로 컴파일해 lk-fdt-test.c의 경계 조건을 돌린다. LK 값 합치기는 lk-merge-test.c(2026-12-10)
 # 3) 빌드 번호(../../buildno.sh): 첫 번호, 커널 링크 횟수 이어 세기, 깨진 파일, 상한, build-test.sh가 쓰는 읽기 길
 # 4) build.sh와 빌드 번호(통합): 가짜 make로 kernel·dtbs·config가 넘기는 LOCALVERSION·KBUILD_BUILD_VERSION을 본다
 # 사용법: tests/run.sh [커널 작업 트리]   (기본 ${BUNTOS_BUILD_DIR:-~/buntos-build}/tb375fc/linux-7.2.12-tb375fc)
@@ -92,10 +92,21 @@ else
 		lf=$T/scripts/dtc/libfdt
 		if cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter -Wno-sign-compare \
 			-fsanitize=address,undefined -fno-sanitize-recover=all -g -I "$work" -I "$here" -I "$lf" \
-			"$here/lk-fdt-test.c" "$lf"/fdt.c "$lf"/fdt_ro.c "$lf"/fdt_sw.c "$lf"/fdt_rw.c "$lf"/fdt_wip.c "$lf"/fdt_strerror.c \
+			"$here/lk-fdt-test.c" "$lf"/fdt.c "$lf"/fdt_ro.c "$lf"/fdt_sw.c "$lf"/fdt_rw.c "$lf"/fdt_wip.c "$lf"/fdt_strerror.c "$lf"/fdt_empty_tree.c \
 			-o "$work/lk-fdt-test" 2>"$work/cc.log"; then
 			ok "넣은 코드가 흉내 함수와 함께 컴파일된다 (-Wall -Wextra -Werror, ASan·UBSan)"
 			if "$work/lk-fdt-test"; then ok "lk-fdt-test"; else bad "lk-fdt-test"; fi
+		else
+			bad "컴파일 실패"
+			sed 's/^/    /' "$work/cc.log" | head -40
+		fi
+		# 바뀐 곳(2026-12-10): LK 값 합치기(tb375fc_merge_lk)의 시험. 같은 떠 낸 코드를 따로 컴파일한다
+		if cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter -Wno-sign-compare \
+			-fsanitize=address,undefined -fno-sanitize-recover=all -g -I "$work" -I "$here" -I "$lf" \
+			"$here/lk-merge-test.c" "$lf"/fdt.c "$lf"/fdt_ro.c "$lf"/fdt_sw.c "$lf"/fdt_rw.c "$lf"/fdt_wip.c "$lf"/fdt_strerror.c "$lf"/fdt_empty_tree.c \
+			-o "$work/lk-merge-test" 2>"$work/cc.log"; then
+			ok "합치기 코드가 흉내 함수와 함께 컴파일된다 (-Wall -Wextra -Werror, ASan·UBSan)"
+			if "$work/lk-merge-test"; then ok "lk-merge-test"; else bad "lk-merge-test"; fi
 		else
 			bad "컴파일 실패"
 			sed 's/^/    /' "$work/cc.log" | head -40
