@@ -298,6 +298,47 @@ for run in "${runs[@]}"; do
 	fresh
 	act terminal
 	check "ttyGS0이 없으면 실패한다" '[ $rc != 0 ] && [ "$err" = "no /dev/ttyGS0" ]'
+
+	# 바뀐 곳(2026-12-10): 터미널은 호스트가 가젯을 설정(configured)한 뒤에 tty를 연다. ttyGS0 대신 pty를 쓴다
+	fresh
+	term=$(env BUNTOS_RECOVERY_RUN="$work/run" BUNTOS_RECOVERY_GADGET="$work/gadget" BUNTOS_RECOVERY_CMDLINE="$work/cmdline" \
+		BUNTOS_RECOVERY_BOOTCONF="$lib" BUNTOS_RECOVERY_KMSG=/dev/null BUNTOS_RECOVERY_MISC="$work/misc" \
+		BUNTOS_RECOVERY_PATH="$path" python3 -I - "$shell" "$action" "$work/udc-state" <<'EOF'
+import glob, os, select, subprocess, sys, time
+shell, action, state = sys.argv[1].split(), sys.argv[2], sys.argv[3]
+master, slave = os.openpty()
+tty = os.ttyname(slave)
+os.close(slave)
+env = dict(os.environ, BUNTOS_RECOVERY_TTY=tty, BUNTOS_RECOVERY_UDC_STATE=state)
+def holders():
+    n = 0
+    for fd in glob.glob("/proc/[0-9]*/fd/*"):
+        try:
+            n += os.readlink(fd) == tty and not fd.startswith(f"/proc/{os.getpid()}/")
+        except OSError:
+            pass
+    return n
+open(state, "w").write("not attached\n")
+r = subprocess.run(shell + [action, "terminal"], env=env, capture_output=True, text=True)
+print("start", r.returncode, r.stdout.strip())
+time.sleep(2.5)
+print("before", holders())
+open(state, "w").write("configured\n")
+time.sleep(2.5)
+os.write(master, b"echo hi-$((40 + 2))\n")
+out, end = b"", time.time() + 3
+while time.time() < end and b"hi-42" not in out:
+    if select.select([master], [], [], 0.3)[0]:
+        out += os.read(master, 4096)
+print("answer", int(b"hi-42" in out))
+subprocess.run(shell + [action, "terminal-stop"], env=env, capture_output=True)
+time.sleep(1.5)
+print("after", holders())
+EOF
+)
+	check "terminal: 호스트가 붙기 전에는 tty를 열지 않는다" 'printf "%s\n" "$term" | grep -qx "start 0 next=hold" && printf "%s\n" "$term" | grep -qx "before 0"'
+	check "terminal: 붙으면 셸이 답한다" 'printf "%s\n" "$term" | grep -qx "answer 1"'
+	check "terminal-stop: 셸을 닫는다" 'printf "%s\n" "$term" | grep -qx "after 0"'
 	act factory
 	check "factory는 아직 없다" '[ $rc != 0 ] && [[ $err == "factory reset needs the images/ layout"* ]]'
 	act bogus

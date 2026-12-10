@@ -403,8 +403,17 @@ do_terminal() {
 	}
 	"$GADGET" "$model recovery" >/dev/null 2>&1 || die "the USB gadget did not come up"
 	[ -c "$tty" ] || die "no $tty"
-	# 셸이 끝나면 다시 띄운다. setsid -c로 ttyGS0이 셸의 제어 터미널이 되어 Ctrl-C가 듣는다
-	setsid sh -c "while :; do setsid -c sh -l <$tty >$tty 2>&1; sleep 1; done" </dev/null >/dev/null 2>&1 &
+	# 셸이 끝나면 다시 띄운다. setsid -c로 ttyGS0이 셸의 제어 터미널이 되어 Ctrl-C가 듣는다.
+	# 바뀐 곳(2026-12-10): 호스트가 가젯을 설정(configured)한 뒤에 ttyGS0을 연다. 가젯을 막 만든 0.014초 뒤, 맥이 붙기 전에
+	# 연 첫 셸은 끝나지 않고 살아 있었는데도 글자가 오가지 않았고, 이미 붙은 뒤에 연 두 번째 셸은 곧바로 됐다(#377 기기 시험).
+	# 케이블을 뽑으면 셸이 끝나고, 다시 꽂아 설정될 때까지 1초마다 본다
+	local state="${BUNTOS_RECOVERY_UDC_STATE:-/sys/class/udc/$(cat /sys/kernel/config/usb_gadget/buntos/UDC 2>/dev/null)/state}"
+	# shellcheck disable=SC2016 # $1, $2는 안쪽 sh가 푼다
+	setsid sh -c 'while :; do
+		until grep -qx configured "$1" 2>/dev/null; do sleep 1; done
+		setsid -c sh -l <"$2" >"$2" 2>&1
+		sleep 1
+	done' sh "$state" "$tty" </dev/null >/dev/null 2>&1 &
 	echo $! >"$RUN/terminal.pid"
 	say "terminal: shell on $tty"
 	echo next=hold
