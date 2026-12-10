@@ -46,7 +46,7 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 
 잠든 동안 충전: 충전기가 꽂혀 있으면 잠자기가 `libexec/buntos/charge-sleep`으로 간다(`systemd-suspend.service.d/50-buntos-charge-sleep.conf`). 순정처럼 RTC 알람으로 10초마다 화면 없이 깨어, 충전 드라이버가 온도와 전압을 다시 보고 깨어 있을 때와 같이 충전하게 한 뒤 다시 잠든다(패치 0205~0208). 차지 펌프가 도는 동안은 잠들지 않고 화면만 끈 채 깨어 있다. 키, 덮개, 충전기 뽑기에 끝나고, 기록은 `/var/log/buntos-charge/sleep.log`에 남는다. `charge-guard`의 30초 타이머는 잠든 시간을 세지 않으므로, `buntos-charge.service`가 도는 동안은 `charge-sleep`이 세 번 깰 때마다(30초) `charge-guard check`로 한 번 보게 한다. 충전기가 없으면 예전과 같은 잠자기다.
 
-Wi-Fi, 소리, 충전, 비디오는 `multi-user.target` 앞이라, 적재에서 멈추면 슬롯의 재시도가 줄어 안드로이드로 돌아갈 길이 남는다(`buntos-slot-keep.service`). 덮개를 닫은 채 켜 비디오를 `buntos-video-late`로 넘긴 부팅은 디코더 적재를 기다리지 않고 성공으로 표시된다.
+Wi-Fi, 소리, 충전, 비디오는 `multi-user.target` 앞이라, 적재에서 멈추면 슬롯의 재시도가 줄어 안드로이드로 돌아갈 길이 남는다(`buntos-slot-keep.service`). LK는 슬롯 b로 켤 때마다 재시도를 줄이므로(LK 부팅 메뉴와 fastboot로 들어갈 때도 준다), 꺼진 채 충전 부팅도 충전 화면을 띄운 뒤 `buntos-slot-keep.service`를 부르고, 복구 메뉴가 돌고 끝난 부팅은 initramfs가 `recovery-action keep-slot`으로 되돌린다. 바뀐 곳(2026-12-10): 전에는 이 두 부팅이 재시도를 줄이기만 해, 시험하며 충전·복구·fastboot를 이어서 거치자 `_b`가 1까지 내려갔다. 덮개를 닫은 채 켜 비디오를 `buntos-video-late`로 넘긴 부팅은 디코더 적재를 기다리지 않고 성공으로 표시된다.
 
 LK의 덤프: 순정 LK는 패닉이나 워치독 뒤에 pstore 자리와 하드웨어 상태를 `expdb` 파티션 앞에 적고, 그 뒤의 모든 부팅에서 그 사본을 pstore 자리에 덮는다. 남겨 두면 직전 부팅의 커널 기록(`console-ramoops-0`)이 넘어오지 않으므로, `buntos-kedump-clear.service`(`libexec/buntos/kedump-clear`)가 부팅 때 덤프를 `/var/lib/buntos/kedump`에 gzip으로 보관하고(새것 둘, root만 읽는다) 머리를 0으로 한다. 덤프에는 장치 트리와 메모리 조각이 들어 있으니 밖에 올리지 않는다.
 

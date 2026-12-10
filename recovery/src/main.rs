@@ -6,7 +6,7 @@
 //! - `menu`: 화면(DRM)과 키(evdev)를 잡고 메뉴를 띄운다. 디스크 일은 recovery-action(셸)에 맡긴다.
 //!   끝나면 init이 할 일을 표준 출력 한 낱말(boot, reboot, poweroff)로 알린다. 화면이나 키를 열지 못하면
 //!   1로 끝나고, init은 예전 셸 복구로 넘어간다.
-//! - `keys-held`, `snapshot`, `slot`, `clear-recovery`, `share`: recovery-action이 부르는 도구.
+//! - `keys-held`, `snapshot`, `slot`, `slot-keep`, `clear-recovery`, `share`: recovery-action이 부르는 도구.
 //!   initramfs에는 btrfs-progs도, HTTP 서버도 없다.
 //! - `preview`: 화면을 PNG로 그린다(문서, 시안 맞대기, QEMU 화면과 맞대기). `--facts`는 probe와 같은 꼴의 사실 파일이다
 
@@ -35,6 +35,7 @@ usage: buntos-recovery menu --entry auto|manual|bootloader [--action PATH]
        buntos-recovery keys-held
        buntos-recovery snapshot SRC DSTDIR NAME [--rw]
        buntos-recovery slot MISC a|b
+       buntos-recovery slot-keep MISC
        buntos-recovery clear-recovery MISC
        buntos-recovery share DIR [--listen ADDR] [--model NAME]
        buntos-recovery preview SCREEN OUT.png [WxH] [--facts FILE]";
@@ -66,6 +67,7 @@ fn main() -> ExitCode {
                 .map_err(|e| format!("snapshot: {e}"))
         }
         ["slot", misc, which] => set_slot(misc, which),
+        ["slot-keep", misc] => keep_slot(misc),
         ["clear-recovery", misc] => disk::clear_recovery_command(Path::new(misc)).map(|cleared| {
             if cleared {
                 println!("cleared");
@@ -117,6 +119,14 @@ fn set_slot(misc: &str, slot: &str) -> Result<(), String> {
     let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let before = disk::set_slot(Path::new(misc), s, disk::booted_slot(&cmdline))?;
     println!("before={}", ["a", "b"][before]);
+    Ok(())
+}
+
+/// buntOS 슬롯(_b)이 활성이면 남은 횟수를 7로 되돌린다. 되돌렸으면 "before=<횟수>"를 낸다
+fn keep_slot(misc: &str) -> Result<(), String> {
+    if let Some(old) = disk::keep_slot(Path::new(misc), 1)? {
+        println!("before={old}");
+    }
     Ok(())
 }
 

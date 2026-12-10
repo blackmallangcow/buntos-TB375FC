@@ -13,6 +13,7 @@ TB375FC initramfs의 복구 메뉴와 그것이 쓰는 작은 도구다(설치�
 | `keys-held` | 음량 아래 키가 눌려 있으면 0. 키 드라이버가 뜨기 전부터 눌려 있던 키도 커널이 알아야 한다: TB375FC의 음량 아래 키는 `mt6779-keypad`이고, 이 드라이버는 상태가 바뀔 때만 알려 켤 때부터 누른 키를 놓쳤다(2026-12-10 기기에서 세 번 안 뜸). 커널 패치 0274가 뜰 때 한 번 읽는다 | `/init`(손으로 들어가기) |
 | `snapshot SRC DSTDIR NAME [--rw]` | btrfs 스냅숏(`BTRFS_IOC_SNAP_CREATE_V2`). SRC가 서브볼륨이 아니면 멈춘다 | `recovery-action prev-system` |
 | `slot MISC a\|b` | misc의 `bootloader_control`(AOSP 꼴, 오프셋 0x800)에서 슬롯을 활성으로 한다. 우선순위 15, 시도 6, `successful_boot`는 그대로, 다른 슬롯으로 갈 때만 verity 표시를 지운다(AOSP `SetActiveBootSlot`과 같다) | `recovery-action android` |
+| `slot-keep MISC` | 슬롯 b가 활성이면 남은 횟수를 7로 되돌린다(`slot-keep`과 같은 일, 우선순위와 `successful_boot`는 그대로). 되돌렸으면 `before=<횟수>`를 낸다 | `recovery-action keep-slot`(init이 메뉴가 끝난 뒤) |
 | `clear-recovery MISC` | misc 맨 앞의 `boot-recovery` 명령을 지운다. 보통으로 다시 켤 때마다 부른다 | `recovery-action` |
 | `share DIR [--listen ADDR] [--model NAME]` | DIR을 읽기 전용 웹 목록으로 보인다(기본 `172.16.42.1:80`). 파일은 그대로, 폴더는 tar로 받는다 | `recovery-action export` |
 | `preview SCREEN OUT.png [WxH] [--facts FILE]` | 화면 하나를 PNG로 그린다. QEMU 시험이 이 그림과 화면을 픽셀까지 맞댄다 | 문서, `initramfs/test.sh` |

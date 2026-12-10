@@ -18,6 +18,7 @@
 #   export         루트를 읽기 전용으로 붙이고 USB 네트워크(http://172.16.42.1)에 홈 폴더를 보인다
 #   export-stop    그것을 끈다
 #   android        misc의 bootloader_control에서 슬롯 a를 활성으로 하고 다시 켠다
+#   keep-slot      슬롯 b가 활성이면 남은 부팅 횟수를 7로 되돌린다(init이 메뉴가 끝난 뒤에 부른다)
 #   terminal       USB 가젯을 띄우고 ttyGS0에 셸을 연다
 #   terminal-stop  그 셸을 닫는다
 #   factory        새 배치(images/)가 있어야 한다. 아직은 실패로 끝난다
@@ -379,6 +380,21 @@ do_android() {
 	echo next=reboot
 }
 
+# 바뀐 곳(2026-12-10): LK는 슬롯 b로 켤 때마다 남은 횟수를 줄이고, 되돌리는 것은 루트의 slot-keep(multi-user 뒤)뿐이다.
+# 복구 메뉴로 간 부팅은 거기까지 가지 않아 메뉴를 몇 번 열면 안드로이드로 넘어갈 수 있었다(기기에서 1까지 내려감).
+# 메뉴가 돌았으면 커널과 화면·키는 산 것이고, 안드로이드로 가는 길은 메뉴에 있다. 실패해도 메뉴 뒤의 일을 막지 않는다
+do_keep_slot() {
+	local out
+	[ -n "$misc" ] && [ -e "$misc" ] || return 0
+	out=$("$TOOL" slot-keep "$misc" 2>&1) || {
+		say "keep-slot: ${out:-failed}"
+		return 0
+	}
+	case $out in
+	before=*) say "keep-slot: slot b retries ${out#before=} -> 7" ;;
+	esac
+}
+
 do_terminal() {
 	local tty="${BUNTOS_RECOVERY_TTY:-/dev/ttyGS0}"
 	pid_alive "$RUN/terminal.pid" && {
@@ -416,8 +432,9 @@ prev-kernel) do_prev_kernel ;;
 export) do_export ;;
 export-stop) do_export_stop ;;
 android) do_android ;;
+keep-slot) do_keep_slot ;;
 terminal) do_terminal ;;
 terminal-stop) do_terminal_stop ;;
 factory) die "factory reset needs the images/ layout (not on this device yet)" ;;
-*) die "usage: recovery-action probe|retry|prev-system|prev-kernel|export|export-stop|android|terminal|terminal-stop" ;;
+*) die "usage: recovery-action probe|retry|prev-system|prev-kernel|export|export-stop|android|keep-slot|terminal|terminal-stop" ;;
 esac

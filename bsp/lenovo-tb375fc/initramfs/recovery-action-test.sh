@@ -88,6 +88,11 @@ print(("a" if (bc[12] & 15) >= (bc[14] & 15) else "b") + " " + (b[:13].decode(er
 EOF
 }
 
+# 슬롯 b의 남은 횟수(비트 4~6)
+b_tries() {
+	python3 -I -c 'import sys; print((open(sys.argv[1], "rb").read()[0x80e] >> 4) & 7)' "$1"
+}
+
 # 경우마다 새 디스크
 fresh() {
 	local t=$work/top r
@@ -245,6 +250,18 @@ for run in "${runs[@]}"; do
 	head -c 2048 /dev/zero >"$work/misc"
 	act android
 	check "bootloader_control이 없으면 실패한다" '[ $rc != 0 ] && [ "$err" = "cannot make slot a active" ]'
+
+	# 바뀐 곳(2026-12-10): 메뉴를 띄우기 전에 슬롯 b의 남은 횟수를 되돌린다(make_misc의 _b는 6회)
+	fresh
+	act keep-slot
+	check "keep-slot: 슬롯 b의 남은 횟수를 7로 되돌린다" '[ $rc = 0 ] && [ -z "$out" ] && [ "$(b_tries "$work/misc")" = 7 ]'
+	check "keep-slot: 활성 슬롯과 맨 앞 명령 칸은 그대로" '[ "$(misc_state "$work/misc")" = "b boot-recovery" ]'
+	act android
+	act keep-slot
+	check "keep-slot: 슬롯 a가 활성이면 건드리지 않는다" '[ $rc = 0 ] && [ "$(b_tries "$work/misc")" = 7 ] && [ "$(misc_state "$work/misc")" = "a -" ]'
+	head -c 2048 /dev/zero >"$work/misc"
+	act keep-slot
+	check "keep-slot: bootloader_control이 없어도 메뉴를 막지 않는다" '[ $rc = 0 ] && [ -z "$out" ]'
 
 	fresh
 	act export

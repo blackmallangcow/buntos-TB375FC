@@ -93,6 +93,8 @@ pub fn is_subvolume(p: &Path) -> bool {
 
 /// misc 안 bootloader_control의 자리(AOSP bootloader_message_ab의 slot_suffix 칸)
 pub const BOOT_CTRL_OFFSET: u64 = 0x800;
+/// 남은 횟수 칸(3비트)의 최대값. slot-keep도 이 값으로 되돌린다
+pub const MAX_TRIES: u8 = 7;
 
 /// 32바이트 bootloader_control. 슬롯 정보는 12바이트부터 두 바이트씩: 비트 0~3 우선순위, 4~6 남은 횟수,
 /// 7 successful_boot (AOSP boot_control_definition.h, slot-keep과 같다)
@@ -127,6 +129,29 @@ impl BootControl {
         usize::from(self.priority(1) > self.priority(0))
     }
 
+    /// 남은 횟수(0~7). LK가 그 슬롯으로 켤 때마다 줄이고, 0이 되면 다른 슬롯으로 간다
+    pub fn tries(&self, slot: usize) -> u8 {
+        (self.0[12 + 2 * slot] >> 4) & 7
+    }
+
+    /// slot이 활성 슬롯이면 남은 횟수를 7로 되돌린다(slot-keep과 같은 일). 우선순위와 successful_boot는 그대로
+    /// 둔다. 바꿨으면 바꾸기 전 횟수, 활성 슬롯이 아니거나 이미 7이면 None
+    pub fn restore_tries(&mut self, slot: usize) -> Option<u8> {
+        let old = self.tries(slot);
+        if self.active() != slot || old == MAX_TRIES {
+            return None;
+        }
+        let i = 12 + 2 * slot;
+        self.0[i] = (self.0[i] & 0x8f) | (MAX_TRIES << 4);
+        self.update_crc();
+        Some(old)
+    }
+
+    fn update_crc(&mut self) {
+        let crc = crc32(&self.0[..28]);
+        self.0[28..32].copy_from_slice(&crc.to_le_bytes());
+    }
+
     /// AOSP libboot_control의 SetActiveBootSlot과 같다: 고른 슬롯은 우선순위 15, 남은 횟수 6(fastboot
     /// --set-active 뒤 기기에서 본 값과 같다). successful_boot는 그대로 둔다. verity_corrupted는 지금 켜진 슬롯이
     /// 아닌 쪽을 고를 때만 지운다. 다른 슬롯이 15면 14로 내린다. crc를 다시 계산한다
@@ -142,8 +167,7 @@ impl BootControl {
                 self.0[i] = (self.0[i] & 0xf0) | 14;
             }
         }
-        let crc = crc32(&self.0[..28]);
-        self.0[28..32].copy_from_slice(&crc.to_le_bytes());
+        self.update_crc();
     }
 }
 
@@ -159,12 +183,34 @@ fn open_misc(path: &Path) -> io::Result<File> {
 /// current는 지금 켜진 슬롯(androidboot.slot_suffix). 모르면 바꾸기 전 활성 슬롯으로 본다
 pub fn set_slot(misc: &Path, slot: usize, current: Option<usize>) -> Result<usize, String> {
     let f = open_misc(misc).map_err(|e| format!("{}: {e}", misc.display()))?;
+    let mut bc = read_boot_control(&f)?;
+    let before = bc.active();
+    bc.set_active(slot, current.unwrap_or(before));
+    write_boot_control(&f, &bc)?;
+    Ok(before)
+}
+
+/// slot이 활성 슬롯이면 남은 횟수를 7로 되돌리고 다시 읽어 맞는지 본다. 바꿨으면 바꾸기 전 횟수.
+/// 바뀐 곳(2026-12-10): 복구 메뉴처럼 루트의 slot-keep까지 가지 않는 부팅도 LK가 횟수를 줄여, 메뉴를 몇 번 열면
+/// 안드로이드로 넘어갈 수 있었다(기기에서 _b가 1까지 내려감). 메뉴가 뜨면 커널은 산 것이라 여기서 되돌린다
+pub fn keep_slot(misc: &Path, slot: usize) -> Result<Option<u8>, String> {
+    let f = open_misc(misc).map_err(|e| format!("{}: {e}", misc.display()))?;
+    let mut bc = read_boot_control(&f)?;
+    let Some(old) = bc.restore_tries(slot) else {
+        return Ok(None);
+    };
+    write_boot_control(&f, &bc)?;
+    Ok(Some(old))
+}
+
+fn read_boot_control(f: &File) -> Result<BootControl, String> {
     let mut b = [0u8; 32];
     f.read_exact_at(&mut b, BOOT_CTRL_OFFSET)
         .map_err(|e| format!("read bootloader_control: {e}"))?;
-    let mut bc = BootControl::parse(b)?;
-    let before = bc.active();
-    bc.set_active(slot, current.unwrap_or(before));
+    BootControl::parse(b)
+}
+
+fn write_boot_control(f: &File, bc: &BootControl) -> Result<(), String> {
     f.write_all_at(&bc.0, BOOT_CTRL_OFFSET)
         .map_err(|e| format!("write bootloader_control: {e}"))?;
     let mut back = [0u8; 32];
@@ -173,7 +219,7 @@ pub fn set_slot(misc: &Path, slot: usize, current: Option<usize>) -> Result<usiz
     if back != bc.0 {
         return Err("bootloader_control did not read back as written".into());
     }
-    Ok(before)
+    Ok(())
 }
 
 /// misc 맨 앞 bootloader_message의 command(32바이트)가 "boot-recovery"면 지운다. 지웠으면 true
@@ -324,6 +370,75 @@ mod tests {
         std::fs::write(&misc, [0u8; 100]).unwrap();
         assert!(set_slot(&misc, 0, None).is_err());
         assert!(clear_recovery_command(&misc).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 기기에서 2026-12-10에 본 꼴: _a 0x96(우선순위 6, 1회, 성공), _b는 우선순위 7에 남은 횟수 tries
+    fn device(tries: u8) -> [u8; 32] {
+        let mut b = sample();
+        b[12] = 0x96;
+        b[14] = 7 | (tries << 4);
+        let crc = crc32(&b[..28]);
+        b[28..32].copy_from_slice(&crc.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn restore_tries_only_on_the_active_slot() {
+        let mut bc = BootControl::parse(device(1)).unwrap();
+        assert_eq!(bc.restore_tries(0), None, "_a는 활성 슬롯이 아니다");
+        assert_eq!(bc.restore_tries(1), Some(1));
+        assert_eq!(bc.0[14], 0x77, "우선순위 7은 그대로, 횟수만 7");
+        assert_eq!(bc.0[12], 0x96, "_a는 건드리지 않는다");
+        assert_eq!(BootControl::parse(bc.0), Ok(bc), "crc를 다시 계산했다");
+        assert_eq!(bc.restore_tries(1), None, "이미 7이면 할 일이 없다");
+
+        // successful_boot는 그대로 둔다(세우면 LK가 횟수를 세지 않아 안드로이드로 돌아갈 길이 없어진다)
+        let mut b = device(0);
+        b[14] |= 0x80;
+        let crc = crc32(&b[..28]);
+        b[28..32].copy_from_slice(&crc.to_le_bytes());
+        let mut bc = BootControl::parse(b).unwrap();
+        assert_eq!(bc.restore_tries(1), Some(0));
+        assert_eq!(bc.0[14], 0xf7);
+
+        // 우선순위가 같으면 LK는 _a를 켠다: _b를 활성으로 보지 않는다
+        let mut b = device(3);
+        b[12] = (b[12] & 0xf0) | 7;
+        let crc = crc32(&b[..28]);
+        b[28..32].copy_from_slice(&crc.to_le_bytes());
+        let mut bc = BootControl::parse(b).unwrap();
+        assert_eq!(bc.restore_tries(1), None);
+    }
+
+    #[test]
+    fn keep_slot_on_a_misc_file() {
+        let dir = std::env::temp_dir().join(format!("buntos-keep-slot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let misc = dir.join("misc");
+        let mut img = vec![0u8; 0x1000];
+        img[0x800..0x820].copy_from_slice(&device(2));
+        std::fs::write(&misc, &img).unwrap();
+
+        assert_eq!(keep_slot(&misc, 1).unwrap(), Some(2));
+        let after = std::fs::read(&misc).unwrap();
+        assert_eq!(after.len(), 0x1000, "파일 크기는 그대로");
+        assert_eq!(
+            &after[..0x800],
+            &img[..0x800],
+            "bootloader_control 밖은 그대로"
+        );
+        assert_eq!(&after[0x820..], &img[0x820..]);
+        let bc = BootControl::parse(after[0x800..0x820].try_into().unwrap()).unwrap();
+        assert_eq!((bc.active(), bc.tries(1)), (1, 7));
+        assert_eq!(keep_slot(&misc, 1).unwrap(), None, "두 번째는 쓰지 않는다");
+
+        // 망가진 bootloader_control에는 쓰지 않는다
+        let mut bad = img.clone();
+        bad[0x81c] ^= 1;
+        std::fs::write(&misc, &bad).unwrap();
+        assert!(keep_slot(&misc, 1).is_err());
+        assert_eq!(std::fs::read(&misc).unwrap(), bad);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -432,6 +432,11 @@ recovery() {
 	printf 'root_dev=%s\nmodel=TB375FC\n' "$2" >/run/buntos/recovery.env
 	say "recovery: menu ($1)"
 	word=$("$RECOVERY" menu --entry "$1" 2>>/run/buntos/recovery.log)
+	# 바뀐 곳(2026-12-10): 메뉴가 돌고 끝난 부팅은 슬롯 b의 남은 횟수를 되돌린다(recovery-action keep-slot의 설명).
+	# 메뉴가 뜨지 못했으면 되돌리지 않는다. 그래야 화면도 못 띄우는 판이 되풀이될 때 LK가 안드로이드로 돌아간다
+	case $word in
+	boot | reboot | poweroff) /usr/libexec/buntos/recovery-action keep-slot 2>>/run/buntos/recovery.log ;;
+	esac
 	case $word in
 	boot)
 		say "recovery: nothing chosen, booting"
