@@ -296,14 +296,21 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def parse_int(value: str | None) -> int | None:
-    """getvar의 수(0x8000000 또는 10진). 비었거나 수가 아니면 None"""
+def parse_hex(value: str | None) -> int | None:
+    """getvar의 크기 값(max-download-size, partition-size). 비었거나 16진 수가 아니면 None.
+
+    fastboot의 크기는 16진이다. 이 기기의 LK는 max-download-size에는 0x를 붙이고(0x8000000) partition-size에는
+    붙이지 않는다(4000000). AOSP fastboot도 0x 없이 내는 부트로더 때문에 0x가 없으면 붙여 읽는다(fastboot/util.cpp의
+    fb_fix_numeric_var).
+    """
+    # 바뀐 곳(2026-12-10): 0x가 없으면 10진으로 읽어 LK의 partition-size:boot_b 4000000(64MiB)을 4,000,000바이트로
+    # 보고, 멀쩡한 기기에서 "모르는 배치"로 멈췄다(기기 실측). 크기 값은 늘 16진으로 읽는다
     if not value:
         return None
-    try:
-        return int(value, 16) if value.lower().startswith("0x") else int(value)
-    except ValueError:
+    digits = value.strip().lower().removeprefix("0x")
+    if not re.fullmatch(r"[0-9a-f]+", digits):
         return None
+    return int(digits, 16)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -470,9 +477,9 @@ def read_device(fb: Fastboot) -> Device:
         userspace=fb.getvar("is-userspace"),
         unlocked=fb.getvar("unlocked"),
         current_slot=fb.getvar("current-slot"),
-        max_download=parse_int(fb.getvar("max-download-size")),
+        max_download=parse_hex(fb.getvar("max-download-size")),
         slots=slots,
-        sizes={part: parse_int(fb.getvar(f"partition-size:{part}")) for part in EXPECTED_SIZES},
+        sizes={part: parse_hex(fb.getvar(f"partition-size:{part}")) for part in EXPECTED_SIZES},
     )
 
 

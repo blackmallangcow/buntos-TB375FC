@@ -58,9 +58,11 @@ def lk_vars(**changes: str) -> dict[str, str]:
         "slot-successful:b": "yes",
         "slot-unbootable:b": "no",
         "slot-retry-count:b": "7",
-        "partition-size:boot_b": "0x4000000",
-        "partition-size:vendor_boot_b": "0x4000000",
-        "partition-size:dtbo_b": "0x800000",
+        # 바뀐 곳(2026-12-10): LK는 partition-size를 0x 없이 16진으로 낸다(기기 실측). 0x를 붙여 둔 가짜 값 때문에
+        # 10진으로 잘못 읽는 것을 시험이 잡지 못했다
+        "partition-size:boot_b": "4000000",
+        "partition-size:vendor_boot_b": "4000000",
+        "partition-size:dtbo_b": "800000",
     }
     values.update(changes)
     return values
@@ -152,12 +154,23 @@ class Language(unittest.TestCase):
 
 class Numbers(unittest.TestCase):
     def test_getvar_numbers(self) -> None:
-        self.assertEqual(bf.parse_int("0x8000000"), 128 * MiB)
-        self.assertEqual(bf.parse_int("0x0000000004000000"), 64 * MiB)
-        self.assertEqual(bf.parse_int("64"), 64)
-        self.assertIsNone(bf.parse_int(""))
-        self.assertIsNone(bf.parse_int(None))
-        self.assertIsNone(bf.parse_int("0xzz"))
+        self.assertEqual(bf.parse_hex("0x8000000"), 128 * MiB)
+        self.assertEqual(bf.parse_hex("0x0000000004000000"), 64 * MiB)
+        self.assertIsNone(bf.parse_hex(""))
+        self.assertIsNone(bf.parse_hex(None))
+        self.assertIsNone(bf.parse_hex("0xzz"))
+
+    def test_sizes_without_0x_are_hex(self) -> None:
+        # LK의 partition-size 꼴(기기 실측 2026-12-10)
+        self.assertEqual(bf.parse_hex("4000000"), 64 * MiB)
+        self.assertEqual(bf.parse_hex("800000"), 8 * MiB)
+        self.assertEqual(bf.parse_hex(" 0X800000 "), 8 * MiB)
+        self.assertEqual(bf.parse_hex("70d700000"), 0x70D700000)
+
+    def test_sizes_that_are_not_hex(self) -> None:
+        for value in ("0x", "-1", "0x-1", "4 000 000", "1e3x", "0x8000000\n0x1"):
+            with self.subTest(value=value):
+                self.assertIsNone(bf.parse_hex(value))
 
 
 class WriteSafety(Base):
@@ -185,7 +198,7 @@ class Getvar(Base):
         self.device(**{"partition-size:buntos": ""})
         fb = bf.Fastboot(str(self.root / "fastboot"))
         self.assertEqual(fb.getvar("product"), "P98300DA2")
-        self.assertEqual(fb.getvar("partition-size:boot_b"), "0x4000000")
+        self.assertEqual(fb.getvar("partition-size:boot_b"), "4000000")
         self.assertEqual(fb.getvar("partition-size:buntos"), "")
         self.assertIsNone(fb.getvar("serialno"))
 
@@ -236,7 +249,7 @@ class DeviceCheck(Base):
         self.assertTrue(any("TB373FU" in finding.text for finding in report.findings))
 
     def test_unknown_layout(self) -> None:
-        _, report = self.check(**{"partition-size:boot_b": "0x2000000"})
+        _, report = self.check(**{"partition-size:boot_b": "2000000"})
         self.assertEqual(len(self.fails(report)), 1)
         self.assertIn("boot_b", self.fails(report)[0])
 

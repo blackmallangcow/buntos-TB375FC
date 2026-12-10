@@ -337,7 +337,7 @@ Magisk 31.1로 읽었다. 원본은 `.handoff/tb375fc-device-readings/root-091/`
 | USB 길 | `buntos.usbdebug=1`로 진짜 루트의 가젯, 직렬 셸, SSH가 뜬다. 맥에서 `ssh root@172.16.42.1`로 들어간다 |
 | 커널 갈기 | fastboot 없이 리눅스에서 `boot_b`에 `dd`로 굽고 해시를 맞댔다. 다음 부팅이 그 커널로 뜬다 |
 | 안드로이드 슬롯 | `_b`의 재시도를 다 쓰자 `_a`가 새 표에서 부팅해, 약 47초 뒤 USB 장치(`联想小新Pad Pro 12.7`)로 올라왔다. 화면에 초기 설정이 나온다(사용자 확인). 초기화 상태라 ADB는 꺼져 있다 |
-| fastboot | `getvar partition-size:userdata`는 `0x70d700000`(28.2 GiB)이고 `buntos`는 값이 비어 있다. `--set-active=b` 뒤 `_b`의 재시도는 6이다 |
+| fastboot | `getvar partition-size:userdata`는 `0x70d700000`(28.2 GiB)이고 `buntos`는 값이 비어 있다. `--set-active=b` 뒤 `_b`의 재시도는 6이다. 2026-12-10 맥 fastboot로 본 `partition-size`는 0x 없이 16진이다(`boot_b`·`vendor_boot_b` `4000000`, `dtbo_b` `800000`). `max-download-size`는 `0x8000000`으로 0x를 붙인다 |
 | A/B 정보 | `misc`의 오프셋 0x800(AOSP `bootloader_control`, 매직 `BCAB`). `_b`의 재시도는 LK가 부팅마다 줄이고, 다 쓰면 `_a`로 간다. `successful_boot`를 세우는 쪽이 아직 없다 |
 
 ### 2c·2d·2e 기기 시험 (2026-11-04)

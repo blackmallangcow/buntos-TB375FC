@@ -7,7 +7,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 TB375FC(와 같은 하드웨어인 TB373FU)를 맥이나 리눅스에서 fastboot로 다루는 명령이다. Python 표준 라이브러리만 쓰고(3.9부터, 맥의 기본 `python3`), fastboot는 [Android platform-tools](https://developer.android.com/tools/releases/platform-tools)의 것을 부른다. 찾는 차례는 `--fastboot`, `FASTBOOT`, `PATH`, `~/Library/Android/sdk/platform-tools/fastboot`다.
 
-기기는 부트로더(LK)의 fastboot에 있어야 한다. 기기를 끄고 전원과 볼륨 올림을 함께 누르거나, 안드로이드에서 `adb reboot bootloader`로 들어간다.
+기기는 부트로더(LK)의 fastboot에 있어야 한다. 기기를 끄고 전원과 볼륨 올림을 함께 누르면 LK의 부팅 메뉴가 뜨고, 거기서 볼륨 내림으로 fastboot를 한 번 더 골라야 맥에 USB 장치로 잡힌다(2026-12-10 기기 확인). 안드로이드에서는 `adb reboot bootloader`로 들어간다.
 
 | 명령 | 하는 일 |
 |---|---|
