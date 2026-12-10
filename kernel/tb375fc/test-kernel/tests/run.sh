@@ -1,0 +1,231 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 시험 커널 도구의 단위 시험. 기기도 커널 빌드도 없이 돈다. 빌드 VM에서는 작업 트리를 그대로 쓴다.
+# 1) 부트 프로필(profile.sh): 개발용이 옛 내장 명령줄(+ buntos.usbshell=1)과 같은지, 출시용이 개발용에서 개발용 낱말만 뺀 것인지,
+#    잘못된 프로필(개발용 낱말, 빠진 root=, 따옴표, 너무 긴 줄, 모르는 이름)을 막는지, fdtput으로 넣고 읽으면 같은지
+# 2) builtin-dtb.py: 커널 작업 트리의 setup.c 사본에 적용되는지 보고, 넣은 C 코드만 떠서 커널 함수 흉내(kshim.h)와
+#    작업 트리의 libfdt로 컴파일해 lk-fdt-test.c의 경계 조건을 돌린다. LK 값 합치기는 lk-merge-test.c(2026-12-10)
+# 3) 빌드 번호(../../buildno.sh): 첫 번호, 커널 링크 횟수 이어 세기, 깨진 파일, 상한, build-test.sh가 쓰는 읽기 길
+# 4) build.sh와 빌드 번호(통합): 가짜 make로 kernel·dtbs·config가 넘기는 LOCALVERSION·KBUILD_BUILD_VERSION을 본다
+# 사용법: tests/run.sh [커널 작업 트리]   (기본 ${BUNTOS_BUILD_DIR:-~/buntos-build}/tb375fc/linux-7.2.12-tb375fc)
+#         작업 트리에는 arch/arm64/kernel/{setup.c,Makefile}과 scripts/dtc/libfdt만 있으면 된다
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tk=$(cd "$here/.." && pwd)
+T=${1:-${BUNTOS_BUILD_DIR:-$HOME/buntos-build}/tb375fc/linux-7.2.12-tb375fc}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fails=0
+ok() { echo "  통과: $*"; }
+bad() { echo "  실패: $*"; fails=$((fails + 1)); }
+
+echo "1. 부트 프로필"
+# 2026-12-09까지 시험 dts에 박혀 있던 명령줄. 개발용 프로필은 이것과 바이트까지 같아야 한다(기기 동작이 바뀌지 않게)
+old='console=tty0 ignore_loglevel log_buf_len=1M root=PARTLABEL=buntos rootflags=subvol=buntos-full rootfstype=btrfs rw systemd.firstboot=no drm_client_lib.active= buntos.usbdebug=1 buntos.wait=10 buntos.telnet=1 buntos.autoreboot=30 modprobe.blacklist=mt7921soc,mtk_connsys,btmtkbeif,panthor,mt6375,mt6375_charger,tcpci_mt6375,mediatek_drm,mtk_mmsys,phy_mtk_mipi_dsi_drv,panel_novatek_nt36532,snd_soc_mt6897_afe,mt6897_mt6368,snd_soc_mt6368,snd_soc_aw88395,mtk_smi,mtk_iommu,mtk_dvfsrc,mt6897_vcp,mt6897_vdec,mt6897_seninf,mt6897_camsv buntos.dump=1 panic=30 clk_ignore_unused pd_ignore_unused regulator_ignore_unused arm64.nomte'
+dev=$("$tk/profile.sh" dev)
+rel=$("$tk/profile.sh" release)
+# 바뀐 곳(2026-12-09): initramfs의 USB 셸이 buntos.usbshell=1일 때만 열리게 되어 개발용에 그 낱말 하나를 더했다
+[[ $dev == "${old/buntos.usbdebug=1 /buntos.usbdebug=1 buntos.usbshell=1 }" ]] && ok "개발용 = 옛 내장 명령줄 + buntos.usbshell=1" || bad "개발용이 옛 명령줄과 다르다"
+# 출시용 = 개발용 - 개발용 낱말 (낱말 차례까지)
+want=$(tr ' ' '\n' <<<"$dev" | grep -Ev '^(buntos\.usbdebug|buntos\.usbshell|buntos\.telnet|buntos\.autoreboot|buntos\.dump|ignore_loglevel)(=|$)' | paste -sd' ')
+[[ $rel == "$want" ]] && ok "출시용 = 개발용에서 개발용 낱말만 뺀 것" || bad "출시용이 개발용과 개발용 낱말 말고도 다르다: $rel"
+
+mkdir -p "$work/p/profiles"
+cp "$tk/profile.sh" "$work/p/"
+expect_fail() {
+	local what=$1 name=$2 body=$3
+	printf '%s\n' "$body" >"$work/p/profiles/$name.cmdline"
+	if "$work/p/profile.sh" "$name" >/dev/null 2>"$work/err"; then
+		bad "$what: 막지 않았다"
+	else
+		ok "$what: $(cat "$work/err")"
+	fi
+}
+expect_fail "출시용의 telnet" release "root=PARTLABEL=buntos buntos.telnet=1"
+expect_fail "출시용의 usbdebug" release "# 설명
+root=PARTLABEL=buntos
+buntos.usbdebug=1"
+expect_fail "출시용의 usbshell" release "root=PARTLABEL=buntos buntos.usbshell=1"
+expect_fail "출시용의 ignore_loglevel" release "ignore_loglevel root=PARTLABEL=buntos"
+expect_fail "root= 없음" dev "console=tty0 rw"
+expect_fail "비슷한 root=" dev "root=PARTLABEL=buntos2"
+expect_fail "따옴표" dev 'root=PARTLABEL=buntos foo="a b"'
+expect_fail "빈 프로필" dev "# 설명만"
+expect_fail "너무 긴 줄" dev "root=PARTLABEL=buntos $(printf 'x%.0s' $(seq 1 1900))"
+if "$work/p/profile.sh" ../dev >/dev/null 2>&1; then bad "모르는 이름을 받았다"; else ok "모르는 이름을 막는다"; fi
+printf 'console=tty0\n\n  root=PARTLABEL=buntos\t rw  \n' >"$work/p/profiles/dev.cmdline"
+[[ $("$work/p/profile.sh" dev) == "console=tty0 root=PARTLABEL=buntos rw" ]] && ok "빈 줄·탭·끝 공백을 정리한다" || bad "공백 정리"
+
+if command -v dtc >/dev/null && command -v fdtput >/dev/null; then
+	printf '/dts-v1/;\n/ { chosen { stdout-path = "serial0"; }; };\n' | dtc -q -I dts -O dtb -o "$work/t.dtb" -
+	for p in dev release; do
+		c=$("$tk/profile.sh" "$p")
+		fdtput -t s "$work/t.dtb" /chosen bootargs "$c"
+		[[ $(fdtget -t s "$work/t.dtb" /chosen bootargs) == "$c" ]] && ok "$p: fdtput으로 넣고 읽으면 같다" || bad "$p: fdtput 왕복"
+	done
+else
+	echo "  건너뜀: dtc·fdtput이 없다 (device-tree-compiler)"
+fi
+
+echo "2. builtin-dtb.py"
+if [[ ! -f $T/arch/arm64/kernel/setup.c || ! -d $T/scripts/dtc/libfdt ]]; then
+	bad "커널 작업 트리가 없다: $T"
+else
+	k=$work/k
+	mkdir -p "$k/arch/arm64/kernel"
+	cp "$T/arch/arm64/kernel/setup.c" "$T/arch/arm64/kernel/Makefile" "$k/arch/arm64/kernel/"
+	# 작업 트리가 이미 고쳐져 있으면(build-test.sh 도중) 원본이 아니라서 멈춘다
+	if grep -q tb375fc "$k/arch/arm64/kernel/setup.c"; then
+		bad "작업 트리의 setup.c가 이미 고쳐져 있다. build.sh prepare로 되돌린 뒤 돌린다"
+	else
+		printf 'x' >"$work/dummy.dtb"
+		python3 -I "$tk/builtin-dtb.py" "$k" "$work/dummy.dtb" >/dev/null && ok "원본 setup.c에 적용된다" || bad "적용되지 않는다"
+		grep -q 'obj-y += tb375fc-dtb.o' "$k/arch/arm64/kernel/Makefile" && ok "Makefile에 내장 트리 목적 파일을 더했다" || bad "Makefile"
+		# 두 번 돌리면 앵커가 없어 멈춰야 한다(두 번 고치지 않는다)
+		if python3 -I "$tk/builtin-dtb.py" "$k" "$work/dummy.dtb" >/dev/null 2>&1; then bad "두 번 적용했다"; else ok "두 번 적용하지 않는다"; fi
+		# 넣은 코드: 내장 트리 선언부터 setup_machine_fdt 앞까지
+		awk '/^extern const char __tb375fc_dtb\[\];/ {on = 1} /^static void __init setup_machine_fdt\(/ {on = 0} on' \
+			"$k/arch/arm64/kernel/setup.c" >"$work/extracted.c"
+		grep -q 'late_initcall(tb375fc_lk_fdt_init);' "$work/extracted.c" && ok "넣은 코드를 떴다 ($(wc -l <"$work/extracted.c")줄)" || bad "넣은 코드를 뜨지 못했다"
+		lf=$T/scripts/dtc/libfdt
+		if cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter -Wno-sign-compare \
+			-fsanitize=address,undefined -fno-sanitize-recover=all -g -I "$work" -I "$here" -I "$lf" \
+			"$here/lk-fdt-test.c" "$lf"/fdt.c "$lf"/fdt_ro.c "$lf"/fdt_sw.c "$lf"/fdt_rw.c "$lf"/fdt_wip.c "$lf"/fdt_strerror.c "$lf"/fdt_empty_tree.c \
+			-o "$work/lk-fdt-test" 2>"$work/cc.log"; then
+			ok "넣은 코드가 흉내 함수와 함께 컴파일된다 (-Wall -Wextra -Werror, ASan·UBSan)"
+			if "$work/lk-fdt-test"; then ok "lk-fdt-test"; else bad "lk-fdt-test"; fi
+		else
+			bad "컴파일 실패"
+			sed 's/^/    /' "$work/cc.log" | head -40
+		fi
+		# 바뀐 곳(2026-12-10): LK 값 합치기(tb375fc_merge_lk)의 시험. 같은 떠 낸 코드를 따로 컴파일한다
+		if cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter -Wno-sign-compare \
+			-fsanitize=address,undefined -fno-sanitize-recover=all -g -I "$work" -I "$here" -I "$lf" \
+			"$here/lk-merge-test.c" "$lf"/fdt.c "$lf"/fdt_ro.c "$lf"/fdt_sw.c "$lf"/fdt_rw.c "$lf"/fdt_wip.c "$lf"/fdt_strerror.c "$lf"/fdt_empty_tree.c \
+			-o "$work/lk-merge-test" 2>"$work/cc.log"; then
+			ok "합치기 코드가 흉내 함수와 함께 컴파일된다 (-Wall -Wextra -Werror, ASan·UBSan)"
+			if "$work/lk-merge-test"; then ok "lk-merge-test"; else bad "lk-merge-test"; fi
+		else
+			bad "컴파일 실패"
+			sed 's/^/    /' "$work/cc.log" | head -40
+		fi
+	fi
+fi
+
+echo "3. 빌드 번호"
+(
+	fails=0
+	# shellcheck source-path=SCRIPTDIR source=../../buildno.sh
+	. "$tk/../buildno.sh"
+	r=$work/b/root o=$work/b/out
+	[[ -z $(buildno_current "$r") ]] && ok "처음에는 번호가 없다" || bad "처음 번호"
+	[[ $(buildno_next "$r" "$o") == 1 ]] && ok "링크 기록도 없으면 1부터" || bad "첫 번호"
+	[[ $(buildno_current "$r") == 1 && $(<"$o/.version") == 1 ]] && ok "번호와 커널의 .version을 함께 적는다" || bad "적기"
+	# 지금까지 커널이 센 링크 횟수(#372)를 이어 센다
+	echo 372 >"$o/.version"
+	[[ $(buildno_next "$r" "$o") == 373 ]] && ok "커널 링크 횟수(#372) 다음은 373" || bad "링크 횟수 이어 세기"
+	# 누가 make를 따로 돌려 .version이 줄어도 번호는 줄지 않는다
+	echo 5 >"$o/.version"
+	[[ $(buildno_next "$r" "$o") == 374 ]] && ok ".version이 작아져도 번호는 커진다" || bad "번호가 줄었다"
+	echo junk >"$o/.version"
+	[[ $(buildno_next "$r" "$o") == 375 ]] && ok "읽을 수 없는 .version은 무시한다" || bad ".version이 깨졌을 때"
+	for b in '' 0 007 -3 '12 3' abc 1234567890; do
+		buildno_valid "$b" && bad "잘못된 번호를 받았다: '$b'"
+	done
+	buildno_valid 1 && buildno_valid 999999999 && ok "1~999999999만 받는다" || bad "올바른 번호를 막았다"
+	cp "$r/kernel-build" "$work/b/keep"
+	echo 'x1' >"$r/kernel-build"
+	if buildno_current "$r" >/dev/null 2>&1; then bad "깨진 번호 파일을 받았다"; else ok "깨진 번호 파일이면 멈춘다"; fi
+	if buildno_next "$r" "$o" >/dev/null 2>&1; then bad "깨진 파일 위에 새 번호를 올렸다"; else ok "깨진 파일 위에 올리지 않는다"; fi
+	[[ $(<"$r/kernel-build") == x1 ]] && ok "실패하면 파일을 건드리지 않는다" || bad "실패한 뒤 파일이 바뀌었다"
+	echo 999999999 >"$r/kernel-build"
+	if buildno_next "$r" "$o" >/dev/null 2>&1; then bad "상한을 넘겼다"; else ok "상한을 넘기지 않는다"; fi
+	cp "$work/b/keep" "$r/kernel-build"
+	[[ ! -e $r/kernel-build.tmp ]] && ok "임시 파일을 남기지 않는다" || bad "kernel-build.tmp가 남았다"
+	# initramfs에 적힌 모듈 판을 읽는다(build-test.sh가 커널 판과 맞댄다)
+	if command -v lz4 >/dev/null && command -v cpio >/dev/null; then
+		mk() {
+			rm -rf "$work/i" && mkdir -p "$work/i/etc/buntos"
+			[[ -n $1 ]] && printf '%s\n' "$1" >"$work/i/etc/buntos/initramfs"
+			(cd "$work/i" && find . | cpio -o -H newc --quiet) | lz4 -l -q -f - "$work/i.lz4"
+		}
+		mk "busybox 1.37.0, modules 7.2.12-tb375fc-373, git abc"
+		[[ $(buildno_initramfs_modules "$work/i.lz4") == 7.2.12-tb375fc-373 ]] && ok "initramfs의 모듈 판을 읽는다" || bad "모듈 판"
+		mk "busybox 1.37.0, modules none, git abc"
+		[[ $(buildno_initramfs_modules "$work/i.lz4") == none ]] && ok "모듈 없는 initramfs는 none" || bad "none"
+		mk ""
+		[[ -z $(buildno_initramfs_modules "$work/i.lz4") ]] && ok "표시가 없으면 빈 값" || bad "표시 없음"
+		[[ -z $(buildno_initramfs_modules "$work/없는 파일") ]] && ok "파일이 없으면 빈 값" || bad "파일 없음"
+	else
+		echo "  건너뜀: lz4·cpio가 없다"
+	fi
+	exit "$fails"
+) || fails=$((fails + $?))
+
+echo "4. build.sh와 빌드 번호"
+(
+	fails=0
+	# 가짜 make: 받은 인자를 적고, kernel.release·Image·dtb·설치한 모듈 폴더를 커널처럼 만든다
+	mkdir -p "$work/fake"
+	cat >"$work/fake/make" <<'FAKE'
+#!/bin/bash
+echo "$*" >>"$FAKE_LOG"
+o= lv= targets=() imp=
+for a; do
+	case $a in
+	O=*) o=${a#O=} ;;
+	LOCALVERSION=*) lv=${a#LOCALVERSION=} ;;
+	INSTALL_MOD_PATH=*) imp=${a#INSTALL_MOD_PATH=} ;;
+	-* | *=*) ;;
+	*) targets+=("$a") ;;
+	esac
+done
+mkdir -p "$o/include/config" "$o/arch/arm64/boot/dts/mediatek"
+echo "7.2.12-tb375fc$lv" >"$o/include/config/kernel.release"
+for t in "${targets[@]}"; do
+	case $t in
+	Image) : >"$o/arch/arm64/boot/Image" ;;
+	dtbs) : >"$o/arch/arm64/boot/dts/mediatek/mt6897-lenovo-tb375fc.dtb" ;;
+	modules_install) mkdir -p "$imp/lib/modules/7.2.12-tb375fc$lv" ;;
+	esac
+done
+FAKE
+	chmod +x "$work/fake/make"
+	export FAKE_LOG=$work/make.log BUNTOS_BUILD_DIR=$work/bd JOBS=1
+	b=$tk/../build.sh
+	mkdir -p "$work/bd/tb375fc/out" && echo 372 >"$work/bd/tb375fc/out/.version"
+	PATH=$work/fake:$PATH "$b" dtbs >/dev/null 2>&1
+	grep -q 'LOCALVERSION= -j1 dtbs$' "$FAKE_LOG" && ! grep -q KBUILD_BUILD_VERSION "$FAKE_LOG" &&
+		ok "번호가 아직 없으면 dtbs는 판 끝에 아무것도 붙이지 않는다" || bad "번호 없는 dtbs: $(tail -n 1 "$FAKE_LOG")"
+	: >"$FAKE_LOG"
+	out=$(PATH=$work/fake:$PATH "$b" kernel 2>&1) || bad "build.sh kernel 실패: $out"
+	grep -q 'LOCALVERSION=-373 KBUILD_BUILD_VERSION=373 -j1 Image dtbs modules$' "$FAKE_LOG" &&
+		ok "kernel: 링크 횟수 372 다음 번호 373을 판과 #번호로 넘긴다" || bad "kernel 인자: $(head -n 1 "$FAKE_LOG")"
+	grep -q 'LOCALVERSION=-373 KBUILD_BUILD_VERSION=373 .*modules_install$' "$FAKE_LOG" &&
+		ok "modules_install도 같은 판" || bad "modules_install 인자"
+	[[ -d $work/bd/tb375fc/modules/lib/modules/7.2.12-tb375fc-373 ]] && ok "모듈 폴더 7.2.12-tb375fc-373" || bad "모듈 폴더"
+	[[ $out == *"커널: 7.2.12-tb375fc-373"* ]] && ok "판을 알린다" || bad "알림: $out"
+	: >"$FAKE_LOG"
+	PATH=$work/fake:$PATH "$b" config >/dev/null 2>&1 || true
+	! grep -v 'LOCALVERSION=-373 KBUILD_BUILD_VERSION=373 ' "$FAKE_LOG" | grep -q . &&
+		ok "config는 번호를 올리지 않고 마지막 번호(373)를 쓴다" || bad "config 인자: $(cat "$FAKE_LOG")"
+	[[ $(<"$work/bd/tb375fc/kernel-build") == 373 ]] && ok "config·dtbs는 번호를 올리지 않는다" || bad "번호가 올랐다"
+	: >"$FAKE_LOG"
+	PATH=$work/fake:$PATH "$b" kernel >/dev/null 2>&1
+	[[ -d $work/bd/tb375fc/modules/lib/modules/7.2.12-tb375fc-374 && ! -e $work/bd/tb375fc/modules/lib/modules/7.2.12-tb375fc-373 ]] &&
+		ok "다음 kernel은 374, modules/에는 그 판 하나만" || bad "두 번째 kernel"
+	echo garbage >"$work/bd/tb375fc/kernel-build"
+	: >"$FAKE_LOG"
+	if PATH=$work/fake:$PATH "$b" kernel >/dev/null 2>&1; then bad "깨진 번호로 빌드했다"; else
+		[[ ! -s $FAKE_LOG ]] && ok "번호 파일이 깨졌으면 make를 부르기 전에 멈춘다" || bad "깨진 번호로 make를 불렀다"
+	fi
+	exit "$fails"
+) || fails=$((fails + $?))
+
+if ((fails)); then
+	echo "실패 $fails개"
+	exit 1
+fi
+echo "모두 통과"

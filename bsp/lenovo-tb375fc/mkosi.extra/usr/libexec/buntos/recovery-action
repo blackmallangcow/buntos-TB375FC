@@ -1,0 +1,464 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 복구 메뉴(buntos-recovery menu)가 고른 일을 디스크에 한다(설치기·복구 설계안 5절, 2026-12-09).
+# initramfs의 busybox sh에서 돈다. 화면과 키는 buntos-recovery가 쥐고, 이 스크립트는 디스크와 USB만 만진다.
+#
+# 약속(recovery/src/runner.rs와 같다):
+# - 표준 출력의 next=reboot|menu|hold가 다음 화면이다. 없으면 메뉴로 돌아간다
+# - 디스크를 바꾸는 순간 changed=1을 먼저 낸다. 그 뒤에 실패해도 화면이 "바꾸지 않았다"고 말하지 않게 한다
+# - 실패는 0이 아닌 종료이고, 표준 에러의 마지막 줄이 화면에 나오는 까닭이다. 화면 글꼴에 한글이 일부뿐이라 영어로 쓴다
+#
+# 사용법: recovery-action <일>
+#   probe          메뉴에 보일 사실(key=value)을 낸다. 아무것도 바꾸지 않는다
+#   retry          boot.conf의 실패 횟수를 0으로 되돌리고 다시 켠다
+#   prev-system    지금 루트를 <이름>.before-rollback-<시각>으로 남기고 가장 새 apt-guard 스냅숏으로 바꾼다(apt-guard rollback과 같다)
+#   prev-kernel    boot_<슬롯>과 루트의 /var/lib/buntos/boot/prev.img를 맞바꾼다(쓰고 읽어 해시를 맞댄다)
+#   export         루트를 읽기 전용으로 붙이고 USB 네트워크(http://172.16.42.1)에 홈 폴더를 보인다
+#   export-stop    그것을 끈다
+#   android        misc의 bootloader_control에서 슬롯 a를 활성으로 하고 다시 켠다
+#   keep-slot      슬롯 b가 활성이면 남은 부팅 횟수를 7로 되돌린다(init이 메뉴가 끝난 뒤에 부른다)
+#   terminal       USB 가젯을 띄우고 ttyGS0에 셸을 연다
+#   terminal-stop  그 셸을 닫는다
+#   factory        새 배치(images/)가 있어야 한다. 아직은 실패로 끝난다
+#
+# init이 /run/buntos/recovery.env에 남긴 값(root_dev=, model=)을 읽는다. 시험(recovery-action-test.sh)은 아래
+# BUNTOS_RECOVERY_* 값으로 장치와 경로를 바꾼다.
+# shellcheck disable=SC3043 # busybox sh와 dash는 local을 안다(init, boot-ok와 같다)
+
+export PATH="${BUNTOS_RECOVERY_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
+RUN=${BUNTOS_RECOVERY_RUN:-/run/buntos}
+ENV_FILE=${BUNTOS_RECOVERY_ENV:-$RUN/recovery.env}
+TOOL=${BUNTOS_RECOVERY_BIN:-buntos-recovery}
+GADGET=${BUNTOS_RECOVERY_GADGET:-/usr/libexec/buntos/usb-gadget}
+CMDLINE=${BUNTOS_RECOVERY_CMDLINE:-/proc/cmdline}
+BOOTCONF_LIB=${BUNTOS_RECOVERY_BOOTCONF:-/usr/lib/buntos/bootconf.sh}
+LISTEN=${BUNTOS_RECOVERY_LISTEN:-172.16.42.1:80}
+KMSG=${BUNTOS_RECOVERY_KMSG:-/dev/kmsg}
+# 지금 커널의 판(시험은 기기의 판 이름을 준다)
+RELEASE=${BUNTOS_RECOVERY_RELEASE:-$(uname -r)}
+TOP=$RUN/recovery-top
+EXPORT=$RUN/recovery-export
+log=$RUN/boot.log
+
+# 없는 파일을 .으로 읽으면 sh가 곧바로 끝나므로 먼저 본다
+[ -f "$BOOTCONF_LIB" ] || {
+	echo "no $BOOTCONF_LIB" >&2
+	exit 1
+}
+# shellcheck source-path=SCRIPTDIR source=../../lib/buntos/bootconf.sh
+. "$BOOTCONF_LIB"
+
+say() {
+	echo "recovery: $*" >>"$log" 2>/dev/null
+	echo "<5>recovery: $*" >"$KMSG" 2>/dev/null
+}
+
+die() {
+	say "$*"
+	echo "$*" >&2
+	exit 1
+}
+
+# 커널 명령줄의 값. 여러 번 나오면 마지막 것, 없으면 $2
+arg() {
+	local v
+	v=$(tr -s ' \t' '\n' <"$CMDLINE" | sed -n "s/^$1=//p" | tail -n 1)
+	echo "${v:-$2}"
+}
+
+# uevent의 값으로 블록 장치를 찾는다(init의 part_by와 같다)
+part() {
+	local u
+	for u in /sys/class/block/*/uevent; do
+		grep -qxF "PARTNAME=$1" "$u" 2>/dev/null || continue
+		echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
+		return 0
+	done
+	return 1
+}
+
+# recovery.env를 읽는다. source하지 않고 아는 키만 받는다
+root_dev='' model=TB375FC
+if [ -f "$ENV_FILE" ]; then
+	while IFS='=' read -r k v; do
+		case $k in
+		root_dev) root_dev=$v ;;
+		model) model=$v ;;
+		esac
+	done <"$ENV_FILE"
+fi
+slot=$(arg androidboot.slot_suffix _b)
+slot=${slot#_}
+misc=${BUNTOS_RECOVERY_MISC-$(part misc)}
+boot=${BUNTOS_RECOVERY_BOOT-$(part "boot_$slot")}
+boot_a=${BUNTOS_RECOVERY_BOOT_A-$(part boot_a)}
+
+# --- btrfs 맨 위 ---------------------------------------------------------------------------------------------------
+
+# 맨 위(subvolid=5)를 $TOP에 붙인다. $1 ro|rw
+top_mount() {
+	[ -n "$root_dev" ] || return 1
+	mkdir -p "$TOP"
+	mount -t btrfs -o "$1,subvolid=5" "$root_dev" "$TOP" 2>/dev/null
+}
+
+top_umount() {
+	sync
+	umount "$TOP" 2>/dev/null || umount -l "$TOP" 2>/dev/null
+}
+
+# busybox에 mountpoint가 없을 수 있어 /proc/mounts로 본다(우리 경로에는 빈 칸이 없다)
+mounted() {
+	grep -q " $1 " /proc/mounts
+}
+
+is_subvol() {
+	[ -d "$1" ] && [ "$(stat -c %i "$1" 2>/dev/null)" = 256 ]
+}
+
+# 지금 루트 서브볼륨(맨 위에서 본 경로): boot.conf의 default, 없으면 명령줄 rootflags의 subvol=. 맨 위가 붙어 있어야 한다
+root_sub() {
+	local f rest
+	# shellcheck disable=SC2154 # bc_default는 bootconf_read가 채운다
+	if bootconf_read "$TOP/boot.conf" && bootconf_name_ok "$bc_default"; then
+		echo "$bc_default"
+		return 0
+	fi
+	rest=$(arg rootflags)
+	while [ -n "$rest" ]; do
+		f=${rest%%,*}
+		if [ "$f" = "$rest" ]; then rest=''; else rest=${rest#*,}; fi
+		case $f in
+		subvol=*)
+			f=${f#subvol=}
+			f=${f#/}
+			bootconf_name_ok "$f" && echo "$f" && return 0
+			;;
+		esac
+	done
+	return 1
+}
+
+# 가장 새 apt-guard 스냅숏 이름(apt-YYYYmmdd-HHMMSS). 이름 차례가 시각 차례다
+newest_snapshot() {
+	local s name newest=''
+	for s in "$TOP"/snapshots/apt-*; do
+		name=${s##*/}
+		case $name in
+		apt-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+		*) continue ;;
+		esac
+		is_subvol "$s" && newest=$name
+	done
+	[ -n "$newest" ] && echo "$newest"
+}
+
+# apt-20261201-031500 → 2026-12-01
+snapshot_date() {
+	local d="${1#apt-}"
+	d=${d%%-*}
+	echo "${d%????}-$(echo "$d" | cut -c5-6)-${d#??????}"
+}
+
+# 7.2.12-tb375fc-375 → 375
+build_of() {
+	case $1 in
+	*-tb375fc-[0-9]*) echo "${1##*-}" ;;
+	esac
+}
+
+# 이전 커널 정보(prev.info)의 값. $1 파일, $2 키
+info() {
+	sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
+}
+
+# 이전 커널로 켤 수 있으면 그 디렉터리를 낸다: prev.img, 빌드 번호, 그 판의 모듈이 모두 있다
+prev_kernel_dir() {
+	local d="$TOP/$1/var/lib/buntos/boot" rel
+	[ -n "$boot" ] && [ -e "$boot" ] || return 1
+	[ -s "$d/prev.img" ] && [ -f "$d/prev.info" ] || return 1
+	case $(info "$d/prev.info" build) in '' | *[!0-9]*) return 1 ;; esac
+	rel=$(info "$d/prev.info" release)
+	[ -n "$rel" ] && [ -d "$TOP/$1/usr/lib/modules/$rel" ] || return 1
+	echo "$d"
+}
+
+# 다시 켜기 전에: misc의 boot-recovery를 지운다.
+# 바뀐 곳(2026-12-11): 이 기기의 LK는 misc 명령을 읽지 않고 워치독의 NONRST_REG2로 복구 모드를 정한다(기기 시험).
+# 그래서 이것은 순정 쪽이 남긴 명령을 치우는 일일 뿐, LK가 복구로 켜는 것을 막지는 않는다
+leave_recovery_mode() {
+	[ -n "$misc" ] && [ -e "$misc" ] || return 0
+	"$TOOL" clear-recovery "$misc" >/dev/null 2>&1 || say "could not clear the recovery command in $misc"
+}
+
+# boot.conf의 실패 횟수를 0으로. 바꿨으면 0
+reset_pending() {
+	bootconf_read "$TOP/boot.conf" || return 1
+	[ "$bc_pending" = 0 ] && return 1
+	bc_pending=0
+	bootconf_write "$TOP/boot.conf"
+}
+
+# --- 일 ------------------------------------------------------------------------------------------------------------
+
+do_probe() {
+	local sub snap d home=revert
+	echo "model=$model"
+	echo "slot=$slot"
+	echo "kernel=$(build_of "$RELEASE")"
+	[ -x "$GADGET" ] && echo terminal=1
+	[ -n "$misc" ] && [ -e "$misc" ] && [ -n "$boot_a" ] && [ -e "$boot_a" ] && echo android=1
+	top_mount ro || return 0
+	if sub=$(root_sub) && is_subvol "$TOP/$sub"; then
+		d=$(date -r "$TOP/$sub/var/lib/dpkg/status" +%Y-%m-%d 2>/dev/null) && echo "system_date=$d"
+		if snap=$(newest_snapshot); then
+			echo "prev_system=$(snapshot_date "$snap")"
+			is_subvol "$TOP/@home" && home=keep
+			echo "prev_system_home=$home"
+		fi
+		if d=$(prev_kernel_dir "$sub"); then
+			echo "prev_kernel=$(info "$d/prev.info" build)"
+		fi
+		[ -d "$TOP/$sub/home" ] && echo export=1
+	fi
+	top_umount
+}
+
+do_retry() {
+	if top_mount rw; then
+		reset_pending && echo changed=1 && say "boot.conf: failures reset"
+		top_umount
+	fi
+	leave_recovery_mode
+	echo next=reboot
+}
+
+do_prev_system() {
+	local sub snap old parent
+	top_mount rw || die "cannot mount the top of ${root_dev:-the root} read-write"
+	sub=$(root_sub) || {
+		top_umount
+		die "no root subvolume (boot.conf default or rootflags subvol=)"
+	}
+	snap=$(newest_snapshot) || {
+		top_umount
+		die "no apt-guard snapshot in /snapshots"
+	}
+	old=$sub.before-rollback-$(date +%Y%m%d-%H%M%S)
+	parent=$(dirname "$TOP/$sub")
+	if is_subvol "$TOP/$sub"; then
+		mv "$TOP/$sub" "$TOP/$old" || {
+			top_umount
+			die "cannot rename $sub"
+		}
+		echo changed=1
+	fi
+	if ! "$TOOL" snapshot "$TOP/snapshots/$snap" "$parent" "${sub##*/}" --rw >&2; then
+		# 이름을 되돌리면 바꾼 것이 없다. 되돌리지 못하면 changed=1이 이미 나갔다
+		[ -d "$TOP/$old" ] && mv "$TOP/$old" "$TOP/$sub" && echo changed=0
+		top_umount
+		die "cannot restore $snap as $sub"
+	fi
+	echo changed=1
+	reset_pending
+	top_umount
+	say "root: $sub is now $snap; the old one is kept as $old"
+	leave_recovery_mode
+	echo next=reboot
+}
+
+do_prev_kernel() {
+	local sub d size want got cur new rel
+	top_mount rw || die "cannot mount the top of ${root_dev:-the root} read-write"
+	if ! sub=$(root_sub) || ! d=$(prev_kernel_dir "$sub"); then
+		top_umount
+		die "no previous kernel (prev.img, prev.info, modules)"
+	fi
+	size=$(stat -c %s "$d/prev.img")
+	want=$(sha256sum <"$d/prev.img" | cut -d' ' -f1)
+	got=$(info "$d/prev.info" sha256)
+	if [ -n "$got" ] && [ "$got" != "$want" ]; then
+		top_umount
+		die "prev.img does not match the sha256 in prev.info"
+	fi
+	# 지금 것을 먼저 루트에 떠 둔다. 이것이 다음의 이전 커널이다
+	if ! dd if="$boot" of="$d/cur.img.new" bs=1M 2>/dev/null || ! sync; then
+		rm -f "$d/cur.img.new"
+		top_umount
+		die "cannot save the current boot image"
+	fi
+	cur=$(sha256sum <"$d/cur.img.new" | cut -d' ' -f1)
+	echo changed=1
+	dd if="$d/prev.img" of="$boot" bs=1M conv=notrunc,fsync 2>/dev/null
+	got=$(head -c "$size" "$boot" | sha256sum | cut -d' ' -f1)
+	if [ "$got" != "$want" ]; then
+		dd if="$d/cur.img.new" of="$boot" bs=1M conv=notrunc,fsync 2>/dev/null
+		new=$(head -c "$(stat -c %s "$d/cur.img.new")" "$boot" | sha256sum | cut -d' ' -f1)
+		if [ "$new" = "$cur" ]; then
+			echo changed=0
+			rm -f "$d/cur.img.new"
+		fi
+		top_umount
+		die "boot_$slot did not read back as prev.img"
+	fi
+	rel=$(info "$d/prev.info" release)
+	{
+		echo "build=$(build_of "$RELEASE")"
+		echo "release=$RELEASE"
+		echo "sha256=$cur"
+	} >"$d/prev.info.new"
+	sync
+	mv -f "$d/cur.img.new" "$d/prev.img"
+	mv -f "$d/prev.info.new" "$d/prev.info"
+	top_umount
+	say "boot_$slot: wrote the previous kernel ($rel); the current one is now prev.img"
+	leave_recovery_mode
+	echo next=reboot
+}
+
+# 바뀐 곳(2026-12-10): kill -0은 좀비에도 성공한다. 메뉴가 도는 동안 끝난 파일 서버가 PID 1의 좀비로 남으면 "켜져 있다"고
+# 보고 다시 띄우지 않았다. /proc의 상태가 Z(좀비)나 X(사라지는 중)면 죽은 것으로 본다
+pid_alive() {
+	local pid st
+	pid=$(cat "$1" 2>/dev/null) || return 1
+	case $pid in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	st=$(sed -n 's/^State:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null)
+	case $st in
+	'' | Z* | X*) return 1 ;;
+	esac
+}
+
+do_export() {
+	local sub opts dir
+	pid_alive "$RUN/share.pid" && {
+		echo next=hold
+		return 0
+	}
+	top_mount ro || die "cannot mount the top of ${root_dev:-the root}"
+	sub=$(root_sub) || {
+		top_umount
+		die "no root subvolume"
+	}
+	# 새 배치(설계안 4.1절)에서는 /home이 서브볼륨 @home이다. 지금 기기는 루트 안의 /home이다
+	if is_subvol "$TOP/@home"; then
+		opts=ro,subvol=@home dir=$EXPORT
+	else
+		opts=ro,subvol=$sub dir=$EXPORT/home
+	fi
+	top_umount
+	mkdir -p "$EXPORT"
+	mounted "$EXPORT" || mount -t btrfs -o "$opts" "$root_dev" "$EXPORT" || die "cannot mount ${opts#ro,subvol=} read-only"
+	[ -d "$dir" ] || {
+		umount "$EXPORT"
+		die "no /home in $sub"
+	}
+	"$GADGET" "$model recovery" >/dev/null 2>&1 || say "export: the USB gadget did not come up"
+	setsid "$TOOL" share "$dir" --listen "$LISTEN" --model "$model" </dev/null >>"$RUN/share.log" 2>&1 &
+	echo $! >"$RUN/share.pid"
+	sleep 1
+	pid_alive "$RUN/share.pid" || {
+		umount "$EXPORT"
+		die "$(tail -n 1 "$RUN/share.log" 2>/dev/null || echo 'the file server did not start')"
+	}
+	say "export: $dir on http://$LISTEN (read-only)"
+	echo next=hold
+}
+
+do_export_stop() {
+	if pid_alive "$RUN/share.pid"; then
+		kill "$(cat "$RUN/share.pid")"
+		sleep 1
+	fi
+	rm -f "$RUN/share.pid"
+	if mounted "$EXPORT"; then
+		umount "$EXPORT" || umount -l "$EXPORT"
+	fi
+	say "export: stopped"
+	echo next=menu
+}
+
+do_android() {
+	if [ -z "$misc" ] || [ ! -e "$misc" ]; then
+		die "no misc partition"
+	fi
+	"$TOOL" slot "$misc" a >&2 || die "cannot make slot a active"
+	echo changed=1
+	leave_recovery_mode
+	say "android: slot a is active"
+	echo next=reboot
+}
+
+# 바뀐 곳(2026-12-10): LK는 슬롯 b로 켤 때마다 남은 횟수를 줄이고, 되돌리는 것은 루트의 slot-keep(multi-user 뒤)뿐이다.
+# 복구 메뉴로 간 부팅은 거기까지 가지 않아 메뉴를 몇 번 열면 안드로이드로 넘어갈 수 있었다(기기에서 1까지 내려감).
+# 메뉴가 돌았으면 커널과 화면·키는 산 것이고, 안드로이드로 가는 길은 메뉴에 있다. 실패해도 메뉴 뒤의 일을 막지 않는다
+do_keep_slot() {
+	local out
+	[ -n "$misc" ] && [ -e "$misc" ] || return 0
+	out=$("$TOOL" slot-keep "$misc" 2>&1) || {
+		say "keep-slot: ${out:-failed}"
+		return 0
+	}
+	case $out in
+	before=*) say "keep-slot: slot b retries ${out#before=} -> 7" ;;
+	esac
+}
+
+do_terminal() {
+	local tty="${BUNTOS_RECOVERY_TTY:-/dev/ttyGS0}"
+	pid_alive "$RUN/terminal.pid" && {
+		echo next=hold
+		return 0
+	}
+	"$GADGET" "$model recovery" >/dev/null 2>&1 || die "the USB gadget did not come up"
+	[ -c "$tty" ] || die "no $tty"
+	# 셸이 끝나면 다시 띄운다. setsid -c로 ttyGS0이 셸의 제어 터미널이 되어 Ctrl-C가 듣는다.
+	# 바뀐 곳(2026-12-10): 호스트가 가젯을 설정(configured)한 뒤에 ttyGS0을 연다. 가젯을 막 만든 0.014초 뒤, 맥이 붙기 전에
+	# 연 첫 셸은 끝나지 않고 살아 있었는데도 글자가 오가지 않았고, 이미 붙은 뒤에 연 두 번째 셸은 곧바로 됐다(#377 기기 시험).
+	# 케이블을 뽑으면 셸이 끝나고, 다시 꽂아 설정될 때까지 1초마다 본다
+	# 바뀐 곳(2026-12-10): 로그인 셸(sh -l)이 아니라 대화형 셸(sh -i)로 연다. init이 ENV=/etc/profile을 넘기므로
+	# sh -l은 /etc/profile을 로그인으로 한 번, ENV로 한 번 더 읽어 안내 문구가 두 번 찍혔다(#379 기기 시험).
+	# initramfs의 다른 ttyGS0 셸(inittab의 /bin/sh)도 ENV로만 읽는다
+	local state="${BUNTOS_RECOVERY_UDC_STATE:-/sys/class/udc/$(cat /sys/kernel/config/usb_gadget/buntos/UDC 2>/dev/null)/state}"
+	# shellcheck disable=SC2016 # $1, $2는 안쪽 sh가 푼다
+	setsid sh -c 'while :; do
+		until grep -qx configured "$1" 2>/dev/null; do sleep 1; done
+		setsid -c sh -i <"$2" >"$2" 2>&1
+		sleep 1
+	done' sh "$state" "$tty" </dev/null >/dev/null 2>&1 &
+	echo $! >"$RUN/terminal.pid"
+	say "terminal: shell on $tty"
+	echo next=hold
+}
+
+do_terminal_stop() {
+	local tty="${BUNTOS_RECOVERY_TTY:-/dev/ttyGS0}"
+	if pid_alive "$RUN/terminal.pid"; then
+		kill "$(cat "$RUN/terminal.pid")"
+	fi
+	rm -f "$RUN/terminal.pid"
+	# 열린 셸도 닫는다. busybox에 fuser가 없을 수 있어 표준 입력이 그 tty인 프로세스를 찾는다
+	for p in /proc/[0-9]*; do
+		[ "$(readlink "$p/fd/0" 2>/dev/null)" = "$tty" ] && kill -HUP "${p#/proc/}" 2>/dev/null
+	done
+	echo next=menu
+}
+
+mkdir -p "$RUN"
+case ${1:-} in
+probe) do_probe ;;
+retry) do_retry ;;
+prev-system) do_prev_system ;;
+prev-kernel) do_prev_kernel ;;
+export) do_export ;;
+export-stop) do_export_stop ;;
+android) do_android ;;
+keep-slot) do_keep_slot ;;
+terminal) do_terminal ;;
+terminal-stop) do_terminal_stop ;;
+factory) die "factory reset needs the images/ layout (not on this device yet)" ;;
+*) die "usage: recovery-action probe|retry|prev-system|prev-kernel|export|export-stop|android|keep-slot|terminal|terminal-stop" ;;
+esac

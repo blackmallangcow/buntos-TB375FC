@@ -6,14 +6,16 @@
 # 커널이 이것을 PID 1로 띄운다.
 # - proc·sys·devtmpfs·devpts·tmpfs(/run)·configfs·pstore·debugfs를 붙이고 initramfs의 모듈을 올린다
 # - 직전 부팅의 pstore 기록을 /run/buntos/pstore에 떠 두고(지우지 않는다) 콘솔 기록의 끝을 보인다
-# - 커널, 명령줄, 장치 트리, CPU의 EL(설계안 12.1절), 화면을 알리고 LK가 넘긴 트리를 /run/buntos/fdt.dtb에 뜬다
+# - 커널, 명령줄, 장치 트리, CPU의 EL(설계안 12.1절), 화면을 알리고 커널이 쓰는 트리를 /run/buntos/fdt.dtb에 뜬다
 # - 명령줄에 root=가 있으면 그 파티션을 /sysroot에 붙여 switch_root로 넘어간다(try_root). /proc·/sys·/dev·/run을 함께
 #   옮기므로 /run/buntos의 기록이 진짜 루트에 남는다. 안드로이드 파티션은 건드리지 않는다
 # - 못 넘어가면(장치 없음, 붙지 않음, init이 돌지 못함) 까닭을 남기고 root=가 없을 때와 똑같이 이어 간다.
 #   기기에서는 이 길이 유일한 구조 수단이라, 되돌릴 수 없는 switch_root 앞에서 모든 실패를 먼저 걸러 낸다
 # - /etc/inittab을 만들어 busybox init에 넘긴다. busybox init이 console=의 화면(tty0)과 UART(ttyS0)에 셸을 띄우고
 #   "/init --late"를 한 번 돌린다
-# - --late: USB 가젯(usb-gadget: ACM + NCM, 기기 172.16.42.1/24)을 띄우고 ttyGS0에 셸을 더한다.
+# - 루트로 넘어가지 못하면 복구 메뉴(buntos-recovery, 설치기·복구 설계안 5절)를 띄운다. 켤 때 음량 아래 키를 누르고
+#   있었으면 넘어가기 전에 띄운다. 메뉴를 띄우지 못하면(화면이나 키가 없다) 예전처럼 셸로 남는다
+# - --late: USB 가젯(usb-gadget: ACM + NCM, 기기 172.16.42.1/24)을 띄운다. buntos.usbshell=1이면 ttyGS0에 셸을 더한다.
 #   nvdata·nvcfg·persist를 GPT 파티션 이름으로 찾아 /mnt/vendor/<이름>에 읽기 전용으로 붙인다(Wi-Fi 보정값이 nvdata에 있다)
 # 진행은 /dev/kmsg로 알린다. 커널이 모든 콘솔(simpledrm 화면, UART)과 dmesg, pstore에 함께 남기고, 같은 글을
 # /run/buntos/boot.log에도 적는다. 화면 콘솔(fbcon)에 한글 글꼴이 없어 기기에 찍는 글은 영어로 쓴다.
@@ -22,7 +24,7 @@
 # 커널 명령줄 옵션:
 #   root=PARTLABEL=<이름>|PARTUUID=<값>|UUID=<값>|/dev/<장치>  넘어갈 루트. 없으면 넘어가지 않는다
 #   rootfstype=<형식>      없으면 mount가 찾는다
-#   rootflags=<옵션>       mount -o에 더한다
+#   rootflags=<옵션>       mount -o에 더한다. btrfs 루트의 맨 위에 boot.conf가 있으면 subvol=은 boot.conf가 고른다
 #   rw, ro                 rw가 하나라도 있으면 rw, 없으면 ro (커널 기본값과 같다)
 #   init=<경로>            새 루트의 init (기본 /sbin/init)
 #   buntos.wait=<초>       루트 장치와, --late가 UDC와 nvdata를 기다리는 시간 (기본 30)
@@ -31,9 +33,25 @@
 #   buntos.debug=1         set -x
 #   buntos.autoreboot=<초> 그만큼 뒤에 따뜻하게 재부팅한다. 입력 장치가 없을 때 기록을 pstore에 남기는 시험용이다
 #   buntos.dump=1          재부팅 직전에 클럭, 레일, 인터럽트, 미뤄진 장치 등의 상태를 커널 기록에 남긴다 (console-ramoops-0)
+#   buntos.lk_bootmode=<n> 커널이 LK의 부팅 모드를 넘긴다. 2(복구)면 루트로 넘어가지 않고 복구로, 8·9(꺼진 채 충전)면 횟수를 세지 않는다
+#   buntos.recovery=0      복구 메뉴를 띄우지 않는다(넘어가지 못하면 예전처럼 셸로 남는다)
+#   buntos.usbshell=1      initramfs에 머물 때 USB 직렬(ttyGS0)에 암호 없는 셸을 연다(개발용). 없으면 복구 메뉴의
+#                          "터미널"을 화면에서 골라야 열린다
+#
+# 바뀐 곳(2026-12-09, 설치기·복구 설계안 4.2절): rootfstype=btrfs인 루트의 맨 위(subvolid=5)에 boot.conf가 있으면 그것으로
+# 켤 서브볼륨을 고르고 부팅 횟수를 센다(/usr/lib/buntos/bootconf.sh). 고른 것은 /run/buntos/boot-choice에 남겨 루트의
+# boot-ok가 잘 켜졌다고 적게 한다. 같은 루트가 세 번 이어서 잘 켜지지 않았거나 LK가 복구로 켰으면 복구로 간다.
+# boot.conf가 없으면 이전과 같다
+#
+# 바뀐 곳(2026-12-09, 설계안 5절): 복구 메뉴. 넘어가지 못하면(boot.conf의 복구, LK 복구 모드, 루트 실패) 셸 대신 메뉴를
+# 띄우고, 켤 때 음량 아래 키를 누르고 있었으면 넘어가기 전에 띄운다. ttyGS0 셸은 buntos.usbshell=1일 때만 연다(출시용
+# 프로필에서 USB에 꽂기만 해서 열리던 셸을 닫는다)
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=linux ENV=/etc/profile
 log=/run/buntos/boot.log
+# boot.conf 라이브러리. 루트의 boot-ok와 같은 파일이다(mkinitramfs.sh가 넣는다)
+# shellcheck source-path=SCRIPTDIR source=../mkosi.extra/usr/lib/buntos/bootconf.sh
+[ -f /usr/lib/buntos/bootconf.sh ] && . /usr/lib/buntos/bootconf.sh
 
 say() {
 	echo "$*" >>"$log"
@@ -195,7 +213,10 @@ late() {
 	wait_s=$(arg buntos.wait 30)
 	(
 		if /usr/libexec/buntos/usb-gadget "TB375FC initramfs"; then
-			echo "ttyGS0::respawn:/bin/sh" >>/etc/inittab && kill -HUP 1
+			# 바뀐 곳(2026-12-09): 암호 없는 USB 셸은 개발용 프로필(buntos.usbshell=1)에서만 연다
+			if [ "$(arg buntos.usbshell)" = 1 ]; then
+				echo "ttyGS0::respawn:/bin/sh" >>/etc/inittab && kill -HUP 1
+			fi
 			if [ "$(arg buntos.telnet)" = 1 ] && telnetd -b 172.16.42.1 -l /bin/sh; then
 				say "telnetd: 172.16.42.1:23, no password"
 			fi
@@ -340,6 +361,107 @@ move_mounts() {
 	done
 }
 
+# btrfs 루트의 맨 위를 잠깐 붙여 boot.conf로 켤 서브볼륨을 고르고 횟수를 적는다. flags(rootflags)를 고치고,
+# 고른 것을 /run/buntos/boot-choice에 남긴다. 복구로 가야 하면 1. boot.conf가 없거나 믿을 수 없으면 명령줄 그대로 켠다.
+# 맨 위는 루트로 넘어가기 전에 반드시 뗀다(/run과 함께 옮겨지면 새 루트에서 모든 서브볼륨이 보인다)
+boot_choice() {
+	local dev="$1" top=/run/buntos/top err mode note rc=0
+	mode=$(arg buntos.lk_bootmode)
+	printf 'kind=legacy\nroot=\n' >/run/buntos/boot-choice
+	if [ "$mode" = 2 ]; then
+		fail "boot: the bootloader started recovery (boot mode 2)"
+		printf 'kind=recovery\nroot=\nwhy=bootloader\n' >/run/buntos/boot-choice
+		return 1
+	fi
+	[ "$fstype" = btrfs ] || return 0
+	command -v bootconf_read >/dev/null || return 0
+	mkdir -p "$top"
+	if ! err=$(mount -t btrfs -o rw,subvolid=5 "$dev" "$top" 2>&1); then
+		say "boot.conf: could not mount the top of $dev ($err), using the command line"
+		return 0
+	fi
+	if ! bootconf_read "$top/boot.conf"; then
+		say "boot.conf: none, using the command line"
+	else
+		bootconf_choose "$top" "$mode"
+		[ -n "$bc_note" ] && echo "$bc_note" | while IFS= read -r note; do say "boot.conf: $note"; done
+		if [ "$bc_kind" = broken ]; then
+			fail "boot.conf: not usable, using the command line"
+		else
+			if [ -n "$bc_changed" ] && ! bootconf_write "$top/boot.conf"; then
+				fail "boot.conf: could not write it; this boot is not counted"
+			fi
+			say "boot.conf: default=$bc_default${bc_try:+ try=$bc_try ($bc_tries tries left)} pending=$bc_pending:" \
+				"$bc_kind $bc_choice"
+			printf 'kind=%s\nroot=%s\n' "$bc_kind" "$bc_choice" >/run/buntos/boot-choice
+			if [ "$bc_kind" = recovery ]; then
+				fail "boot: $bc_choice did not come up $BOOTCONF_LIMIT times in a row, starting recovery"
+				echo "why=boot-failed" >>/run/buntos/boot-choice
+				rc=1
+			else
+				flags=$(bootconf_flags "$flags" "$bc_choice")
+			fi
+		fi
+	fi
+	umount "$top" 2>/dev/null || umount -l "$top" || fail "boot.conf: could not unmount $top"
+	return $rc
+}
+
+# --- 복구 메뉴 (설치기·복구 설계안 5절, 2026-12-09) -------------------------------------------------------------
+RECOVERY=/usr/bin/buntos-recovery
+
+# 켤 때 음량 아래 키를 누르고 있었나. LK 복구 모드(2)는 어차피 메뉴로 가고, 꺼진 채 충전(8·9)에서는 묻지 않는다
+manual_recovery() {
+	[ "$(arg buntos.recovery 1)" != 0 ] && [ -x "$RECOVERY" ] || return 1
+	case $(arg buntos.lk_bootmode) in
+	2 | 8 | 9) return 1 ;;
+	esac
+	"$RECOVERY" keys-held
+}
+
+# 복구 메뉴를 띄운다. $1 들어온 길(auto, manual, bootloader), $2 루트 장치(모르면 빈 값). 디스크 일은 메뉴가
+# recovery-action에 맡긴다. 메뉴가 "boot"를 내면(손으로 들어와 60초 동안 아무것도 고르지 않았다) 0으로 돌아온다.
+# 다시 켜기와 끄기는 돌아오지 않는다. 메뉴를 띄우지 못하면 1이고, 부른 쪽이 예전 길로 간다
+recovery() {
+	local word
+	[ "$(arg buntos.recovery 1)" != 0 ] || return 1
+	if [ ! -x "$RECOVERY" ]; then
+		say "recovery: no menu in this initramfs"
+		return 1
+	fi
+	printf 'root_dev=%s\nmodel=TB375FC\n' "$2" >/run/buntos/recovery.env
+	say "recovery: menu ($1)"
+	# 바뀐 곳(2026-12-10): 메뉴를 배경으로 띄우고 wait로 기다린다. 예전처럼 $(…)로 부르면 PID 1이 메뉴의 출력을 읽는
+	# 동안 아무 자식도 거두지 않아, recovery-action이 띄운 뒤 고아가 된 파일 서버·터미널 셸이 끝나면 메뉴가 끝날 때까지
+	# 좀비로 남았다(#377 기기). wait는 기다리는 동안 PID 1의 다른 자식도 거둔다. 메뉴는 표준 입력을 읽지 않는다
+	"$RECOVERY" menu --entry "$1" >/run/buntos/recovery.word 2>>/run/buntos/recovery.log &
+	wait $!
+	word=$(cat /run/buntos/recovery.word 2>/dev/null)
+	# 바뀐 곳(2026-12-10): 메뉴가 돌고 끝난 부팅은 슬롯 b의 남은 횟수를 되돌린다(recovery-action keep-slot의 설명).
+	# 메뉴가 뜨지 못했으면 되돌리지 않는다. 그래야 화면도 못 띄우는 판이 되풀이될 때 LK가 안드로이드로 돌아간다
+	case $word in
+	boot | reboot | poweroff) /usr/libexec/buntos/recovery-action keep-slot 2>>/run/buntos/recovery.log ;;
+	esac
+	case $word in
+	boot)
+		say "recovery: nothing chosen, booting"
+		return 0
+		;;
+	reboot)
+		say "recovery: rebooting"
+		sync
+		reboot -f
+		;;
+	poweroff)
+		say "recovery: powering off"
+		sync
+		poweroff -f
+		;;
+	esac
+	fail "recovery: the menu did not run ($(tail -n 1 /run/buntos/recovery.log 2>/dev/null))"
+	return 1
+}
+
 # 넘어가지 못하고 돌아올 때 붙인 루트를 뗀다
 leave_root() {
 	umount /sysroot || say "root: could not unmount /sysroot"
@@ -366,8 +488,17 @@ try_root() {
 		sleep 1
 		i=$((i + 1))
 	done
+	# 복구 메뉴가 쓸 루트 장치(넘어가지 못해도 남긴다)
+	found_dev=$dev
+	# 바뀐 곳(2026-12-09): 켤 때 음량 아래 키를 누르고 있었으면 넘어가기 전에 복구 메뉴를 띄운다
+	if [ -n "$manual" ]; then
+		manual=
+		recovery manual "$dev"
+	fi
 	fstype=$(arg rootfstype)
 	flags=$(arg rootflags)
+	# 바뀐 곳(2026-12-09): 켤 서브볼륨을 boot.conf가 고른다. 복구로 가야 하면 넘어가지 않는다
+	boot_choice "$dev" || return 1
 	# LK가 ro를 덧붙여도 우리가 준 rw를 따른다
 	if words | grep -qx rw; then mode=rw; fi
 	mkdir -p /sysroot
@@ -420,8 +551,16 @@ main() {
 	fold -s -w 200 /proc/cmdline | while IFS= read -r l; do say "cmdline: $l"; done
 	say "device tree: model '$(tr -d '\0' </proc/device-tree/model 2>/dev/null)'," \
 		"compatible '$(tr '\0' ' ' </proc/device-tree/compatible 2>/dev/null)'"
-	# LK가 고친 뒤의 트리. 우리 트리의 무엇을 바꾸는지 견준다(설계안 2.2절)
-	cp /sys/firmware/fdt /run/buntos/fdt.dtb 2>/dev/null && say "device tree from LK saved to /run/buntos/fdt.dtb"
+	# 커널이 쓰는 트리. 바뀐 곳(2026-12-10): 예전 기록은 "device tree from LK"라 했지만, 시험 커널은 LK의 트리를
+	# 내장 트리로 바꿔 쓰므로 /sys/firmware/fdt는 내장 트리다. LK가 넘긴 트리는 커널이 /sys/firmware/buntos/lk_fdt로
+	# 따로 내놓는다(기기 식별자가 있어 뜨지 않고 자리만 알린다)
+	if cp /sys/firmware/fdt /run/buntos/fdt.dtb 2>/dev/null; then
+		if [ -e /sys/firmware/buntos/lk_fdt ]; then
+			say "device tree in use (built-in) saved to /run/buntos/fdt.dtb; LK's tree is /sys/firmware/buntos/lk_fdt"
+		else
+			say "device tree in use saved to /run/buntos/fdt.dtb"
+		fi
+	fi
 	if [ -f /etc/buntos/vendor_boot ]; then
 		say "vendor_boot: $(cat /etc/buntos/vendor_boot)"
 	else
@@ -459,7 +598,16 @@ main() {
 
 	# root=가 없으면 아무 말 없이 지금처럼 이어 간다
 	if [ -n "$(args root)" ]; then
-		try_root || fail "root: staying in the initramfs (shells on the consoles and USB)"
+		# 바뀐 곳(2026-12-09): 키는 모듈을 올린 뒤, 루트를 기다리기 전에 본다(기다리는 동안 손을 뗄 수 있다)
+		manual=
+		manual_recovery && manual=1
+		found_dev=
+		if ! try_root; then
+			entry=auto
+			grep -qx why=bootloader /run/buntos/boot-choice 2>/dev/null && entry=bootloader
+			recovery "$entry" "$found_dev"
+			fail "root: staying in the initramfs (shells on the consoles$([ "$(arg buntos.usbshell)" = 1 ] && echo ' and USB'))"
+		fi
 	fi
 
 	cons=$(consoles)

@@ -97,7 +97,7 @@ dtschema는 VM의 venv(`~/buntos-build/tb375fc/venv-dtschema`)에만 설치했�
 | `gpueb_mbox` | 데이터 `0x13c2fd80`(0x280), 제어 `0x13c62000`(0x7c), SPI 588 | 펌웨어 | `disabled` |
 | `dispsys0`·`dispsys1`, `ovlsys0`·`ovlsys1`, `mminfra`, `mdpsys0`·`mdpsys1`, `vdecsys`·`vdecsys_soc`, `vencsys`·`vencsys_c1` | 화면·MDP·코덱 클럭 게이트(패치 0100~0104) | 펌웨어, OEM | `disabled`. `power-domains`를 달지 않는다. VEN·MDP 도메인이 자기 블록의 게이트를 쓰고, 나머지는 probe가 도메인을 켰다 끄면 LK 화면이 꺼진다. 게이트에 `.is_enabled`가 없어 클럭 코어가 블록을 읽지 않는다 |
 | `spi0`~`spi7` | `0x11010000`~`0x11017000`(0x100), SPI 242~249, `mediatek,pad-select` 0(spi0~5)·1(spi6·7) | 펌웨어, OEM 드라이버 | `disabled`. compatible은 `mediatek,mt6897-spi` + 업스트림 `mediatek,mt6991-spi`(패치 0029). OEM `spi-mt65xx`의 `mt6985` 데이터와 업스트림 `mt6991` 데이터가 같은 기능이다. 클럭은 펌웨어처럼 `parent-clk` = topckgen `mainpll_d6_d2`(spi0~2)·`univpll_d6_d2`(spi3~7), `sel-clk` = spi 먹스, `spi-clk` = pericfg_ao 게이트다. 드라이버가 실제 클럭 값으로 분주를 계산한다(커뮤니티 포트는 26 MHz 자리값 때문에 SCLK가 약 52 MHz였다). OEM의 소프트웨어 CS는 업스트림이 쓰지 않는다 |
-| `watchdog` | `0x1c00a000`(0x100) | 펌웨어 | 7.2.12 `mtk_wdt`는 대체 compatible `mediatek,mt6589-wdt`로 붙고, 켜져 있으면 `WDOG_HW_RUNNING`으로 받아 커널이 쓰다듬는다. 펌웨어의 `syscon`·`simple-mfd`·reboot-mode는 뺐다 |
+| `watchdog` | `0x1c00a000`(0x100) | 펌웨어 | 7.2.12 `mtk_wdt`는 대체 compatible `mediatek,mt6589-wdt`로 붙고, 켜져 있으면 `WDOG_HW_RUNNING`으로 받아 커널이 쓰다듬는다. 바뀐 곳(2026-12-11): 처음에는 펌웨어의 `syscon`·`simple-mfd`·reboot-mode를 뺐으나 되살렸다. LK는 부팅 모드를 misc가 아니라 이 블록의 `NONRST_REG2`(0x24, 워치독 리셋에도 남는다)에서 읽는다(misc에 적은 `boot-recovery`를 기기 LK가 읽지도 지우지도 않았다). 자식 `syscon-reboot-mode`(offset 0x24, mask 0xf)에 `recovery` 2·`bootloader` 3만 둔다. 펌웨어의 charger 1, dm-verity-dev-corrupt 4, kpoc 5, ddr-reserve 6, meta 7, rpmbpk 8은 공장·키 기록 길이라 일부러 뺐다 |
 | `dvfsrc` | `system-controller@1c00f000`(0x1000), 클럭 `vlpckgen` `CLK_VLP_DVFSRC` | 펌웨어(주소), 업스트림 바인딩 | `disabled`. `mediatek,mt6897-dvfsrc`(패치 0219·0220). 코어 전압과 메모리 클럭 요청을 모으는 블록이고, 순정 비디오 펌웨어가 프레임을 풀기 전에 여기에 전압 단계를 요청한다. 드라이버가 보안 모니터에 초기화를 부르면 켜지고 최고 단계에 머문다(VCORE 0.725 → 0.775 V, 실측). 펌웨어의 `dvfsrc-vcore` 레귤레이터와 `opp*`, `dvfsrc-helper`·`dvfsrc-met` 자식은 넣지 않았다: 요청하는 드라이버가 아직 없다 |
 | `performance` | `0x11bc10`·`0x11bd30`·`0x11be50`(각 0x120) | 펌웨어 | 노드 이름을 첫 `reg`에 맞췄다(펌웨어 `@11bc00`). mt8195와 같은 CSRAM 배치에 도메인이 하나 더 있다 |
 | `reserved-memory` | 틀(셀 2, `ranges`) | 설계안 2.3 | 고정 예약(ATF, TEE, GenieZone, connsys 등)은 부트로더가 `mblock-*` 노드로 더한다 |
@@ -161,7 +161,7 @@ dtschema는 VM의 venv(`~/buntos-build/tb375fc/venv-dtschema`)에만 설치했�
 |---|---|
 | `arm/mediatek.yaml` | `lenovo,tb375fc`·`lenovo,tb373fu` + `mediatek,mt6897` |
 | `serial/mediatek,uart.yaml` | `mediatek,mt6897-uart` |
-| `watchdog/mediatek,mtk-wdt.yaml` | `mediatek,mt6897-wdt`(`mediatek,mt6589-wdt` 대체 목록) |
+| `watchdog/mediatek,mtk-wdt.yaml` | `mediatek,mt6897-wdt`(`mediatek,mt6589-wdt` 대체 목록). 바뀐 곳(2026-12-11): `syscon`·`simple-mfd`와 `reboot-mode` 자식(`syscon-reboot-mode`)도 받게 해야 한다. 2019년 MediaTek의 비슷한 제안("Support MTK reboot mode driver")은 들어가지 않았다 |
 | `timer/mediatek,timer.yaml` | `mediatek,mt6897-timer`(`mediatek,mt6765-timer` 대체 목록) |
 | `usb/mediatek,mtu3.yaml`, `usb/mediatek,mtk-xhci.yaml` | `mediatek,mt6897-mtu3`, `mediatek,mt6897-xhci` |
 | `phy/mediatek,xsphy.yaml` | `mediatek,mt6897-xsphy` |

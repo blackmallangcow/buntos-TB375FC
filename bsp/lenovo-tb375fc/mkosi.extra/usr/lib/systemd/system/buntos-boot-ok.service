@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# boot-complete.target에 닿으면(확인이 모두 통과하면) boot.conf에 이번 시동이 잘 됐다고 적는다. try로 켠 루트는 default가 되고,
+# default의 실패 횟수(pending)는 0이 된다. 꺼진 채 충전은 graphical.target에 가지 않으므로 돌지 않는다
+[Unit]
+Description=Mark this boot good in boot.conf
+ConditionPathExists=/run/buntos/boot-choice
+Requires=boot-complete.target
+After=boot-complete.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/buntos/boot-ok
+
+[Install]
+WantedBy=graphical.target

@@ -1,0 +1,91 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 이번 시동이 잘 됐다고 boot.conf에 적는다(설치기·복구 설계안 4.2절, 2026-12-09). systemd의 자동 부팅 평가와 같은 꼴이다:
+# boot-complete.target 앞에서 확인(--check)이 돌고, 통과하면 그 뒤에 적기가 돈다(buntos-boot-check·buntos-boot-ok.service).
+#   boot-ok --check   로그인 화면(greetd)이 뜨고 20초 동안 그대로인지 본다. 5분 안에 안 되면 실패해, 이 시동은 잘 된 것으로
+#                     적히지 않는다(다음 켜기에서 initramfs가 실패로 센다)
+#   boot-ok           initramfs가 남긴 /run/buntos/boot-choice를 읽어, try로 켰으면 그 루트를 default로 올리고, default로
+#                     켰으면 pending을 0으로 되돌린다. 지금 붙은 루트가 boot-choice의 루트와 다르면 아무것도 적지 않는다
+# boot.conf가 없는 기기(boot-choice의 kind=legacy)에서는 아무것도 하지 않는다.
+set -u
+# shellcheck source-path=SCRIPTDIR source=../../lib/buntos/bootconf.sh
+. /usr/lib/buntos/bootconf.sh
+choice=/run/buntos/boot-choice
+
+say() {
+	echo "boot-ok: $*"
+}
+
+check() {
+	local waited=0
+	while [ "$waited" -lt 300 ]; do
+		if systemctl is-active --quiet greetd.service; then
+			sleep 20
+			if systemctl is-active --quiet greetd.service; then
+				say "the login screen is up"
+				return 0
+			fi
+			say "greetd stopped again, waiting"
+		fi
+		sleep 2
+		waited=$((waited + 2))
+	done
+	say "the login screen did not come up within 5 minutes; this boot is not marked good"
+	return 1
+}
+
+bless() {
+	local kind root dev fsroot top rc=0
+	kind=$(sed -n 's/^kind=//p' "$choice" 2>/dev/null)
+	root=$(sed -n 's/^root=//p' "$choice" 2>/dev/null)
+	case $kind in
+	try | default) ;;
+	*)
+		say "nothing to mark (${kind:-no boot choice})"
+		return 0
+		;;
+	esac
+	if ! bootconf_name_ok "$root"; then
+		say "the boot choice names no usable root ('$root')"
+		return 1
+	fi
+	# 지금 / 가 정말 그 서브볼륨인가(명령줄을 손으로 바꿔 다른 루트로 켰으면 적지 않는다)
+	fsroot=$(findmnt -no FSROOT /)
+	if [ "$fsroot" != "/$root" ]; then
+		say "/ is $fsroot, not /$root; leaving boot.conf alone"
+		return 1
+	fi
+	dev=$(findmnt -nvo SOURCE /)
+	top=$(mktemp -d /run/buntos/boot-ok.XXXXXX) || return 1
+	if ! mount -t btrfs -o subvolid=5 "$dev" "$top"; then
+		say "cannot mount the top of $dev"
+		rmdir "$top"
+		return 1
+	fi
+	if ! bootconf_read "$top/boot.conf"; then
+		say "boot.conf is gone; nothing to mark"
+	elif bootconf_bless "$root" "$kind"; then
+		if bootconf_write "$top/boot.conf"; then
+			say "$root came up ($kind); default=$bc_default"
+		else
+			say "could not write boot.conf"
+			rc=1
+		fi
+	else
+		say "already marked, or boot.conf changed since boot; leaving it"
+	fi
+	umount "$top" || umount -l "$top"
+	rmdir "$top"
+	return $rc
+}
+
+case ${1:-} in
+--check) check ;;
+'') bless ;;
+*)
+	echo "사용법: boot-ok [--check]" >&2
+	exit 2
+	;;
+esac

@@ -64,6 +64,7 @@
 - **connsys의 멈추는 곳:** `wfdma allocation failed`, `scp-shm allocation failed`, SMC `0xc200041a`의 답이 0x100이 아닐 때 `Fail to set connsys emi addr`와 `Fail to set gps emi addr`는 panic이다.
 - **connsys가 트리에 쓰는 것:** `/soc/consys`와 `/gps`에 `emi-addr`, `mblock_fdt_append`에서 `/soc/wifi`에 `memory-region`.
 - **`b_mode`:** 2이면 scp, ccu, spm, apu, apusys_rv, dpm, adsp, gpueb, connsys를 부르지 않고, 8이면 connsys만 건너뛴다. modem과 vcp는 언제나 부른다. 2는 복구 부팅, 8은 전원 끈 충전으로 본다 [짐작]. GPUEB를 잃으므로 쓸 길이 아니다.
+  - 바뀐 곳(2026-12-11, #381 기기 확인): 2가 복구 부팅인 것은 기록으로 맞다(워치독 reboot-mode로 복구 모드에 들어가면 `buntos.lk_bootmode=2`) [기록]. 그때의 LK 트리를 떠 보니 `/consys@18000000`의 `emi-addr`은 순정 트리의 4바이트 0 그대로이고 `/wifi@18000000`의 `memory-region`은 없다. 예약 영역은 보통 부팅의 49개에서 37개로 줄어, consys emi, wifi, SCP 셋, CCU, APU 셋, ADSP 둘, GPU PMA가 빠진다. 그러나 `/soc/gpueb@13c00000`의 `gpueb_mem_addr`·`gpueb_mem_size`와 `me_GPUEB_SHARED` 예약 영역은 보통 부팅처럼 있다(GPUEB 펌웨어를 올렸는지는 모른다). 커널의 LK 값 합치기(`test-kernel/builtin-dtb.py`)가 이 모양에서 connsys만 끄고 나머지를 합치도록 고쳤다.
 
 11개가 모두 `_b`의 파티션과 순정 트리로 도는 것은 기록에서 봤다 [기록]. 파티션 쪽은 이 길에서도 그대로이고, 달라지는 것은 트리다.
 

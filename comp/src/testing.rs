@@ -299,9 +299,15 @@ impl Server {
 
     /// 새 클라이언트를 붙이고 전역 목록까지 받는다
     pub fn connect(&mut self) -> TestClient {
+        self.connect_with(|_| {})
+    }
+
+    /// 서버 쪽 소켓을 `configure`로 손본 뒤 붙인다 (예: 보내기 버퍼를 줄여 이벤트가 몰리는 것을 흉내 낸다)
+    pub fn connect_with(&mut self, configure: impl FnOnce(&UnixStream)) -> TestClient {
         let (ours, theirs) = UnixStream::pair().expect("socket pair");
         ours.set_nonblocking(true).unwrap();
         theirs.set_nonblocking(true).unwrap();
+        configure(&ours);
         self.display
             .handle()
             .insert_client(ours, Arc::new(TestClientData::default()))

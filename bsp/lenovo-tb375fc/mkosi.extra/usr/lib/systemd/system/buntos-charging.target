@@ -6,7 +6,9 @@
 [Unit]
 Description=Charging while off
 Requires=basic.target
-Wants=buntos-display.service buntos-charge.service buntos-charging.service
+# 바뀐 곳(2026-12-10): 충전 부팅도 슬롯 b의 남은 횟수를 되돌린다. 이 부팅은 multi-user.target에 가지 않아 횟수가
+# 줄기만 했다(기기에서 충전 부팅과 복구 메뉴를 거쳐 1까지 내려감). 루트와 systemd가 여기까지 왔으면 커널은 산 것이다
+Wants=buntos-display.service buntos-charge.service buntos-charging.service buntos-slot-keep.service
 Conflicts=rescue.service rescue.target
 After=basic.target rescue.service rescue.target
 AllowIsolate=yes

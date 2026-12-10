@@ -6,6 +6,8 @@
 
 # 화면 콘솔 (LK가 켠 화면을 simple-framebuffer로 받는다)
 simpledrm
+# 키 입력 장치(/dev/input/event*). 복구 메뉴(buntos-recovery)가 음량·전원 키를 읽는다. 바뀐 곳(2026-12-09): 복구 메뉴를 넣으며 더했다
+evdev
 # 직전 부팅 기록 (pstore 백엔드)
 ramoops
 # 워치독. LK가 하드웨어 워치독을 켜 두므로 커널이 받아 먹이지 않으면 기기가 다시 켜진다(커뮤니티 포트의 실측)

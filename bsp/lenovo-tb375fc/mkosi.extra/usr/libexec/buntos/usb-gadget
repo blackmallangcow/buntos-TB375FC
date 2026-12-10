@@ -103,5 +103,15 @@ cat >/run/buntos/udhcpd.conf <<-CONF
 	pidfile /run/buntos/udhcpd.pid
 CONF
 touch /run/buntos/udhcpd.leases
-busybox udhcpd /run/buntos/udhcpd.conf
-say "usb gadget: $udc, acm (shell on ttyGS0) + $net ($ifname 172.16.42.1/24, host 172.16.42.2)"
+# 바뀐 곳(2026-12-10): 이미 도는 udhcpd가 있으면 또 띄우지 않는다. 복구 메뉴는 터미널·파일 꺼내기를 열 때마다 이 스크립트를
+# 다시 불러, 기기(#377)에서 udhcpd가 둘 돌았다. 서비스를 다시 시작하면 옛 것은 cgroup과 함께 끝나 pid 파일만 남는다
+dhcpd_running() {
+	pid=$(cat /run/buntos/udhcpd.pid 2>/dev/null) || return 1
+	case $pid in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	[ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' <"/proc/$pid/cmdline" | grep -q udhcpd
+}
+dhcpd_running || busybox udhcpd /run/buntos/udhcpd.conf
+# 바뀐 곳(2026-12-09): ttyGS0의 셸은 부르는 쪽이 정한다(initramfs는 buntos.usbshell=1일 때만). 셸이 있다고 쓰지 않는다
+say "usb gadget: $udc, acm (ttyGS0) + $net ($ifname 172.16.42.1/24, host 172.16.42.2)"

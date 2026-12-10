@@ -15,7 +15,7 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 # 코드 파일은 각자 SPDX 헤더를 단다. 이 항목은 헤더를 읽지 못할 때만 쓰인다.
 # reuse는 앞 2KiB로 인코딩을 추정하는데, 그 경계에서 한글 글자가 잘리면 파일을 읽지 못한다.
 [[annotations]]
-path = ["access/**", "agent/**", "bsp/**", "comp/**", "face/**", "greeter/**", "i18n/**", "image/**", "keyboard/**", "packages/**", "settings/**", "shell/**", "sound/**", "tests/**", "theme/**", "tools/**"]
+path = ["access/**", "agent/**", "bsp/**", "comp/**", "face/**", "greeter/**", "i18n/**", "image/**", "keyboard/**", "packages/**", "recovery/**", "settings/**", "shell/**", "sound/**", "tests/**", "theme/**", "tools/**"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 buntOS contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
@@ -25,6 +25,14 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 # 패치마다 지은이는 From:에, 코드의 저작권은 그 파일 머리에 있다
 [[annotations]]
 path = ["kernel/tb375fc/patches/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 buntOS contributors"
+SPDX-License-Identifier = "GPL-2.0-only"
+
+# EVDI(DisplayLink/evdi의 커널 모듈, GPL-2.0-only)에 얹는 고침과 그것을 리눅스 빌드 목록에 넣는 패치다. 위와 같은
+# 까닭으로 머리를 달 수 없고, 고치는 파일과 같은 GPL-2.0-only다
+[[annotations]]
+path = ["kernel/tb375fc/evdi/*.patch"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 buntOS contributors"
 SPDX-License-Identifier = "GPL-2.0-only"
@@ -193,3 +201,17 @@ path = ["third_party/smithay-drm-damage-transform.patch"]
 precedence = "override"
 SPDX-FileCopyrightText = "Smithay contributors"
 SPDX-License-Identifier = "MIT"
+
+# 복구 화면의 부분 글꼴(recovery/fonts/mkfont.py가 Pretendard 1.3.9에서 만든다). OFL의 "Modified Version"이라 예약 이름
+# "Pretendard"를 쓰지 않고 "Bunt Recovery Sans"로 바꿨다. 저작권과 라이선스는 원본을 따른다
+[[annotations]]
+path = ["recovery/fonts/*.otf"]
+precedence = "override"
+# 바뀐 곳(2026-12-09): Pretendard의 LICENSE에 함께 적힌 원천 글꼴(Source Han Sans, Inter, M PLUS 1)의 저작권도 옮겨 적는다
+SPDX-FileCopyrightText = [
+  "2021 Kil Hyung-jin (https://github.com/orioncactus/pretendard), with Reserved Font Name 'Pretendard'",
+  "2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'",
+  "2016 The Inter Project Authors (https://github.com/rsms/inter), with Reserved Font Name 'Inter'",
+  "2021 The M+ FONTS Project Authors (https://github.com/coz-m/MPLUS_FONTS), with Reserved Font Name 'M PLUS 1'",
+]
+SPDX-License-Identifier = "OFL-1.1"

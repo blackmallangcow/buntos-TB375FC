@@ -1,0 +1,381 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 복구 동작(../mkosi.extra/usr/libexec/buntos/recovery-action)과 buntos-recovery 도구(snapshot, slot, clear-recovery, share)를
+# 진짜 btrfs(루프 장치) 위에서 시험한다. 기기도 QEMU도 없이 루트 권한만 있으면 돈다(설치기·복구 설계안 5절, 2026-12-09).
+# - initramfs와 같은 busybox 애플릿으로 한 번(busybox의 애플릿을 PATH 맨 앞에 둔다), dash와 coreutils로 한 번 돈다
+# - misc와 boot_a·boot_b는 보통 파일로, USB 가젯은 아무것도 하지 않는 대역으로 바꾼다. 파일 서버는 127.0.0.1에서 듣는다
+# - 경우마다 디스크를 새로 만든다: 루트 서브볼륨 buntos-full(dpkg 상태, /home, 모듈 둘, 이전 커널), apt-guard 스냅숏 둘,
+#   pending=3인 boot.conf
+# 화면과 키, initramfs의 /init과의 연결은 test.sh(QEMU)가 본다.
+# 사용법: recovery-action-test.sh [--bin buntos-recovery 경로]   (기본: 저장소의 target/debug/buntos-recovery)
+# shellcheck disable=SC2016,SC2034 # check의 조건은 작은따옴표 글을 eval로 풀고, out·err·file·page는 그 안에서 읽는다
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+action=$here/../mkosi.extra/usr/libexec/buntos/recovery-action
+lib=$here/../mkosi.extra/usr/lib/buntos/bootconf.sh
+bin=$repo/target/debug/buntos-recovery
+while [[ $# -gt 0 ]]; do
+	case $1 in
+	--bin) bin=$2; shift 2 ;;
+	*) echo "모르는 인자: $1" >&2; exit 2 ;;
+	esac
+done
+[[ $(id -u) == 0 ]] || { echo "루트 권한이 필요하다(루프 장치와 mount)" >&2; exit 1; }
+for tool in mkfs.btrfs btrfs losetup python3 curl tar; do
+	command -v "$tool" >/dev/null || { echo "$tool이 없다" >&2; exit 1; }
+done
+[[ -x $bin ]] || { echo "$bin이 없다. cargo build -p buntos-recovery" >&2; exit 1; }
+
+work=$(mktemp -d)
+loop=''
+cleanup() {
+	set +e
+	[[ -f $work/run/share.pid ]] && kill "$(cat "$work/run/share.pid")" 2>/dev/null
+	for m in "$work/run/recovery-export" "$work/run/recovery-top" "$work/top"; do
+		grep -q " $m " /proc/mounts && umount -l "$m"
+	done
+	[[ -n $loop ]] && losetup -d "$loop"
+	rm -rf "$work"
+}
+trap cleanup EXIT
+
+pass=0 fail=0
+ok() { echo "  통과: $1"; pass=$((pass + 1)); }
+bad() { echo "  실패: $1"; fail=$((fail + 1)); }
+# 바뀐 곳(2026-12-09): 조건은 pipefail 없이 푼다. "목록 | grep -q"에서 grep이 먼저 끝나면 앞 명령이 SIGPIPE로 죽어 맞는
+# 조건도 가끔 실패했다(맥 빌드 VM의 busybox 차례, 108개 가운데 하나). 판단은 마지막 명령(grep)이 한다
+check() {
+	local _ok=0
+	set +o pipefail
+	eval "$2" || _ok=1
+	set -o pipefail
+	if [ $_ok = 0 ]; then ok "$1"; else bad "$1 ($2)"; fi
+}
+
+truncate -s 400M "$work/disk.img"
+loop=$(losetup -f --show "$work/disk.img")
+port=$((20000 + RANDOM % 20000))
+
+# misc: 맨 앞 boot-recovery, 0x800에 bootloader_control(_b 활성)
+make_misc() {
+	python3 -I - "$1" <<'EOF'
+import sys, zlib
+b = bytearray(0x1000)
+b[:13] = b"boot-recovery"
+bc = bytearray(32)
+bc[0:3] = b"_b\0"
+bc[4:8] = b"BCAB"
+bc[8] = 1
+bc[9] = 2
+bc[12] = 14 | (7 << 4) | 0x80
+bc[14] = 15 | (6 << 4)
+bc[28:32] = zlib.crc32(bytes(bc[:28])).to_bytes(4, "little")
+b[0x800:0x820] = bc
+open(sys.argv[1], "wb").write(b)
+EOF
+}
+
+# misc의 활성 슬롯(우선순위가 높은 쪽)과 명령 칸
+misc_state() {
+	python3 -I - "$1" <<'EOF'
+import sys
+b = open(sys.argv[1], "rb").read()
+bc = b[0x800:0x820]
+print(("a" if (bc[12] & 15) >= (bc[14] & 15) else "b") + " " + (b[:13].decode(errors="replace").strip("\0") or "-"))
+EOF
+}
+
+# 슬롯 b의 남은 횟수(비트 4~6)
+b_tries() {
+	python3 -I -c 'import sys; print((open(sys.argv[1], "rb").read()[0x80e] >> 4) & 7)' "$1"
+}
+
+# 경우마다 새 디스크
+fresh() {
+	local t=$work/top r
+	grep -q " $t " /proc/mounts && umount "$t"
+	mkfs.btrfs -q -f "$loop"
+	mkdir -p "$t"
+	mount -t btrfs "$loop" "$t"
+	btrfs -q subvolume create "$t/buntos-full"
+	r=$t/buntos-full
+	mkdir -p "$r/var/lib/dpkg" "$r/home/user/문서" "$r/var/lib/buntos/boot" \
+		"$r/usr/lib/modules/7.2.12-tb375fc-371" "$r/usr/lib/modules/7.2.12-tb375fc-375"
+	echo status >"$r/var/lib/dpkg/status"
+	touch -d '2026-12-08 12:00:00 UTC' "$r/var/lib/dpkg/status"
+	echo "견적" >"$r/home/user/문서/견적서.txt"
+	echo v2 >"$r/marker"
+	head -c 300000 /dev/urandom >"$r/var/lib/buntos/boot/prev.img"
+	printf 'build=371\nrelease=7.2.12-tb375fc-371\nsha256=%s\n' \
+		"$(sha256sum <"$r/var/lib/buntos/boot/prev.img" | cut -d' ' -f1)" >"$r/var/lib/buntos/boot/prev.info"
+	mkdir -p "$t/snapshots"
+	echo v0 >"$r/marker"
+	btrfs -q subvolume snapshot -r "$r" "$t/snapshots/apt-20261130-010000"
+	echo v1 >"$r/marker"
+	btrfs -q subvolume snapshot -r "$r" "$t/snapshots/apt-20261201-031500"
+	echo v2 >"$r/marker"
+	printf 'default=buntos-full\npending=3\n' >"$t/boot.conf"
+	umount "$t"
+	make_misc "$work/misc"
+	head -c 1048576 /dev/urandom >"$work/boot_b"
+	: >"$work/boot_a"
+	rm -rf "$work/run"
+	mkdir -p "$work/run"
+	printf 'root_dev=%s\nmodel=TB375FC\n' "$loop" >"$work/run/recovery.env"
+}
+
+# 맨 위를 잠깐 붙여 명령을 돌린다
+on_top() {
+	local t=$work/top rc=0
+	mount -t btrfs -o subvolid=5 "$loop" "$t"
+	(cd "$t" && eval "$1") || rc=$?
+	umount "$t"
+	return $rc
+}
+
+# 동작 하나. out, err, rc에 담는다
+act() {
+	set +e
+	# shellcheck disable=SC2086 # $shell은 "busybox sh"처럼 낱말 둘일 수 있다
+	out=$(env BUNTOS_RECOVERY_RUN="$work/run" BUNTOS_RECOVERY_BIN="$bin" BUNTOS_RECOVERY_GADGET="$work/gadget" \
+		BUNTOS_RECOVERY_CMDLINE="$work/cmdline" BUNTOS_RECOVERY_BOOTCONF="$lib" BUNTOS_RECOVERY_KMSG=/dev/null \
+		BUNTOS_RECOVERY_MISC="$work/misc" BUNTOS_RECOVERY_BOOT="$work/boot_b" BUNTOS_RECOVERY_BOOT_A="$work/boot_a" \
+		BUNTOS_RECOVERY_LISTEN="127.0.0.1:$port" BUNTOS_RECOVERY_RELEASE=7.2.12-tb375fc-375 \
+		BUNTOS_RECOVERY_PATH="$path" $shell "$action" "$@" 2>"$work/err")
+	rc=$?
+	err=$(tail -n 1 "$work/err")
+	set -e
+}
+
+printf '#!/bin/sh\nexit 0\n' >"$work/gadget"
+chmod +x "$work/gadget"
+echo 'console=tty0 root=PARTLABEL=buntos rootflags=subvol=buntos-full rootfstype=btrfs rw androidboot.slot_suffix=_b' \
+	>"$work/cmdline"
+
+# busybox 애플릿만 보이는 PATH: mount, umount, stat, date, dd, head, sha256sum, setsid 등이 initramfs와 같다
+mkdir -p "$work/bb"
+if command -v busybox >/dev/null; then
+	for a in $(busybox --list); do ln -sf "$(command -v busybox)" "$work/bb/$a"; done
+fi
+
+runs=()
+command -v busybox >/dev/null && runs+=("busybox sh|$work/bb:/usr/sbin:/usr/bin:/sbin:/bin")
+command -v dash >/dev/null && runs+=("dash|/usr/sbin:/usr/bin:/sbin:/bin")
+
+for run in "${runs[@]}"; do
+	shell=${run%%|*}
+	path=${run#*|}
+	echo "== $shell"
+
+	fresh
+	act probe
+	check "probe는 0으로 끝난다" '[ $rc = 0 ]'
+	for want in model=TB375FC slot=b kernel=375 terminal=1 android=1 system_date=2026-12-08 prev_system=2026-12-01 \
+		prev_system_home=revert prev_kernel=371 export=1; do
+		check "probe: $want" 'printf "%s\n" "$out" | grep -qx "$want"'
+	done
+	check "probe는 맨 위를 떼고 끝낸다" '! grep -q " $work/run/recovery-top " /proc/mounts'
+	check "probe는 공장 초기화를 보이지 않는다(images/ 없음)" '! printf "%s\n" "$out" | grep -q factory'
+
+	# 이전 커널의 모듈이 없으면 항목을 숨긴다
+	on_top 'rm -r buntos-full/usr/lib/modules/7.2.12-tb375fc-371'
+	act probe
+	check "모듈이 없으면 이전 커널을 숨긴다" '! printf "%s\n" "$out" | grep -q prev_kernel'
+
+	# 루트를 모르면(찾지 못했다) 디스크 없는 항목만
+	printf 'model=TB375FC\n' >"$work/run/recovery.env"
+	act probe
+	check "루트를 모르면 디스크 항목이 없다" \
+		'[ $rc = 0 ] && ! printf "%s\n" "$out" | grep -qE "prev_|export|system_date"'
+	check "루트를 몰라도 안드로이드와 터미널은 있다" \
+		'printf "%s\n" "$out" | grep -qx android=1 && printf "%s\n" "$out" | grep -qx terminal=1'
+
+	fresh
+	act retry
+	check "retry: 다시 켠다" '[ $rc = 0 ] && printf "%s\n" "$out" | grep -qx next=reboot'
+	check "retry: 바꿨다고 알린다" 'printf "%s\n" "$out" | grep -qx changed=1'
+	check "retry: pending을 0으로" 'on_top "grep -qx pending=0 boot.conf"'
+	check "retry: misc의 boot-recovery를 지운다" '[ "$(misc_state "$work/misc")" = "b -" ]'
+
+	fresh
+	act prev-system
+	check "prev-system: 다시 켠다" '[ $rc = 0 ] && printf "%s\n" "$out" | grep -qx next=reboot'
+	check "prev-system: 루트가 가장 새 스냅숏(v1)이 됐다" 'on_top "grep -qx v1 buntos-full/marker"'
+	check "prev-system: 새 루트는 쓸 수 있는 서브볼륨이다" \
+		'on_top "[ \$(stat -c %i buntos-full) = 256 ] && touch buntos-full/w && [ \$(btrfs property get -ts buntos-full ro) = ro=false ]"'
+	check "prev-system: 옛 루트(v2)를 남긴다" 'on_top "grep -qx v2 buntos-full.before-rollback-*/marker"'
+	check "prev-system: 스냅숏은 그대로" 'on_top "[ -d snapshots/apt-20261201-031500 ] && [ -d snapshots/apt-20261130-010000 ]"'
+	check "prev-system: pending을 0으로" 'on_top "grep -qx pending=0 boot.conf"'
+
+	fresh
+	on_top 'btrfs -q subvolume delete snapshots/apt-*'
+	act prev-system
+	check "스냅숏이 없으면 실패하고 까닭을 낸다" '[ $rc != 0 ] && [ "$err" = "no apt-guard snapshot in /snapshots" ]'
+	check "스냅숏이 없으면 아무것도 바꾸지 않는다" \
+		'! printf "%s\n" "$out" | grep -qx changed=1 && on_top "grep -qx v2 buntos-full/marker && ! ls -d buntos-full.before-* 2>/dev/null"'
+
+	fresh
+	cp "$work/boot_b" "$work/boot_b.before"
+	on_top 'cp buntos-full/var/lib/buntos/boot/prev.img '"$work/prev.before"
+	act prev-kernel
+	check "prev-kernel: 다시 켠다" '[ $rc = 0 ] && printf "%s\n" "$out" | grep -qx next=reboot'
+	check "prev-kernel: boot_b 앞이 prev.img다" \
+		'cmp -s -n "$(stat -c %s "$work/prev.before")" "$work/boot_b" "$work/prev.before"'
+	check "prev-kernel: boot_b의 크기는 그대로" '[ "$(stat -c %s "$work/boot_b")" = 1048576 ]'
+	check "prev-kernel: 옛 boot_b가 다음 prev.img다" \
+		'on_top "cmp -s buntos-full/var/lib/buntos/boot/prev.img $work/boot_b.before"'
+	check "prev-kernel: prev.info는 지금 커널(375)" \
+		'on_top "grep -qx build=375 buntos-full/var/lib/buntos/boot/prev.info && grep -qx release=7.2.12-tb375fc-375 buntos-full/var/lib/buntos/boot/prev.info"'
+	check "prev-kernel: 임시 파일을 남기지 않는다" 'on_top "! ls buntos-full/var/lib/buntos/boot/*.new 2>/dev/null"'
+	# 다시 하면 돌아온다(맞바꾸기). 375의 모듈이 있어야 보인다
+	act probe
+	check "맞바꾼 뒤 이전 커널은 375" 'printf "%s\n" "$out" | grep -qx prev_kernel=375'
+	act prev-kernel
+	check "두 번 하면 처음 boot_b로 돌아온다" '[ $rc = 0 ] && cmp -s "$work/boot_b" "$work/boot_b.before"'
+
+	fresh
+	on_top 'echo sha256=0000 >>buntos-full/var/lib/buntos/boot/prev.info'
+	cp "$work/boot_b" "$work/boot_b.before"
+	act prev-kernel
+	check "prev.img의 해시가 다르면 쓰지 않는다" \
+		'[ $rc != 0 ] && [ "$err" = "prev.img does not match the sha256 in prev.info" ] && cmp -s "$work/boot_b" "$work/boot_b.before"'
+
+	fresh
+	act android
+	check "android: 다시 켠다" '[ $rc = 0 ] && printf "%s\n" "$out" | grep -qx next=reboot'
+	check "android: 슬롯 a가 활성이고 boot-recovery를 지웠다" '[ "$(misc_state "$work/misc")" = "a -" ]'
+	head -c 2048 /dev/zero >"$work/misc"
+	act android
+	check "bootloader_control이 없으면 실패한다" '[ $rc != 0 ] && [ "$err" = "cannot make slot a active" ]'
+
+	# 바뀐 곳(2026-12-10): 메뉴를 띄우기 전에 슬롯 b의 남은 횟수를 되돌린다(make_misc의 _b는 6회)
+	fresh
+	act keep-slot
+	check "keep-slot: 슬롯 b의 남은 횟수를 7로 되돌린다" '[ $rc = 0 ] && [ -z "$out" ] && [ "$(b_tries "$work/misc")" = 7 ]'
+	check "keep-slot: 활성 슬롯과 맨 앞 명령 칸은 그대로" '[ "$(misc_state "$work/misc")" = "b boot-recovery" ]'
+	act android
+	act keep-slot
+	check "keep-slot: 슬롯 a가 활성이면 건드리지 않는다" '[ $rc = 0 ] && [ "$(b_tries "$work/misc")" = 7 ] && [ "$(misc_state "$work/misc")" = "a -" ]'
+	head -c 2048 /dev/zero >"$work/misc"
+	act keep-slot
+	check "keep-slot: bootloader_control이 없어도 메뉴를 막지 않는다" '[ $rc = 0 ] && [ -z "$out" ]'
+
+	fresh
+	act export
+	check "export: 켜 둔다" '[ $rc = 0 ] && printf "%s\n" "$out" | grep -qx next=hold'
+	page=$(curl -fsS -H "Host: 127.0.0.1:$port" "http://127.0.0.1:$port/user/" || true)
+	check "export: 브라우저 목록에 폴더가 보인다" 'printf "%s" "$page" | grep -q "문서"'
+	file=$(curl -fsS -H "Host: 127.0.0.1:$port" "http://127.0.0.1:$port/user/%EB%AC%B8%EC%84%9C/%EA%B2%AC%EC%A0%81%EC%84%9C.txt" || true)
+	check "export: 파일을 받는다" '[ "$file" = "견적" ]'
+	# 바뀐 곳(2026-12-09): 받기 실패를 숨기지 않는다. 실패하면 curl의 종료 코드와 tar 목록을 남긴다
+	curl_rc=0
+	curl -fsS -H "Host: 127.0.0.1:$port" "http://127.0.0.1:$port/user/?tar" -o "$work/home.tar" 2>"$work/curl.err" || curl_rc=$?
+	check "export: 폴더를 tar로 받는다" '[ $curl_rc = 0 ] && tar -tf "$work/home.tar" | grep -q "user/"'
+	if ! { [ $curl_rc = 0 ] && tar -tf "$work/home.tar" >/dev/null 2>&1; }; then
+		echo "    curl $curl_rc $(head -c 200 "$work/curl.err"), $(stat -c %s "$work/home.tar" 2>/dev/null || echo 0)바이트, tar -tf: $(tar -tf "$work/home.tar" 2>&1 | head -n 5 | tr '\n' ' ')"
+	fi
+	check "export: 읽기 전용으로 붙였다" 'grep " $work/run/recovery-export " /proc/mounts | grep -q "[ ,]ro[ ,]"'
+	act export
+	check "export를 두 번 해도 하나만 띄운다" '[ $rc = 0 ] && [ "$(grep -c " $work/run/recovery-export " /proc/mounts)" = 1 ]'
+	act export-stop
+	check "export-stop: 메뉴로" '[ $rc = 0 ] && printf "%s\n" "$out" | grep -qx next=menu'
+	check "export-stop: 떼었다" '! grep -q " $work/run/recovery-export " /proc/mounts'
+	check "export-stop: 서버가 멈췄다" '! curl -fsS -m 2 "http://127.0.0.1:$port/" >/dev/null 2>&1'
+
+	# 바뀐 곳(2026-12-10): share.pid가 좀비(끝났지만 아무도 거두지 않은 프로세스)를 가리키면 켜져 있다고 보지 않고 다시
+	# 띄운다. 메뉴가 도는 동안 끝난 파일 서버가 PID 1의 좀비로 남으면 kill -0은 성공해 "켜져 있다"고 잘못 봤다
+	fresh
+	python3 -I -c 'import os, sys, time
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+open(sys.argv[1], "w").write(f"{pid}\n")
+time.sleep(30)' "$work/run/share.pid" </dev/null >/dev/null 2>&1 &
+	zparent=$!
+	zombie=''
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		zombie=$(cat "$work/run/share.pid" 2>/dev/null || true)
+		[[ -n $zombie ]] && grep -q '^State:[[:space:]]*Z' "/proc/$zombie/status" 2>/dev/null && break
+		sleep 0.2
+	done
+	check "export: (준비) share.pid가 좀비를 가리킨다" 'grep -q "^State:[[:space:]]*Z" "/proc/$zombie/status"'
+	act export
+	page=$(curl -fsS -m 5 -H "Host: 127.0.0.1:$port" "http://127.0.0.1:$port/user/" || true)
+	check "export: 좀비는 죽은 것으로 보고 서버를 다시 띄운다" \
+		'[ $rc = 0 ] && [ "$(cat "$work/run/share.pid")" != "$zombie" ] && printf "%s" "$page" | grep -q "문서"'
+	act export-stop
+	kill "$zparent" 2>/dev/null || true
+	wait "$zparent" 2>/dev/null || true
+
+	# 새 배치: /home이 @home 서브볼륨이면 그것을 보이고, 이전 시스템도 /home을 남긴다고 알린다
+	fresh
+	on_top 'btrfs -q subvolume create @home && mkdir -p @home/새사람 && echo n >@home/새사람/a.txt'
+	act probe
+	check "@home이 있으면 prev_system_home=keep" 'printf "%s\n" "$out" | grep -qx prev_system_home=keep'
+	act export
+	page=$(curl -fsS -H "Host: 127.0.0.1:$port" "http://127.0.0.1:$port/" || true)
+	check "@home이 있으면 그것을 보인다" '[ $rc = 0 ] && printf "%s" "$page" | grep -q "새사람"'
+	act export-stop
+
+	fresh
+	act terminal
+	check "ttyGS0이 없으면 실패한다" '[ $rc != 0 ] && [ "$err" = "no /dev/ttyGS0" ]'
+
+	# 바뀐 곳(2026-12-10): 터미널은 호스트가 가젯을 설정(configured)한 뒤에 tty를 연다. ttyGS0 대신 pty를 쓴다
+	fresh
+	term=$(env BUNTOS_RECOVERY_RUN="$work/run" BUNTOS_RECOVERY_GADGET="$work/gadget" BUNTOS_RECOVERY_CMDLINE="$work/cmdline" \
+		BUNTOS_RECOVERY_BOOTCONF="$lib" BUNTOS_RECOVERY_KMSG=/dev/null BUNTOS_RECOVERY_MISC="$work/misc" \
+		BUNTOS_RECOVERY_PATH="$path" python3 -I - "$shell" "$action" "$work/udc-state" <<'EOF'
+import glob, os, select, subprocess, sys, time
+shell, action, state = sys.argv[1].split(), sys.argv[2], sys.argv[3]
+master, slave = os.openpty()
+tty = os.ttyname(slave)
+os.close(slave)
+# 바뀐 곳(2026-12-10): 셸이 환경 파일을 한 번만 읽는지 본다. 로그인 셸이면 $HOME/.profile도 읽어 표시가 두 번 나온다
+home = os.path.join(os.path.dirname(state), "home")
+os.makedirs(home, exist_ok=True)
+for f in (os.path.join(home, ".profile"), os.path.join(home, "env")):
+    open(f, "w").write("echo PROFILE-READ\n")
+env = dict(os.environ, BUNTOS_RECOVERY_TTY=tty, BUNTOS_RECOVERY_UDC_STATE=state, HOME=home, ENV=os.path.join(home, "env"))
+def holders():
+    n = 0
+    for fd in glob.glob("/proc/[0-9]*/fd/*"):
+        try:
+            n += os.readlink(fd) == tty and not fd.startswith(f"/proc/{os.getpid()}/")
+        except OSError:
+            pass
+    return n
+open(state, "w").write("not attached\n")
+r = subprocess.run(shell + [action, "terminal"], env=env, capture_output=True, text=True)
+print("start", r.returncode, r.stdout.strip())
+time.sleep(2.5)
+print("before", holders())
+open(state, "w").write("configured\n")
+time.sleep(2.5)
+os.write(master, b"echo hi-$((40 + 2))\n")
+out, end = b"", time.time() + 3
+while time.time() < end and b"hi-42" not in out:
+    if select.select([master], [], [], 0.3)[0]:
+        out += os.read(master, 4096)
+print("answer", int(b"hi-42" in out))
+print("profiles", out.count(b"PROFILE-READ"))
+subprocess.run(shell + [action, "terminal-stop"], env=env, capture_output=True)
+time.sleep(1.5)
+print("after", holders())
+EOF
+)
+	check "terminal: 호스트가 붙기 전에는 tty를 열지 않는다" 'printf "%s\n" "$term" | grep -qx "start 0 next=hold" && printf "%s\n" "$term" | grep -qx "before 0"'
+	check "terminal: 붙으면 셸이 답한다" 'printf "%s\n" "$term" | grep -qx "answer 1"'
+	check "terminal: 환경 파일을 한 번만 읽는다" 'printf "%s\n" "$term" | grep -qx "profiles 1"'
+	check "terminal-stop: 셸을 닫는다" 'printf "%s\n" "$term" | grep -qx "after 0"'
+	act factory
+	check "factory는 아직 없다" '[ $rc != 0 ] && [[ $err == "factory reset needs the images/ layout"* ]]'
+	act bogus
+	check "모르는 일은 사용법" '[ $rc != 0 ] && [[ $err == usage:* ]]'
+done
+
+echo "통과 $pass, 실패 $fail"
+[[ $fail == 0 ]]

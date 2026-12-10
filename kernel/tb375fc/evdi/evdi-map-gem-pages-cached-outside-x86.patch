@@ -1,0 +1,37 @@
+From: buntOS contributors
+Subject: [PATCH] evdi: map the GEM pages cached for user space outside x86
+
+drm_gem_mmap() maps the pages of an EVDI buffer write-combined for user
+space, but the painter reads them through a cached kernel mapping (vmap
+with PAGE_KERNEL), and evdi_gem_get_pages() flushes the CPU caches only on
+x86. Elsewhere the cached alias keeps stale lines: on arm64 (MediaTek
+MT6897, Lenovo TB375FC) the DisplayLink screen showed streaks of old
+pixels.
+
+Only the CPU touches these pages, so map them cached for user space too.
+Found on the device on 2026-12-09 with evdi 1.15.1 and DisplayLink 6.3.
+Not sent upstream yet.
+---
+diff --git a/module/evdi_gem.c b/module/evdi_gem.c
+index f48909d..010e490 100644
+--- a/module/evdi_gem.c
++++ b/module/evdi_gem.c
+@@ -203,6 +203,18 @@ int evdi_drm_gem_mmap(struct file *filp, struct vm_area_struct *vma)
+ 	vma->vm_flags |= VM_MIXEDMAP;
+ #endif
+ 
++#if !defined(CONFIG_X86)
++	/*
++	 * drm_gem_mmap() maps the pages write-combined, but the painter reads
++	 * them through a cached kernel mapping (vmap with PAGE_KERNEL), and the
++	 * CPU caches are only flushed on x86 (evdi_gem_get_pages). Elsewhere,
++	 * such as on arm64, the cached alias keeps stale lines and the screen
++	 * shows streaks of old pixels. Only the CPU touches these pages, so map
++	 * them cached for user space too.
++	 */
++	vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
++#endif
++
+ 	return ret;
+ }
+ 

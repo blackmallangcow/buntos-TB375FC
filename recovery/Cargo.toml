@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "buntos-recovery"
+description = "buntOS recovery menu that the initramfs draws straight to DRM, with its small disk and slot helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "buntos-recovery"
+path = "src/main.rs"
+
+# initramfs에는 라이브러리가 없어 정적으로 링크한다(README.md). 의존성은 순수 Rust이거나 libc만 쓴다
+[dependencies]
+# DRM 덤 버퍼와 모드 설정. 컴포지터(smithay)가 이미 쓰는 판이다
+drm = "0.14"
+# 글꼴 래스터화(MIT OR Apache-2.0 OR Zlib). 모양 다듬기(shaping)는 하지 않는다. 한글 음절과 라틴 글자만 그린다
+fontdue = "0.9"
+# evdev·btrfs ioctl, poll
+libc = "0.2"

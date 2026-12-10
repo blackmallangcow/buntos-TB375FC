@@ -16,3 +16,6 @@ attachments/
 .DS_Store
 *.rej
 *.orig
+
+# 파이썬이 시험을 돌릴 때 남기는 바이트코드 (tools/install의 시험 등)
+__pycache__/

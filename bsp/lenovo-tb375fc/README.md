@@ -6,9 +6,12 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 |---|---|
 | `boot/mkimages.sh` | boot·init_boot·vendor_boot·dtbo를 만든다. 헤더 v4, 커널은 LZ4 legacy, vendor_boot의 DTB 영역은 DT 표(`dt_table.py`), dtbo는 빈 오버레이 하나 |
 | `boot/test.sh` | 넷을 만들어 다시 풀고 넣은 것과 바이트를 견준다. 원래 이미지가 있으면 머리 필드도 견준다(`check_images.py`) |
-| `initramfs/` | busybox initramfs. 화면·UART에 셸을 띄우고, 직전 부팅의 pstore 기록을 떠 둔다. 명령줄에 `root=`가 있으면 그 파티션으로 넘어간다(`switch_root`). 못 넘어가면 까닭을 남기고 USB 가젯(ACM + NCM, 기기 172.16.42.1) 셸로 남아 nvdata·nvcfg·persist를 읽기 전용으로 붙인다 |
-| `initramfs/test.sh` | 루트 전환을 QEMU virt에서 시험한다. 쪽 4096바이트 GPT 디스크, 넘어가지 못하는 경우 열아홉 가지, `--root`를 주면 systemd·가젯·SSH까지 본다. 시험 이미지 설정은 `initramfs/test-image/` |
+| `initramfs/` | busybox initramfs. 화면·UART에 셸을 띄우고, 직전 부팅의 pstore 기록을 떠 둔다. 명령줄에 `root=`가 있으면 그 파티션으로 넘어간다(`switch_root`). 못 넘어가면 까닭을 남기고 복구 메뉴(아래 절)를 띄운다. 메뉴가 뜨지 못하면 셸과 USB 가젯(ACM + NCM, 기기 172.16.42.1)으로 남아 nvdata·nvcfg·persist를 읽기 전용으로 붙인다 |
+| `initramfs/test.sh` | 루트 전환을 QEMU virt에서 시험한다. 쪽 4096바이트 GPT 디스크, 넘어가지 못하는 경우 열아홉 가지, boot.conf, 복구 메뉴(화면을 `buntos-recovery preview`와 픽셀까지 맞대고 키를 넣는다), `--root`를 주면 systemd·가젯·SSH까지 본다. 시험 이미지 설정은 `initramfs/test-image/` |
+| `initramfs/recovery-action-test.sh` | 복구 메뉴의 디스크 일(`recovery-action`)과 `buntos-recovery`의 도구(스냅숏, 슬롯, 파일 꺼내기 서버)를 루프 장치의 진짜 btrfs에서 시험한다. 기기와 QEMU 없이 루트 권한만 있으면 busybox sh와 dash로 돈다 |
 | `mkosi.extra/` | 진짜 루트에 넣는 것: 개발용 USB 길(가젯 스크립트, 서비스 셋), 프리셋, apt 보호(아래 절), 파일 시스템 늘리기 설정, UFS를 데스크톱에서 가리는 udev 규칙(`usr/lib/udev/rules.d/90-buntos-tb375fc-hide-ufs.rules`), UFS 부트 LU(프리로더)를 떼어 내는 udev 규칙(`usr/lib/udev/rules.d/60-buntos-tb375fc-ufs-boot-lu.rules`), 부팅 때 드라이버를 올리는 서비스(`buntos-display`, `buntos-gpu`, `buntos-wifi`, `buntos-charge`) |
+| `video/test.sh` | `video-up`을 가짜 sysfs·modprobe·systemctl과 가짜 시계로 시험한다. 덮개를 닫고 켠 깜빡임, 3초 경계, 올리는 도중 꺼짐, 바깥 화면만 켜짐, `--late`에서 화면이 켜진 뒤 올리는지, 모듈이 실패할 때를 본다. 기기와 루트 권한이 필요 없다 |
+| `wifi/test.sh` | `wifi-boot-kick`을 가짜 busybox·modprobe·systemctl·sleep으로 시험한다. 주소가 있을 때 손대지 않는지, 없을 때 내리고 올리는 차례, Bluetooth 서비스의 상태(돌았음·실패·돌지 않음)마다 주소를 넣는 길, 실패를 실패로 끝내는지 본다. 기기와 루트 권한이 필요 없다 |
 | `udev/test.sh` | UFS 가리기 규칙을 시험한다. 인자 없이 돌면 몇 초 만에 `udevadm verify`와 규칙 검사(UDISKS_* 말고는 정하지 않는지, 규칙이 기대는 장치 트리 노드·드라이버 이름이 소스에 있는지)를 본다. `--root`를 주면 QEMU virt에서 UFS(LU 둘, 4096바이트 쪽 GPT에 안드로이드를 흉내 낸 파티션과 buntOS 루트)와 USB 메모리를 함께 달아 initramfs로 루트에 넘어간 뒤, 진짜 udev가 UFS에만 값을 붙이는지, `/dev/disk/by-partlabel`·nvdata `ro,noload` 붙이기·슬롯 굽기가 그대로인지, 이미지에 udisks2가 있으면 gvfs가 UFS 볼륨을 내놓지 않는지까지 본다 |
 | `mkosi.postinst.chroot` | systemd-repart와 gpt-auto 생성기를 가리고, 파일 시스템 늘리기를 켠다. 이 기기에서는 GPT를 고치면 안 된다 |
 | `firmware/` | 기기에서 받은 원천(파티션 백업, vendor 파일)에서 펌웨어와 보정값을 고른다(`manifest.tsv`). 뽑은 파일은 저장소에 넣지 않는다 |
@@ -28,12 +31,14 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `buntos-display.service` | PHY, mtk-mmsys, 패널, mediatek-drm을 올리고 DSI 커넥터를 기다린다. 화면 노드가 꺼진 커널이면 simple-framebuffer 그대로 둔다 | 로그인 화면 전 |
 | `buntos-gpu.service` | panthor를 올리고 렌더 노드를 기다린다. 안 뜨면 CPU로 그린다 | 로그인 화면 전 |
 | `buntos-wifi.service` | mt7921soc를 올린다. NetworkManager가 wlan0을 받는다 | 로그인 화면 뒤 |
+| `buntos-wifi-boot-kick.service` | 부팅 75초 뒤에도 wlan0에 IPv4 주소가 없으면 `mt7921soc`와 `btmtkbeif`를 내렸다가 다시 올린다(`libexec/buntos/wifi-boot-kick`). Bluetooth는 `buntos-bluetooth.service`를 다시 시작해 주소까지 넣는다. 부팅 때 Wi-Fi가 인증 시간 초과로 붙지 못하는 일(2026-12-06~09 부팅 22번 가운데 3번)을 살린다. 끄지 않는다. 이것 때문에 `multi-user.target`은 75초 남짓에 닿는다(유닛의 주석 참고). 시험은 `wifi/test.sh` | 부팅 75초 뒤 |
 | `buntos-bluetooth.service` | `btmtkbeif`를 올리고 `bluetooth-up`이 어댑터에 주소를 넣는다. 주소는 처음 켤 때 만들어 `/var/lib/buntos/bluetooth-address`에 둔다. 공장 주소를 쓰려면 이 파일을 바꾼다 | Wi-Fi 뒤 |
 | `buntos-sound.service` | AFE, MT6368 코덱, 앰프, 카드를 올리고 `persist`의 앰프 보정값을 읽기 전용으로 읽어 넣는다. 못 읽으면 드라이버가 앰프를 -30 dB 아래로 묶는다 | 로그인 화면 뒤 |
 | `buntos-charge.service` | 온도 감시(`charge-guard`: 배터리 40도, 커넥터 55도)를 먼저 걸고 충전 드라이버를 올린다. 끄려면 `systemctl stop`(이번 부팅), `systemctl disable`(다음 부팅부터) | 로그인 화면 뒤 |
 | `buntos-charging.target`, `buntos-charging.service` | 충전기가 꺼진 태블릿을 켠 부팅(LK 부팅 모드 8·9)이면 `buntos-charging-generator`가 기본 목표로 고른다. 화면과 충전만 올리고 충전 화면(`libexec/buntos/charging-screen`)을 띄운다. 전원 키를 2초 잡으면 보통으로 다시 켜고, 충전기를 빼면 끈다([꺼진 채 충전](../../docs/tb375fc/offmode-charging.md)) | 꺼진 채 충전일 때만 |
 | `buntos-sleep-keys.service` | logind가 잠자기를 시작할 때마다 전원 키의 누름 횟수를 적는다(`charge-sleep mark`). 잠자기 작업이 그 뒤의 누름에 잠들지 않고 끝난다 | D-Bus 뒤 |
-| `buntos-video.service` | 디코더 쪽 버스와 IOMMU(`mtk-smi`, `mtk_iommu`), 전압 요청 블록(`mtk-dvfsrc`), 비디오 코프로세서(`mt6897-vcp`), 디코더(`mt6897-vdec`)를 차례대로 올리고, 그 뒤에 카메라 수신부(`mt6897-seninf`)와 캡처(`mt6897-camsv`)를 올린다(`libexec/buntos/video-up`). 카메라 둘도 코프로세서에 기대므로 그 뒤에 온다. 컴포지터가 화면을 처음 설정한 뒤(DSI 커넥터가 `enabled`)까지 기다린다. 그 전에 올리면 부팅 화면이 깨진다. 디코더 노드가 꺼진 커널이면 아무것도 하지 않는다 | 로그인 화면이 뜬 뒤 |
+| `buntos-video.service` | 디코더 쪽 버스와 IOMMU(`mtk-smi`, `mtk_iommu`), 전압 요청 블록(`mtk-dvfsrc`), 비디오 코프로세서(`mt6897-vcp`), 디코더(`mt6897-vdec`)를 차례대로 올리고, 그 뒤에 카메라 수신부(`mt6897-seninf`)와 캡처(`mt6897-camsv`)를 올린다(`libexec/buntos/video-up`). 카메라 둘도 코프로세서에 기대므로 그 뒤에 온다. 컴포지터가 화면을 처음 설정한 뒤까지 기다린다. 그 전에 올리면 부팅 화면이 깨진다. 바뀐 곳(2026-12-09): 내장 화면(DSI 커넥터)이 3초 동안 줄곧 `enabled`여야 올리고, 모듈마다 바로 앞에서 다시 본다. 화면이 꺼진 채 디코더 쪽 전원을 켜면 SSPM이 멈춰 기기가 다시 켜진다(덮개를 닫은 채 켤 때의 깜빡임). 60초 안에 화면이 켜지지 않으면 올리지 않고 `buntos-video-late.service`에 넘긴다. 디코더 노드가 꺼진 커널이면 아무것도 하지 않는다. 시험은 `video/test.sh`(가짜 sysfs) | 로그인 화면이 뜬 뒤 |
+| `buntos-video-late.service` | 부팅 중에 내장 화면이 켜지지 않았을 때만 `buntos-video`가 띄운다(`video-up --late`). 덮개를 열어 화면이 3초 켜져 있으면 그때 올린다. 프리셋에 없다 | 덮개를 연 뒤 |
 
 전원 키: `logind.conf.d/50-tb375fc.conf`가 누르면 잠들게 하고, 10초 잡기는 커널이 한다(패치 0186). 컴퓨터에 꽂힌 USB 가젯은 컨트롤러가 잠들지 못하게 해서 `system-sleep/buntos-usb-gadget`가 잠든 동안 뗀다. 자세한 것은 [체크리스트 9.7절](../../docs/tb375fc/bringup-checklist.md)이다.
 
@@ -41,7 +46,7 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 
 잠든 동안 충전: 충전기가 꽂혀 있으면 잠자기가 `libexec/buntos/charge-sleep`으로 간다(`systemd-suspend.service.d/50-buntos-charge-sleep.conf`). 순정처럼 RTC 알람으로 10초마다 화면 없이 깨어, 충전 드라이버가 온도와 전압을 다시 보고 깨어 있을 때와 같이 충전하게 한 뒤 다시 잠든다(패치 0205~0208). 차지 펌프가 도는 동안은 잠들지 않고 화면만 끈 채 깨어 있다. 키, 덮개, 충전기 뽑기에 끝나고, 기록은 `/var/log/buntos-charge/sleep.log`에 남는다. `charge-guard`의 30초 타이머는 잠든 시간을 세지 않으므로, `buntos-charge.service`가 도는 동안은 `charge-sleep`이 세 번 깰 때마다(30초) `charge-guard check`로 한 번 보게 한다. 충전기가 없으면 예전과 같은 잠자기다.
 
-Wi-Fi, 소리, 충전, 비디오는 `multi-user.target` 앞이라, 적재에서 멈추면 슬롯의 재시도가 줄어 안드로이드로 돌아갈 길이 남는다(`buntos-slot-keep.service`).
+Wi-Fi, 소리, 충전, 비디오는 `multi-user.target` 앞이라, 적재에서 멈추면 슬롯의 재시도가 줄어 안드로이드로 돌아갈 길이 남는다(`buntos-slot-keep.service`). LK는 슬롯 b로 켤 때마다 재시도를 줄이므로(LK 부팅 메뉴와 fastboot로 들어갈 때도 준다), 꺼진 채 충전 부팅도 충전 화면을 띄운 뒤 `buntos-slot-keep.service`를 부르고, 복구 메뉴가 돌고 끝난 부팅은 initramfs가 `recovery-action keep-slot`으로 되돌린다. 바뀐 곳(2026-12-10): 전에는 이 두 부팅이 재시도를 줄이기만 해, 시험하며 충전·복구·fastboot를 이어서 거치자 `_b`가 1까지 내려갔다. 덮개를 닫은 채 켜 비디오를 `buntos-video-late`로 넘긴 부팅은 디코더 적재를 기다리지 않고 성공으로 표시된다.
 
 LK의 덤프: 순정 LK는 패닉이나 워치독 뒤에 pstore 자리와 하드웨어 상태를 `expdb` 파티션 앞에 적고, 그 뒤의 모든 부팅에서 그 사본을 pstore 자리에 덮는다. 남겨 두면 직전 부팅의 커널 기록(`console-ramoops-0`)이 넘어오지 않으므로, `buntos-kedump-clear.service`(`libexec/buntos/kedump-clear`)가 부팅 때 덤프를 `/var/lib/buntos/kedump`에 gzip으로 보관하고(새것 둘, root만 읽는다) 머리를 0으로 한다. 덤프에는 장치 트리와 메모리 조각이 들어 있으니 밖에 올리지 않는다.
 
@@ -144,11 +149,12 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'x=$(mktemp -d) && dpkg-de
 | `rootfstype=btrfs`, `rw` | 없으면 mount가 형식을 찾고 읽기 전용으로 붙인다. LK가 `ro`를 덧붙여도 `rw`가 이긴다 |
 | `systemd.firstboot=no` | 공통 레시피가 UKI에 넣는 값과 같다. 없으면 처음 켤 때 `systemd-firstboot`가 화면에서 입력을 기다린다 |
 | `buntos.usbdebug=1` | 진짜 루트의 개발용 USB 길을 켠다. 출시 부트 이미지에는 넣지 않는다 |
+| `buntos.usbshell=1` | initramfs에 머물 때 USB 직렬(ttyGS0)에 암호 없는 셸을 연다. 없으면 복구 메뉴의 "터미널"을 화면에서 골라야 열린다. 출시 부트 이미지에는 넣지 않는다 |
 | `systemd.set_credential_binary=ssh.authorized_keys.root:…` | root의 SSH 공개 키. 한 번 들어가면 루트에 남는다. ed25519를 쓴다. RSA 4096은 명령줄 한도(boot v4 1536바이트)에 빠듯하다 |
 
 LK가 자기 `root=`를 덧붙여도(순정 트리의 `/chosen`은 `root=/dev/ram`이다) 우리 값으로 넘어간다. `PARTLABEL=`, `PARTUUID=`, `UUID=`가 `/dev/` 경로보다 먼저이고, `/dev/ram*`, `/dev/dm-*`, `/dev/root`, `/dev/nfs`는 버린다. `init=/init`도 버린다.
 
-못 넘어가면 패닉 없이 셸이 뜬다. 까닭은 화면, dmesg, pstore, `/run/buntos/boot.log`에 남고, 셸을 열면 먼저 보인다. 찾지 못했으면 `/run/buntos/block.txt`에 장치와 GPT 이름 목록이 있다. 넘어간 뒤에도 `/run/buntos`의 기록은 남는다.
+못 넘어가면 패닉 없이 복구 메뉴가 뜨고, 메뉴에서 나오거나 메뉴가 뜨지 못하면 셸이 뜬다. 까닭은 dmesg, pstore, `/run/buntos/boot.log`에 남고, 셸을 열면 먼저 보인다. 찾지 못했으면 `/run/buntos/block.txt`에 장치와 GPT 이름 목록이 있다. 넘어간 뒤에도 `/run/buntos`의 기록은 남는다.
 
 호스트에서 들어가기(`buntos.usbdebug=1`):
 
@@ -163,6 +169,65 @@ screen /dev/ttyACM0 115200
 ```
 
 셋 다 다른 서비스를 기다리지 않아, sysinit이 멈추거나 emergency.target으로 넘어가도 들어갈 수 있다. 호스트는 DHCP로 172.16.42.2를 받는다. 가젯은 진짜 루트에서 새로 띄운다. initramfs의 가젯은 실패 길에서만 돈다. 그래서 넘어가는 동안 USB가 잠깐 없다.
+
+### 켤 루트 고르기와 부팅 횟수 (boot.conf)
+
+2026-12-09부터 initramfs가 btrfs 루트(`rootfstype=btrfs`)의 맨 위(subvolid=5)에 `boot.conf`가 있으면 그것으로 켤 서브볼륨을 고른다(설치기·복구 설계안 4.2절. 설계안은 `.handoff/installer-recovery/DESIGN.md`에 두고 저장소에는 넣지 않는다). 없으면 이전처럼 명령줄의 `rootflags=subvol=…`로 켠다. 지금 기기는 `boot.conf`가 없으니 달라지는 것이 없다(만들려면 아래 `buntos-bootconf init`).
+
+```
+default=roots/2026.12.08
+try=roots/2027.01
+tries=2
+pending=0
+```
+
+- 켜기마다 initramfs가 먼저 적고 넘어간다. `try`가 있고 `tries`가 남았으면 하나 줄이고 `try`로, 아니면 `try`를 지우고 `default`로 켜면서 `pending`을 하나 올린다. 그래서 패닉, 멈춤, 강제로 끈 부팅은 모두 실패로 남는다.
+- 로그인 화면(greetd)이 뜨고 20초 동안 그대로면 `buntos-boot-check.service`가 `boot-complete.target`을 통과시키고, `buntos-boot-ok.service`가 `try`를 `default`로 올리거나 `pending`을 0으로 되돌린다(systemd의 자동 부팅 평가와 같은 꼴). 지금 `/`가 initramfs가 고른 서브볼륨이 아니면 적지 않는다.
+- `default`도 세 번 이어서 잘 켜지지 않으면(`pending=3`) 복구 메뉴로 간다. LK가 복구 모드(부팅 모드 2)로 켰을 때도 같다.
+- 꺼진 채 충전(부팅 모드 8·9)은 `default`로 켜되 세지 않는다.
+- 고른 것은 `/run/buntos/boot-choice`(`kind=try|default|charger|recovery|legacy`, `root=`)에 남는다. `boot.conf`가 이상하면(`default`가 서브볼륨이 아님, 이상한 글자, `..`) 믿지 않고 명령줄로 켠다. 모르는 줄은 남겨 쓴다.
+- 읽고 쓰는 코드는 initramfs와 루트가 함께 쓰는 `mkosi.extra/usr/lib/buntos/bootconf.sh` 하나다. 쓰기는 새 파일에 쓰고 디스크에 내린 뒤 이름을 바꾼다.
+- 루트에서 만들고 고치는 도구는 `buntos-bootconf`다(2026-12-10). `status`는 boot.conf와 이번 시동이 고른 것, `init`은 boot.conf가 없을 때 지금 `/`의 서브볼륨을 `default`로 만든다(손으로 옮겨 온 지금 기기용. 새 설치는 설치기가 만든다). `try <서브볼륨> [횟수]`는 새 루트를 1~9번(기본 3) 먼저 켜 보게 하고, `cancel`은 그것을 지운다. `init`은 initramfs가 `boot-choice`를 남기지 않거나(boot.conf를 읽지 못하는 부트 이미지) `buntos-boot-check`·`buntos-boot-ok.service`가 켜져 있지 않으면 만들지 않는다. 그러면 켜기마다 실패로 세어 넷째 켜기에서 복구 메뉴가 뜨기 때문이다.
+
+시험은 `initramfs/bootconf-test.sh`(기기·QEMU 없이 busybox sh와 dash로, `boot-ok`·`buntos-bootconf`는 흉내 명령으로)와 `initramfs/test.sh`의 `bootconf` 경우(QEMU, 실제 btrfs 서브볼륨, btrfs-progs 6.11 이상)다.
+
+```bash
+bsp/lenovo-tb375fc/initramfs/bootconf-test.sh
+limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initramfs/test.sh --only bootconf'
+```
+
+### 복구 메뉴
+
+2026-12-09부터 initramfs에 복구 메뉴(`buntos-recovery`, [README](../../recovery/README.md))가 들어간다(설치기·복구 설계안 5절). 화면에 직접 그리고 음량 위·아래 키로 고르고 전원 키로 정한다.
+
+| 들어가는 길 | `--entry` | 처음 고른 줄 |
+|---|---|---|
+| 루트로 넘어가지 못했거나 boot.conf가 세 번 실패를 적었다 | `auto` | 이전 시스템이 있으면 그것, 없으면 다시 시도하기 |
+| LK가 복구 모드로 켰다(부팅 모드 2) | `bootloader` | 다시 시도하기 |
+| 켤 때 음량 아래 키를 누르고 있었다(꺼진 채 충전·LK 복구 모드 말고) | `manual` | 다시 시도하기. 60초 동안 아무것도 누르지 않으면 보통으로 켠다 |
+
+| 줄 | 하는 일 |
+|---|---|
+| 다시 시도하기 | boot.conf의 실패 횟수를 0으로 하고 다시 켠다 |
+| 이전 시스템으로 켜기 | 지금 루트를 `<이름>.before-rollback-<시각>`으로 남기고 가장 새 apt-guard 스냅숏을 쓰기 가능한 루트로 만든다(`apt-guard rollback`과 같다). 지금은 `/home`이 루트 안에 있어 홈도 그날로 돌아간다. 홈이 `@home`으로 떨어져 있으면 그대로 둔다 |
+| 이전 커널로 켜기 | 루트의 `/var/lib/buntos/boot/prev.img`(이전 부트 이미지)를 지금 슬롯의 boot에 쓰고, 다시 읽어 해시를 맞댄다. 다르면 원래 것을 되써 둔다 |
+| 파일 꺼내기 | 루트를 읽기 전용으로 붙이고 USB 네트워크에 홈 폴더를 보인다. 맥 브라우저로 `http://172.16.42.1`을 연다. 폴더는 tar로 받는다 |
+| 안드로이드로 돌아가기 | misc에서 슬롯 a를 활성으로 하고 다시 켠다(fastboot `--set-active=a`와 같은 값) |
+| 공장 초기화 | 전원 키를 3초 잡아야 한다. 새 배치(`images/`)가 있는 기기에서만 된다. 지금 기기에서는 까닭을 보이고 아무것도 하지 않는다 |
+| 터미널 (개발자용) | USB 직렬(ttyGS0)에 root 셸을 연다. 메뉴로 돌아가면 닫는다 |
+
+- 디스크 일은 `mkosi.extra/usr/libexec/buntos/recovery-action`(busybox sh)이 한다. 실패 화면은 디스크를 바꾸기 전에 멈췄을 때만 "아무것도 바꾸지 않았습니다"라고 쓴다.
+- initramfs의 PID 1은 메뉴를 배경으로 띄우고 `wait`로 기다린다(메뉴가 낸 낱말은 `/run/buntos/recovery.word`). 바뀐 곳(2026-12-10): 예전에는 `$(…)`로 메뉴의 출력을 읽는 동안 아무 자식도 거두지 않아, 메뉴에서 켰다가 끝난 파일 서버·터미널 셸이 메뉴가 끝날 때까지 좀비로 남았다.
+- 자동·LK로 들어온 메뉴는 10분 동안 아무 키도 누르지 않으면 끈다(파일 꺼내기·터미널을 켜 둔 동안은 세지 않는다). 배터리가 다 닳지 않게 한다.
+- 보통으로 다시 켤 때마다 misc의 `boot-recovery` 명령을 지운다. 바뀐 곳(2026-12-11): 이 기기의 LK는 misc 명령을 읽지 않는다(기기에서 적어 두고 다시 켜도 보통 모드로 켜졌고, 명령도 그대로 남았다). 그러니 지우는 것은 순정 쪽이 남긴 명령을 치우는 일일 뿐이다.
+- 리눅스에서 복구 메뉴로 다시 켜려면 `systemctl reboot --reboot-argument=recovery`, LK fastboot로는 `--reboot-argument=bootloader`(2026-12-11, 이것이 든 부트 이미지부터). 커널의 `syscon-reboot-mode`가 워치독의 `NONRST_REG2`(0x1c00a000 + 0x24, 아래 4비트)에 2나 3을 쓰고, LK가 그 값으로 복구 모드(부팅 모드 2)나 fastboot로 켠다. 순정 안드로이드와 같은 길이다(장치 트리는 `kernel/tb375fc/dts/README.md`의 워치독 줄). 인자 없는 재부팅은 아무것도 쓰지 않는다. 데스크톱은 logind의 `SetRebootParameter`로 같은 인자를 줄 수 있다. LK가 읽은 값을 지우는지는 기기 확인 전이다.
+- 메뉴를 쓰지 않으려면 명령줄에 `buntos.recovery=0`을 준다. 그러면 예전처럼 셸로 남는다.
+- 메뉴가 쓰는 키 장치는 `evdev` 모듈이 만든다(`initramfs/modules.list`). 커널 설정에서 내장이면 넣지 않는다.
+
+```bash
+sudo bsp/lenovo-tb375fc/initramfs/recovery-action-test.sh
+limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initramfs/test.sh --only recovery'
+```
 
 ## 기기에서 띄우기 전에
 

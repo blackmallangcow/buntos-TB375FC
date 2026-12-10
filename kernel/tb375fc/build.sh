@@ -6,7 +6,10 @@
 # 사용법: kernel/tb375fc/build.sh [prepare|config|dtbs|kernel|all|image-config|image]
 #   prepare  Linux $version 원본을 받아(kernel.org의 sha256으로 확인) 작업 트리를 만들고, patches/series의
 #            패치와 dts/의 장치 트리를 넣는다. 작업 트리는 git으로 원본 상태를 기억해 두고 매번 되돌린 뒤
-#            얹는다. 바뀌지 않은 파일은 시각이 그대로라 다시 컴파일하지 않는다
+#            얹는다. 바뀌지 않은 파일은 시각이 그대로라 다시 컴파일하지 않는다.
+#            EVDI(DisplayLink 화면의 커널 모듈, GPL-2.0)도 받아(커밋 고정, sha256 확인) evdi/의 고침을 얹고
+#            drivers/gpu/drm/evdi에 넣는다. 그래서 개발 커널과 이미지용 커널 모두 모듈로 따라간다(DRM_EVDI=m).
+#            바뀐 곳(2026-12-09): 이미지에서 빼는 것은 독점 DisplayLinkManager뿐이다. EVDI는 커널과 같이 빌드한다
 #   config   arm64 defconfig에 config/tb375fc.config를 합친다. 조각의 값이 그대로 들어가지 않은 기호를 알린다
 #   dtbs     장치 트리만 빌드한다
 #   kernel   Image, 장치 트리, 모듈을 빌드하고 모듈을 modules/에 설치한다
@@ -19,7 +22,10 @@
 # 산출물은 저장소 밖 $BUNTOS_BUILD_DIR/tb375fc(기본 ~/buntos-build/tb375fc)에 둔다.
 #   out/arch/arm64/boot/Image                                   커널 (부트 이미지 도구가 LZ4로 줄인다)
 #   out/arch/arm64/boot/dts/mediatek/mt6897-lenovo-tb375fc.dtb  장치 트리 (tb373fu도 같은 곳)
-#   modules/lib/modules/<판>/                                   모듈
+#   modules/lib/modules/<판>/                                   모듈 (개발 커널의 판은 7.2.12-tb375fc-<빌드 번호>).
+#                                                               EVDI는 kernel/drivers/gpu/drm/evdi/evdi.ko
+#   src/evdi-<커밋>.tar.gz, src/evdi-<커밋>-tb375fc/             받은 EVDI와 고침을 얹은 사본
+#   kernel-build                                                마지막 빌드 번호 (buildno.sh)
 #   deb/linux-image-<판>_<꾸러미 판>_arm64.deb, linux-headers-…  이미지용 커널 (bsp/lenovo-tb375fc/mkosi.conf가 넣는다)
 #   deb/extra/                                                  디버그 기호(-dbg), linux-libc-dev, .buildinfo, .changes
 # 부트 이미지(boot, vendor_boot, init_boot, dtbo)는 bsp/lenovo-tb375fc/boot/가 이 산출물로 만든다.
@@ -38,8 +44,32 @@ tree="$build_root/linux-$version-tb375fc"
 out="$build_root/out"
 debs="$build_root/deb"
 jobs=${JOBS:-$(nproc)}
-# LOCALVERSION을 빈 값으로 준다. 작업 트리가 git인데 v<판> 태그가 없어서, 주지 않으면 커널이 판 끝에 +를 붙인다
-make_k() { make -C "$tree" O="$out" ARCH=arm64 LOCALVERSION= -j"$jobs" "$@"; }
+# EVDI는 기기에서 DisplayLink 6.3과 같이 시험한 커밋(v1.15.1 뒤 13개, 2026-11-23)으로 고정한다. v1.15.1 태그에는
+# USB 독을 뽑을 때의 고침(USB_DEVICE_REMOVE, 부모가 없는 장치)과 Linux 7.4 대응이 없다. GitHub가 커밋의 tarball을
+# 다시 만들어 sha256이 바뀌면, 그 커밋의 git 내용과 같은지 보고 값을 고친다
+evdi_commit=bd30781170116687cc6bc8615231dc8a9ab74205
+evdi_sha256=81549894a9a268ff1ea63a05c439e58baa56edf5602a1d5acdd893d411aa1c02
+evdi_url="https://github.com/DisplayLink/evdi/archive/$evdi_commit.tar.gz"
+# shellcheck source-path=SCRIPTDIR source=buildno.sh
+. "$here/buildno.sh"
+# LOCALVERSION을 늘 준다. 작업 트리가 git인데 v<판> 태그가 없어서, 주지 않으면 커널이 판 끝에 +를 붙인다.
+# 바뀐 곳(2026-12-09): 개발 커널은 LOCALVERSION=-<빌드 번호>와 KBUILD_BUILD_VERSION=<빌드 번호>를 준다(buildno.sh).
+# 이미지용 커널(image)은 빈 값 그대로 두고 KBUILD_BUILD_VERSION을 스스로 넘긴다
+localversion=
+build_no=
+make_k() {
+	make -C "$tree" O="$out" ARCH=arm64 LOCALVERSION="$localversion" ${build_no:+KBUILD_BUILD_VERSION=$build_no} -j"$jobs" "$@"
+}
+
+# 개발 커널의 빌드 번호를 고른다. kernel은 새 번호를 올리고, 나머지는 마지막 번호를 그대로 쓴다(없으면 붙이지 않는다)
+use_build_no() {
+	if [[ $1 == next ]]; then
+		build_no=$(buildno_next "$build_root" "$out")
+	else
+		build_no=$(buildno_current "$build_root")
+	fi
+	localversion=${build_no:+-$build_no}
+}
 
 fetch() {
 	mkdir -p "$src"
@@ -56,6 +86,49 @@ fetch() {
 		echo "linux-$version.tar.xz의 sha256이 맞지 않는다 (기대 ${want:-없음}, 받은 것 $have)" >&2
 		exit 1
 	fi
+}
+
+fetch_evdi() {
+	mkdir -p "$src"
+	local tarball="$src/evdi-$evdi_commit.tar.gz" have
+	if [[ ! -f "$tarball" ]]; then
+		curl -fsSL -o "$tarball.part" "$evdi_url"
+		mv "$tarball.part" "$tarball"
+	fi
+	have=$(sha256sum "$tarball" | cut -d' ' -f1)
+	if [[ "$have" != "$evdi_sha256" ]]; then
+		echo "evdi-$evdi_commit.tar.gz의 sha256이 맞지 않는다 (기대 $evdi_sha256, 받은 것 $have)" >&2
+		exit 1
+	fi
+}
+
+# EVDI를 작업 트리의 drivers/gpu/drm/evdi에 넣는다(Kbuild는 evdi/Kbuild, 빌드 목록은 evdi/linux-*.patch).
+# 받은 원천은 한 번만 풀어 evdi/evdi-*.patch를 얹고 $src에 둔다. 고침이 바뀌면 다시 푼다. 작업 트리에는 시각을
+# 지켜(-p) 복사하므로, prepare가 트리를 되돌렸다 다시 얹어도 바뀌지 않은 EVDI는 다시 컴파일하지 않는다
+evdi_into_tree() {
+	fetch_evdi
+	local dir="$src/evdi-$evdi_commit-tb375fc" stamp patch
+	stamp=$(cat "$here"/evdi/evdi-*.patch | sha256sum | cut -d' ' -f1)
+	if [[ "$(cat "$dir/.buntos-patches" 2>/dev/null)" != "$stamp" ]]; then
+		rm -rf "$dir" "$dir.part"
+		mkdir -p "$dir.part"
+		tar -xzf "$src/evdi-$evdi_commit.tar.gz" -C "$dir.part" --strip-components=1
+		for patch in "$here"/evdi/evdi-*.patch; do
+			echo "EVDI 패치: ${patch##*/}"
+			patch -d "$dir.part" -p1 --forward --quiet <"$patch"
+		done
+		echo "$stamp" >"$dir.part/.buntos-patches"
+		mv "$dir.part" "$dir"
+	fi
+	local dst="$tree/drivers/gpu/drm/evdi"
+	mkdir -p "$dst"
+	cp -p "$dir"/module/*.[ch] "$dir"/module/Kconfig "$dir"/module/conftest.sh "$dir"/module/LICENSE "$dst/"
+	cp -pR "$dir"/module/tests "$dst/"
+	cp -p "$here/evdi/Kbuild" "$dst/Kbuild"
+	for patch in "$here"/evdi/linux-*.patch; do
+		echo "패치: evdi/${patch##*/}"
+		patch -d "$tree" -p1 --forward --quiet <"$patch"
+	done
 }
 
 prepare() {
@@ -88,6 +161,7 @@ prepare() {
 		echo "알림: dts/mediatek에 TB375FC 장치 트리가 아직 없어 빌드 목록에서 뺀다" >&2
 		git -C "$tree" checkout -q base -- arch/arm64/boot/dts/mediatek/Makefile
 	fi
+	evdi_into_tree
 }
 
 config() {
@@ -115,12 +189,14 @@ dtbs() {
 }
 
 kernel() {
+	use_build_no next
+	echo "빌드 번호: $build_no"
 	make_k Image dtbs modules
 	rm -rf "$build_root/modules"
 	make_k INSTALL_MOD_PATH="$build_root/modules" INSTALL_MOD_STRIP=1 modules_install >/dev/null
 	ls -l "$out/arch/arm64/boot/Image"
 	ls -l "$out"/arch/arm64/boot/dts/mediatek/mt6897-lenovo-*.dtb 2>/dev/null || echo "알림: TB375FC 장치 트리가 아직 없다 (dts/mediatek)" >&2
-	echo "커널: $(cat "$out/include/config/kernel.release")"
+	echo "커널: $(cat "$out/include/config/kernel.release") (모듈: $build_root/modules/lib/modules/$(cat "$out/include/config/kernel.release"))"
 }
 
 # 이미지용 설정. 패치 대기열이 얹힌 자기 작업 트리로 Debian 설정에 조각을 합치므로, 대기열이 더하는 기호까지 모두
@@ -204,11 +280,18 @@ image() {
 
 case "${1:-all}" in
 prepare) prepare ;;
-config) config ;;
-dtbs) dtbs ;;
+config)
+	use_build_no current
+	config
+	;;
+dtbs)
+	use_build_no current
+	dtbs
+	;;
 kernel) kernel ;;
 all)
 	prepare
+	use_build_no current
 	config
 	kernel
 	;;

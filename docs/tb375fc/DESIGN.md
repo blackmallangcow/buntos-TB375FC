@@ -1,4 +1,4 @@
-# buntOS TB375FC 포팅 최종 설계안 v1.128
+# buntOS TB375FC 포팅 최종 설계안 v1.132
 
 - 작성일: 2026-11-01
 - v1.1(2026-11-01): 커널 커스텀과 부트 이미지 도구를 만든 뒤 2.3절(2a 장치 트리를 업스트림 꼴로 시작)과 2.4절(`fastboot boot`와 헤더 v4)을 고쳤다
@@ -129,6 +129,10 @@
 - v1.126(2026-12-09): 이더넷과 오디오를 놓아도 DisplayLink 화면이 붙지 못하면, 감시 서비스가 빈 허브를 8초 동안 풀어 자리를 만든 뒤 다시 붙인다. 컨트롤러 한도는 장치 수가 아니라 붙는 차례에 달렸다(체크리스트 5c의 실측)
 - v1.127(2026-12-09): UFS 부트 LU 둘(프리로더, 각 4MiB)을 리눅스에서 떼어 낸다(`60-buntos-tb375fc-ufs-boot-lu.rules`, `boot_lun_id` 0x01·0x02인 SCSI 장치를 콜드플러그 때 `delete`). udisks 숨김은 파일 관리자에만 통해 Resources와 `lsblk`에 4MB 드라이브 둘로 보였다. 잘못 쓰면 벽돌이 되는 곳이라 블록 장치를 남기지 않는다(체크리스트 7.1 1h)
 - v1.128(2026-12-09): README의 「아직 안 되는 것」에 독의 주사율 한계(핀 배치 D의 HBR2 2레인이라 1440p는 60 Hz, 1080p는 120 Hz), 꽂은 채 켜면 독을 못 잡는 것, USB-C 포트의 제약(컨트롤러 끝점 자원 다툼과 내려놓는 차례, 스피커가 켜질 때 USB 2가 끊기던 것)을 적었다. 체크리스트 5a의 주사율 줄을 독 모니터의 EDID와 링크 계산으로 고쳤다
+- v1.129(2026-12-09): DisplayLink 가운데 이미지에서 빼는 것은 독점 DisplayLinkManager(와 함께 오는 libevdi, 서비스, udev 규칙)뿐이다. EVDI 커널 모듈(GPL-2.0)은 `build.sh prepare`가 커밋을 고정해 받아 `drivers/gpu/drm/evdi`에 넣고 트리 안 드라이버로 빌드한다(`DRM_EVDI=m`, 4절). v1.120과 체크리스트 5b의 "이미지에 넣지 않는다"가 EVDI까지 묶어 읽혀, 시험 커널(-376)과 새 루트에 evdi.ko가 빠졌다
+- v1.130(2026-12-10): 덮개를 닫아 클램쉘로 바뀔 때 셸이 끊기던 것(컴포지터의 클라이언트 보내기 버퍼 4 KiB)을 고친 bunt-comp(58b2aa1)를 기기에 넣고, Dock을 바깥 모니터로 옮긴 뒤 덮개를 닫는 것을 세 번 해 확인했다(체크리스트 7.4). 시험 커널 #376에는 evdi.ko를 손으로 넣었다(체크리스트 5b)
+- v1.131(2026-12-10): 덮개를 닫은 채 켜면 약 37초에 기기가 다시 켜지던 것(SSPM이 "vde0 on bus_prot timeout"으로 멈춤)을 고쳤다. 컴포지터가 덮개를 확인하는 동안 화면이 0.3~0.5초 켜졌다 꺼지는데, `video-up`이 그것을 보고 화면이 꺼진 뒤 디코더를 올렸다. 이제 내장 화면이 3초 줄곧 켜져 있어야 올리고 모듈마다 다시 보며, 60초 안에 화면이 켜지지 않으면 부팅을 붙잡지 않고 `buntos-video-late.service`가 덮개를 열 때 올린다(`docs/tb375fc/video-decode.md` 7.4절, 시험 `bsp/lenovo-tb375fc/video/test.sh`). 기기 시험 전이다
+- v1.132(2026-12-10): 부팅 때 Wi-Fi가 인증 시간 초과로 붙지 못하면 75초에 `mt7921soc`·`btmtkbeif`를 다시 올리는 `buntos-wifi-boot-kick.service`를 이미지에 넣었다. 2026-12-06 DP 시험 때 기기에 손으로 넣은 유닛이 부팅 22번 가운데 3번 Wi-Fi를 살렸다. 끄지 않는다(사용자 결정). 주소는 busybox의 ip로 보고(iproute2는 이미지에 없다), Bluetooth는 `buntos-bluetooth.service`를 다시 시작해 주소까지 넣는다(손으로 넣은 것은 주소 없이 남겼다). 체크리스트 9.1, 시험 `bsp/lenovo-tb375fc/wifi/test.sh`
 - 상태: 확정(기기를 받기 전). 기기 실측과 첫 부팅 결과로 고친다
 - 대상: Lenovo Xiaoxin Pad Pro 12.7 (2025, TB375FC). 같은 하드웨어인 Lenovo Idea Tab Pro(TB373FU)도 같은 BSP로 지원한다
 - 관련 문서:
@@ -344,6 +348,7 @@
   - 포고 키보드(패치 0032~0036: v6 백포트와 리뷰 지적, 레노버 옛 꼴, UART 바인딩의 MT6897과 패드 모드, 8250_mtk 고침)
   - conninfra(SIP 호출과 PMIC 전원), mt76 mt7921의 SoC(AXI) 변형, Bluetooth BEIF 전송
   - GPUEB MT6897 변형
+- **EVDI(v1.129):** DisplayLink 화면의 커널 모듈은 업스트림에 없어, `build.sh prepare`가 DisplayLink/evdi의 커밋을 고정해 받고(sha256) 고침(`kernel/tb375fc/evdi/`)을 얹어 `drivers/gpu/drm/evdi`에 넣는다. 트리 안 드라이버로 빌드하므로 개발 커널의 모듈 묶음과 이미지용 커널 꾸러미(`linux-image-<판>`)에 다른 모듈과 같은 판·서명(Debian 설정의 `MODULE_SIG_ALL`)·압축으로 들어간다. 트리 밖(M=)에서 따로 만들어 꾸러미를 하나 더 두는 길은 서명 키가 이미지 빌드 출력과 함께 지워지고, mkosi 목록과 depmod를 따로 챙겨야 해서 버렸다. 독점 DisplayLinkManager와 그 서비스·udev 규칙은 이미지에 넣지 않고 기기에 따로 설치한다. 그것이 `modprobe evdi`로 올리므로 깔지 않은 기기에서는 모듈이 쓰이지 않는다
 - **2a에 필요한 설정**(Debian 기본에 대부분 있다):
   - `ARCH_MEDIATEK`, `SERIAL_8250_MT6577`
   - `DRM_SIMPLEDRM`

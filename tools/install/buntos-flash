@@ -1,0 +1,868 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""buntos-flash: TB375FC(와 같은 하드웨어인 TB373FU)에 buntOS를 굽고 고치는 맥·리눅스 명령.
+
+설치기·복구 설계안 6절(L3)의 첫 셋이다.
+  check   기기와 파일을 읽기만 해 설치할 수 있는 상태인지 본다(fastboot getvar, 순정 묶음, 백업 폴더)
+  switch  다음 부팅의 슬롯을 바꾼다(a: 안드로이드, b: buntOS)
+  repair  boot_b를 사람이 준 부트 이미지로 다시 굽고 b로 켠다
+install·uninstall은 아직 없다. 파티션 표를 고쳐 기기를 다 지우므로 예비 기기가 있어야 시험할 수 있다.
+
+Python 표준 라이브러리만 쓴다(맥의 기본 python3 3.9부터). fastboot는 사용자가 깐 Android platform-tools의 것을
+부른다(소스 Apache-2.0, 우리가 재배포하지 않는다).
+
+쓰기 안전(설계안 6.4절): 쓰는 길은 Fastboot.flash 하나이고, WRITABLE 밖의 파티션은 거기서 거부한다. LK의 fastboot에는
+읽어 오는 명령이 없어 쓴 뒤 해시를 맞대지 못한다. 대신 쓰기 전에 이미지의 꼴과 크기를 보고, 켜지지 못하면 LK가 재시도를
+다 쓴 뒤 _a(안드로이드)로 돌아가는 것에 기댄다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 아는 값
+
+MiB = 1 << 20
+
+
+@dataclass(frozen=True)
+class Model:
+    name: str
+    region_ko: str
+    region_en: str
+    # 이 모델에 buntOS를 실제로 굽고 켜 보았는가
+    tried: bool
+
+
+# LK의 product 값. preloader 파일 이름과 같다(docs/hw/lenovo-tb375fc.md, 하드웨어 대조)
+PRODUCTS: dict[str, Model] = {
+    "P98300DA2": Model("TB375FC", "중국판", "China", tried=True),
+    "P98300DA1": Model("TB373FU", "글로벌판", "global", tried=False),
+}
+
+# 코드가 쓸 수 있는 파티션(설계안 6.4절). install이 생기면 buntos와 GPT가 더해진다. 이 밖은 모두 거부한다:
+# preloader, lk, nvram, nvdata, nvcfg, protect*, persist, proinfo, seccfg, _a 전부
+WRITABLE = frozenset({"boot_b", "vendor_boot_b", "dtbo_b"})
+
+# 아는 배치의 파티션 크기(getvar partition-size, 2026-11-02 실측). 다르면 모르는 배치라 멈춘다
+EXPECTED_SIZES: dict[str, int] = {
+    "boot_b": 64 * MiB,
+    "vendor_boot_b": 64 * MiB,
+    "dtbo_b": 8 * MiB,
+}
+
+# 가장 큰 이미지(vendor_boot, 64MiB)를 sparse로 나누지 않고 보내려면 이만큼 받아야 한다. LK는 128MiB다
+NEEDED_DOWNLOAD = 64 * MiB
+
+
+@dataclass(frozen=True)
+class StockImage:
+    size: int
+    sha256: str
+    release: str
+
+
+# 순정 묶음의 이미지(_b에 그대로 굽는다). 맥 .handoff/tb375fc-dev-lk/stock의 파일과 기기 _b를 읽은 값이 같았다
+# (2026-12-09). 레노버 파일이라 배포물에 넣지 않고 사용자의 묶음에서 받는다(설계안 2절)
+STOCK: dict[str, tuple[StockImage, ...]] = {
+    "vendor_boot.img": (
+        StockImage(64 * MiB, "672e30872d6005735487a1087a7b39882a5f4baac1fef8c9d3c9725b8022f55f", "ZUI 16.0.20.091"),
+    ),
+    "dtbo.img": (
+        StockImage(194480, "1e7468fd1330c54eeef807b77129f178968dfda2869536af6a4dd438d4dae89e", "ZUI 16.0.20.091"),
+    ),
+}
+
+# 언락 전에 SP Flash Tool로 떠 둔 백업에 꼭 있어야 하는 파티션. 잃으면 되살릴 수 없다(Wi-Fi MAC, 보정값)
+BACKUP_PARTS = ("nvram", "nvdata", "nvcfg", "protect1", "protect2", "persist")
+SUMS_NAMES = ("SHA256SUMS", "sha256sums.txt", "SHA256SUMS.txt")
+
+SLOTS = ("a", "b")
+# fastboot 명령 하나의 제한 시간(초). 굽기는 LK가 초당 0.3MB쯤 받아 64MiB가 4분 남짓 걸린다(체크리스트 2절)
+GETVAR_TIMEOUT = 30
+FLASH_TIMEOUT = 20 * 60
+# 맥에서 Android Studio가 platform-tools를 두는 곳(kernel/tb375fc/test-kernel/flash-b-test.sh와 같다)
+MAC_FASTBOOT = Path.home() / "Library/Android/sdk/platform-tools/fastboot"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 말: 한국어 환경이면 한국어, 아니면 영어. 글리 시험자(TB373FU)도 쓰므로 둘 다 둔다
+
+MESSAGES: dict[str, tuple[str, str]] = {
+    "ok": ("통과", "ok"),
+    "warn": ("주의", "warn"),
+    "fail": ("멈춤", "stop"),
+    "info": ("정보", "info"),
+    "no_fastboot": (
+        "fastboot를 찾지 못했다. Android platform-tools를 깔거나 --fastboot로 경로를 준다",
+        "fastboot not found. Install Android platform-tools or pass --fastboot",
+    ),
+    "fastboot_broken": ("fastboot를 실행하지 못했다: {err}", "could not run fastboot: {err}"),
+    "fastboot_timeout": ("fastboot가 {secs}초 안에 끝나지 않았다: {cmd}", "fastboot did not finish in {secs}s: {cmd}"),
+    "fastboot_found": ("fastboot: {path}", "fastboot: {path}"),
+    "no_device": (
+        "fastboot에 기기가 없다. 기기를 끄고 전원과 볼륨 올림을 함께 눌러 fastboot로 켠다",
+        "no device in fastboot. Power the device off, then hold power and volume up",
+    ),
+    "adb_device": (
+        "안드로이드가 켜져 있다. adb reboot bootloader로 fastboot에 들어간다",
+        "Android is running. Enter fastboot with: adb reboot bootloader",
+    ),
+    "many_devices": (
+        "fastboot에 기기가 {n}대 있다. --serial로 하나를 고른다: {serials}",
+        "{n} devices are in fastboot. Pick one with --serial: {serials}",
+    ),
+    "serial_missing": ("--serial로 준 기기가 fastboot에 없다", "the device given with --serial is not in fastboot"),
+    "fastbootd": (
+        "부트로더(LK)가 아니라 안드로이드의 fastbootd다. fastboot reboot bootloader로 LK에 들어간다",
+        "this is Android's fastbootd, not the bootloader (LK). Run: fastboot reboot bootloader",
+    ),
+    "product_tried": ("기기: {model}({region}, {product})", "device: {model} ({region}, {product})"),
+    "product_untried": (
+        "기기: {model}({region}, {product}). 같은 하드웨어지만 이 모델에 buntOS를 구워 본 적은 아직 없다",
+        "device: {model} ({region}, {product}). Same hardware, but buntOS has not been installed on this model yet",
+    ),
+    "product_unknown": (
+        "모르는 기기다(product {product}). TB375FC와 TB373FU만 다룬다",
+        "unknown device (product {product}). Only TB375FC and TB373FU are supported",
+    ),
+    "bootloader": ("부트로더: {version}", "bootloader: {version}"),
+    "unlocked": ("부트로더가 언락돼 있다", "the bootloader is unlocked"),
+    "locked": (
+        "부트로더가 잠겨 있다. 언락은 손으로 한다(백업, 판 내리기, 개발용 LK, docs/tb375fc/bringup-checklist.md 2·3절)",
+        (
+            "the bootloader is locked. Unlocking is manual (backup, downgrade, developer LK): "
+            "docs/tb375fc/bringup-checklist.md sections 2 and 3"
+        ),
+    ),
+    "slot_now": ("지금 슬롯: {slot}", "current slot: {slot}"),
+    "slot_state": (
+        "_{slot}: 성공 표시 {successful}, 못 켬 표시 {unbootable}, 남은 재시도 {retry}",
+        "_{slot}: successful {successful}, unbootable {unbootable}, retries left {retry}",
+    ),
+    "b_worn_out": (
+        "_b가 켜지지 못해 안드로이드로 돌아온 상태다. buntos-flash repair로 boot_b를 다시 굽는다",
+        "_b failed to boot and the device fell back to Android. Rewrite boot_b with: buntos-flash repair",
+    ),
+    "size_ok": ("{part}: {size}", "{part}: {size}"),
+    "size_bad": (
+        "{part}의 크기가 {size}다(아는 배치는 {want}). 모르는 파티션 배치라 멈춘다",
+        "{part} is {size} (known layout: {want}). Unknown partition layout, stopping",
+    ),
+    "size_none": ("{part}의 크기를 읽지 못했다", "could not read the size of {part}"),
+    "download_ok": ("한 번에 받는 크기: {size}", "max download size: {size}"),
+    "download_small": (
+        "한 번에 {size}까지만 받는다. {want}가 필요하다",
+        "the bootloader takes at most {size} at once; {want} is needed",
+    ),
+    "stock_missing": ("순정 묶음에 {name}이 없다: {path}", "{name} is missing from the stock images: {path}"),
+    "stock_unknown": (
+        "{name}은 모르는 판이다(크기 {size}, sha256 {sha}). 아는 판: {known}",
+        "{name} is an unknown release (size {size}, sha256 {sha}). Known: {known}",
+    ),
+    "stock_ok": ("순정 {name}: {release}", "stock {name}: {release}"),
+    "stock_mixed": (
+        "vendor_boot.img와 dtbo.img의 판이 다르다({a}, {b})",
+        "vendor_boot.img and dtbo.img are from different releases ({a}, {b})",
+    ),
+    "backup_dir_missing": ("백업 폴더가 없다: {path}", "backup folder not found: {path}"),
+    "backup_missing": (
+        "백업에 {part}가 없다. 잃으면 되살릴 수 없는 파티션이다",
+        "{part} is missing from the backup. It cannot be recreated if lost",
+    ),
+    "backup_empty": ("백업의 {path}가 비어 있다", "{path} in the backup is empty"),
+    "backup_many": (
+        "백업에 {part}로 보이는 파일이 여럿이다: {files}",
+        "several files look like {part}: {files}",
+    ),
+    "backup_ok": ("백업 {part}: {file}({size})", "backup {part}: {file} ({size})"),
+    "backup_ok_sum": ("백업 {part}: {file}({size}, 해시 일치)", "backup {part}: {file} ({size}, hash matches)"),
+    "backup_bad_sum": (
+        "백업의 {file} 해시가 {sums}와 다르다",
+        "the hash of {file} does not match {sums}",
+    ),
+    "backup_no_sums": (
+        "백업 폴더에 해시 목록(SHA256SUMS)이 없어 해시를 맞대지 못했다. 백업할 때 만든 해시와 아래 값을 맞대 본다",
+        "no hash list (SHA256SUMS) in the backup folder. Compare these values with the hashes taken at backup time",
+    ),
+    "backup_hash": ("  {file}: {sha}", "  {file}: {sha}"),
+    "summary_ok": ("막힌 것이 없다", "no problems found"),
+    "summary_fail": ("멈춤 {n}개. 위를 고친 뒤 다시 check한다", "{n} problem(s). Fix them and run check again"),
+    "image_missing": ("이미지가 없다: {path}", "image not found: {path}"),
+    "image_not_boot": (
+        "{path}는 안드로이드 부트 이미지가 아니다(머리 ANDROID!가 없다)",
+        "{path} is not an Android boot image (no ANDROID! magic)",
+    ),
+    "image_header": (
+        "{path}의 머리 판이 {version}다. LK는 판 4의 boot 이미지를 읽는다",
+        "{path} has header version {version}; the bootloader reads version 4 boot images",
+    ),
+    "image_no_kernel": (
+        "{path}에 커널이 없다(init_boot 이미지인가)",
+        "{path} has no kernel (is it an init_boot image?)",
+    ),
+    "image_too_big": (
+        "{path}가 {size}라 {part}({limit})에 들어가지 않는다",
+        "{path} is {size}, larger than {part} ({limit})",
+    ),
+    "image_too_big_download": (
+        "{path}가 {size}라 부트로더가 한 번에 받는 {limit}보다 크다",
+        "{path} is {size}, more than the bootloader takes at once ({limit})",
+    ),
+    "image_ok": ("이미지: {path}({size}, sha256 {sha})", "image: {path} ({size}, sha256 {sha})"),
+    "refuse_write": (
+        "{part}에는 쓰지 않는다(쓸 수 있는 곳: {allowed})",
+        "refusing to write {part} (allowed: {allowed})",
+    ),
+    "confirm_repair": (
+        "boot_b를 이 이미지로 덮어쓰고 다음 부팅을 _b로 한다. _a(안드로이드)는 그대로다. 계속할까? [y/N] ",
+        "Overwrite boot_b with this image and boot _b next. _a (Android) is not touched. Continue? [y/N] ",
+    ),
+    "need_yes": (
+        "터미널이 아니라 물어볼 수 없다. 확인했으면 --yes를 준다",
+        "not a terminal, cannot ask. Pass --yes after checking",
+    ),
+    "cancelled": ("그만뒀다. 아무것도 쓰지 않았다", "cancelled, nothing was written"),
+    "flashing": ("{part}에 쓰는 중(4분쯤 걸릴 수 있다)", "writing {part} (may take about 4 minutes)"),
+    "flash_failed": ("{part}에 쓰지 못했다:\n{out}", "failed to write {part}:\n{out}"),
+    "flash_interrupted": (
+        "쓰는 도중에 멈췄다. {part}가 반쯤 쓰였을 수 있으니 repair를 다시 한다",
+        "interrupted while writing. {part} may be half written; run repair again",
+    ),
+    "flashed": ("{part}에 썼다", "wrote {part}"),
+    "set_active_failed": (
+        "다음 슬롯을 {slot}로 바꾸지 못했다:\n{out}",
+        "failed to set the next slot to {slot}:\n{out}",
+    ),
+    "set_active_done": ("다음 부팅은 _{slot}({what})이다", "the next boot is _{slot} ({what})"),
+    "what_a": ("안드로이드", "Android"),
+    "what_b": ("buntOS", "buntOS"),
+    "rebooting": ("다시 켠다", "rebooting"),
+    "reboot_failed": ("다시 켜지 못했다:\n{out}", "failed to reboot:\n{out}"),
+    "reboot_later": ("fastboot reboot으로 다시 켜면 그 슬롯으로 켜진다", "run fastboot reboot to boot that slot"),
+    "b_needs_unlock": ("잠긴 부트로더는 _b(buntOS)를 켜지 못한다", "a locked bootloader cannot boot _b (buntOS)"),
+    "repair_fallback": (
+        "켜지지 못하면 LK가 재시도를 다 쓴 뒤 _a(안드로이드)로 돌아간다",
+        "if it does not boot, the bootloader falls back to _a (Android) after its retries",
+    ),
+    "stopping": ("위의 멈춤 때문에 아무것도 쓰지 않았다", "nothing was written because of the problems above"),
+}
+
+LANG = "ko"
+
+
+def pick_language(env: dict[str, str] | None = None) -> str:
+    """LC_ALL, LC_MESSAGES, LANG 차례로 보고 ko로 시작하면 한국어, 아니면 영어"""
+    env = os.environ if env is None else env
+    for key in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        value = env.get(key)
+        if value:
+            return "ko" if value.lower().startswith("ko") else "en"
+    return "en"
+
+
+def msg(key: str, **kw: object) -> str:
+    ko, en = MESSAGES[key]
+    return (ko if LANG == "ko" else en).format(**kw)
+
+
+def human(size: int | None) -> str:
+    if size is None:
+        return "?"
+    if size >= MiB and size % MiB == 0:
+        return f"{size // MiB}MiB"
+    if size >= MiB:
+        return f"{size / MiB:.1f}MiB"
+    return f"{size}B" if LANG == "en" else f"{size}바이트"
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(4 * MiB), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def parse_hex(value: str | None) -> int | None:
+    """getvar의 크기 값(max-download-size, partition-size). 비었거나 16진 수가 아니면 None.
+
+    fastboot의 크기는 16진이다. 이 기기의 LK는 max-download-size에는 0x를 붙이고(0x8000000) partition-size에는
+    붙이지 않는다(4000000). AOSP fastboot도 0x 없이 내는 부트로더 때문에 0x가 없으면 붙여 읽는다(fastboot/util.cpp의
+    fb_fix_numeric_var).
+    """
+    # 바뀐 곳(2026-12-10): 0x가 없으면 10진으로 읽어 LK의 partition-size:boot_b 4000000(64MiB)을 4,000,000바이트로
+    # 보고, 멀쩡한 기기에서 "모르는 배치"로 멈췄다(기기 실측). 크기 값은 늘 16진으로 읽는다
+    if not value:
+        return None
+    digits = value.strip().lower().removeprefix("0x")
+    if not re.fullmatch(r"[0-9a-f]+", digits):
+        return None
+    return int(digits, 16)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 판정
+
+
+@dataclass
+class Finding:
+    level: str  # ok, warn, fail, info
+    text: str
+
+
+@dataclass
+class Report:
+    findings: list[Finding] = field(default_factory=list)
+
+    def add(self, level: str, key: str, **kw: object) -> None:
+        self.findings.append(Finding(level, msg(key, **kw)))
+
+    @property
+    def failed(self) -> int:
+        return sum(1 for finding in self.findings if finding.level == "fail")
+
+    def print(self, out=None) -> None:
+        out = sys.stdout if out is None else out
+        for finding in self.findings:
+            print(f"[{msg(finding.level)}] {finding.text}", file=out)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# fastboot
+
+
+class FastbootError(Exception):
+    pass
+
+
+class RefusedWrite(Exception):
+    pass
+
+
+@dataclass
+class Result:
+    rc: int
+    out: str
+
+
+class Fastboot:
+    """fastboot를 부르는 곳. 기기에 쓰는 길은 flash 하나다"""
+
+    def __init__(self, exe: str, serial: str | None = None):
+        self.exe = exe
+        self.serial = serial
+
+    def run(self, args: Sequence[str], timeout: int = GETVAR_TIMEOUT, pick: bool = True) -> Result:
+        cmd = [self.exe]
+        if pick and self.serial:
+            cmd += ["-s", self.serial]
+        cmd += list(args)
+        try:
+            # fastboot는 getvar 값과 진행을 표준 에러에 쓴다
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                timeout=timeout,
+                text=True,
+                errors="replace",
+                check=False,
+            )
+        except FileNotFoundError as err:
+            raise FastbootError(msg("no_fastboot")) from err
+        except OSError as err:
+            raise FastbootError(msg("fastboot_broken", err=err)) from err
+        except subprocess.TimeoutExpired as err:
+            raise FastbootError(msg("fastboot_timeout", secs=timeout, cmd=" ".join(args))) from err
+        return Result(proc.returncode, proc.stdout or "")
+
+    def devices(self) -> list[str]:
+        """fastboot에 있는 기기의 일련번호들. 기기가 없을 때 다른 명령은 기다리기만 하므로 이것을 먼저 본다"""
+        result = self.run(["devices"], pick=False)
+        if result.rc != 0:
+            raise FastbootError(msg("fastboot_broken", err=result.out.strip()))
+        serials = []
+        for line in result.out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "fastboot":
+                serials.append(parts[0])
+        return serials
+
+    def getvar(self, name: str) -> str | None:
+        """값 하나. 부트로더가 모르는 이름이면 None, 값이 비었으면 ''"""
+        result = self.run(["getvar", name])
+        if result.rc != 0:
+            return None
+        prefix = name + ":"
+        for line in result.out.splitlines():
+            if line.startswith(prefix):
+                return line[len(prefix) :].strip()
+        return None
+
+    def flash(self, partition: str, image: Path) -> Result:
+        if partition not in WRITABLE:
+            raise RefusedWrite(msg("refuse_write", part=partition, allowed=", ".join(sorted(WRITABLE))))
+        result = self.run(["flash", partition, str(image)], timeout=FLASH_TIMEOUT)
+        # flash-b-test.sh와 같은 판정: 종료 코드와 함께 "Writing '<파티션>' ... OKAY"를 본다
+        if result.rc != 0 or not re.search(rf"Writing '{re.escape(partition)}'.*OKAY", result.out):
+            raise FastbootError(msg("flash_failed", part=partition, out=result.out.strip()))
+        return result
+
+    def set_active(self, slot: str) -> None:
+        if slot not in SLOTS:
+            raise ValueError(slot)
+        result = self.run([f"--set-active={slot}"])
+        if result.rc != 0:
+            raise FastbootError(msg("set_active_failed", slot=slot, out=result.out.strip()))
+
+    def reboot(self) -> None:
+        result = self.run(["reboot"])
+        if result.rc != 0:
+            raise FastbootError(msg("reboot_failed", out=result.out.strip()))
+
+
+def find_fastboot(given: str | None, env: dict[str, str] | None = None) -> str | None:
+    """--fastboot, FASTBOOT, PATH, 맥의 Android Studio 자리 차례"""
+    env = os.environ if env is None else env
+    for candidate in (given, env.get("FASTBOOT")):
+        if candidate:
+            return candidate
+    found = shutil.which("fastboot")
+    if found:
+        return found
+    if MAC_FASTBOOT.is_file():
+        return str(MAC_FASTBOOT)
+    return None
+
+
+@dataclass
+class Device:
+    product: str | None
+    bootloader: str | None
+    userspace: str | None
+    unlocked: str | None
+    current_slot: str | None
+    max_download: int | None
+    slots: dict[str, dict[str, str | None]]
+    sizes: dict[str, int | None]
+
+
+def read_device(fb: Fastboot) -> Device:
+    """판정에 쓰는 값만 하나씩 묻는다. getvar all은 일련번호 같은 기기 식별 값도 내므로 쓰지 않는다"""
+    slots = {
+        slot: {
+            "successful": fb.getvar(f"slot-successful:{slot}"),
+            "unbootable": fb.getvar(f"slot-unbootable:{slot}"),
+            "retry": fb.getvar(f"slot-retry-count:{slot}"),
+        }
+        for slot in SLOTS
+    }
+    return Device(
+        product=fb.getvar("product"),
+        bootloader=fb.getvar("version-bootloader"),
+        userspace=fb.getvar("is-userspace"),
+        unlocked=fb.getvar("unlocked"),
+        current_slot=fb.getvar("current-slot"),
+        max_download=parse_hex(fb.getvar("max-download-size")),
+        slots=slots,
+        sizes={part: parse_hex(fb.getvar(f"partition-size:{part}")) for part in EXPECTED_SIZES},
+    )
+
+
+def adb_has_device() -> bool:
+    """안드로이드가 켜져 있으면 알려 주려고 본다. adb가 없거나 실패하면 False"""
+    adb = shutil.which("adb")
+    if not adb:
+        return False
+    try:
+        proc = subprocess.run(
+            [adb, "devices"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+            text=True,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return any(line.split()[1:2] == ["device"] for line in proc.stdout.splitlines()[1:])
+
+
+def check_device(fb: Fastboot, report: Report, adb: Callable[[], bool] = adb_has_device) -> Device | None:
+    """기기를 읽어 report에 적는다. 기기를 읽지 못하면 None"""
+    try:
+        serials = fb.devices()
+    except FastbootError as err:
+        report.findings.append(Finding("fail", str(err)))
+        return None
+    if not serials:
+        report.add("fail", "no_device")
+        if adb():
+            report.add("info", "adb_device")
+        return None
+    if fb.serial is None and len(serials) > 1:
+        report.add("fail", "many_devices", n=len(serials), serials=", ".join(serials))
+        return None
+    if fb.serial is not None and fb.serial not in serials:
+        report.add("fail", "serial_missing")
+        return None
+    try:
+        device = read_device(fb)
+    except FastbootError as err:
+        report.findings.append(Finding("fail", str(err)))
+        return None
+
+    if device.userspace == "yes":
+        report.add("fail", "fastbootd")
+        return device
+    model = PRODUCTS.get(device.product or "")
+    if model is None:
+        report.add("fail", "product_unknown", product=device.product)
+    else:
+        region = model.region_ko if LANG == "ko" else model.region_en
+        key = "product_tried" if model.tried else "product_untried"
+        report.add("ok" if model.tried else "warn", key, model=model.name, region=region, product=device.product)
+    if device.bootloader:
+        report.add("info", "bootloader", version=device.bootloader)
+    if device.unlocked == "yes":
+        report.add("ok", "unlocked")
+    else:
+        report.add("fail", "locked")
+
+    report.add("info", "slot_now", slot=device.current_slot or "?")
+    for slot in SLOTS:
+        state = device.slots[slot]
+        report.add(
+            "info",
+            "slot_state",
+            slot=slot,
+            successful=state["successful"] or "?",
+            unbootable=state["unbootable"] or "?",
+            retry=state["retry"] or "?",
+        )
+    b = device.slots["b"]
+    if device.current_slot == "a" and (b["unbootable"] == "yes" or b["retry"] == "0"):
+        report.add("info", "b_worn_out")
+
+    for part, want in EXPECTED_SIZES.items():
+        size = device.sizes[part]
+        if size is None:
+            report.add("fail", "size_none", part=part)
+        elif size != want:
+            report.add("fail", "size_bad", part=part, size=human(size), want=human(want))
+        else:
+            report.add("ok", "size_ok", part=part, size=human(size))
+    if device.max_download is None or device.max_download < NEEDED_DOWNLOAD:
+        report.add("fail", "download_small", size=human(device.max_download), want=human(NEEDED_DOWNLOAD))
+    else:
+        report.add("ok", "download_ok", size=human(device.max_download))
+    return device
+
+
+def check_stock(folder: Path, report: Report) -> None:
+    """순정 묶음의 vendor_boot.img·dtbo.img가 아는 판이고 둘이 같은 판인지"""
+    releases: dict[str, str] = {}
+    for name, known in STOCK.items():
+        path = folder / name
+        if not path.is_file():
+            report.add("fail", "stock_missing", name=name, path=path)
+            continue
+        size = path.stat().st_size
+        sha = sha256_file(path) if any(image.size == size for image in known) else None
+        match = next((image for image in known if image.size == size and image.sha256 == sha), None)
+        if match is None:
+            report.add(
+                "fail",
+                "stock_unknown",
+                name=name,
+                size=human(size),
+                sha=sha or sha256_file(path),
+                known=", ".join(sorted({image.release for image in known})),
+            )
+            continue
+        releases[name] = match.release
+        report.add("ok", "stock_ok", name=name, release=match.release)
+    if len(set(releases.values())) > 1:
+        report.add("fail", "stock_mixed", a=releases["vendor_boot.img"], b=releases["dtbo.img"])
+
+
+def backup_candidates(folder: Path, part: str) -> list[Path]:
+    """이름을 낱말로 나눴을 때 파티션 이름이 든 파일(nvram.bin, ROM_nvram, nvdata.img). protect1과 protect2는 다르다"""
+    found = []
+    for path in sorted(folder.iterdir()):
+        if not path.is_file():
+            continue
+        words = re.split(r"[^a-z0-9]+", path.stem.lower())
+        if part in words:
+            found.append(path)
+    return found
+
+
+def read_sums(folder: Path) -> tuple[Path | None, dict[str, str]]:
+    """sha256sum 꼴의 해시 목록("해시  파일 이름", 이진 표시 '*' 허용). 없으면 (None, {})"""
+    for name in SUMS_NAMES:
+        path = folder / name
+        if path.is_file():
+            sums = {}
+            for line in path.read_text(errors="replace").splitlines():
+                found = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", line)
+                if found:
+                    sums[Path(found.group(2)).name] = found.group(1).lower()
+            return path, sums
+    return None, {}
+
+
+def check_backup(folder: Path, report: Report) -> None:
+    if not folder.is_dir():
+        report.add("fail", "backup_dir_missing", path=folder)
+        return
+    sums_path, sums = read_sums(folder)
+    unverified: list[tuple[str, str]] = []
+    for part in BACKUP_PARTS:
+        candidates = backup_candidates(folder, part)
+        if not candidates:
+            report.add("fail", "backup_missing", part=part)
+            continue
+        if len(candidates) > 1:
+            report.add("fail", "backup_many", part=part, files=", ".join(path.name for path in candidates))
+            continue
+        path = candidates[0]
+        size = path.stat().st_size
+        if size == 0:
+            report.add("fail", "backup_empty", path=path.name)
+            continue
+        if path.name in sums:
+            if sha256_file(path) != sums[path.name]:
+                report.add("fail", "backup_bad_sum", file=path.name, sums=sums_path.name if sums_path else "")
+            else:
+                report.add("ok", "backup_ok_sum", part=part, file=path.name, size=human(size))
+        else:
+            report.add("ok", "backup_ok", part=part, file=path.name, size=human(size))
+            unverified.append((path.name, sha256_file(path)))
+    if unverified:
+        report.add("warn", "backup_no_sums")
+        for name, sha in unverified:
+            report.add("info", "backup_hash", file=name, sha=sha)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 부트 이미지
+
+BOOT_MAGIC = b"ANDROID!"
+
+
+@dataclass
+class BootImage:
+    path: Path
+    size: int
+    sha256: str
+    header_version: int
+    kernel_size: int
+
+
+def read_boot_image(path: Path) -> BootImage:
+    """안드로이드 부트 이미지의 머리를 읽는다. 판 0~4 모두 판 번호가 40바이트 자리에 있고 커널 크기가 8바이트 자리에 있다.
+    부트 이미지가 아니면 ValueError(말은 화면에 그대로 낸다)"""
+    if not path.is_file():
+        raise ValueError(msg("image_missing", path=path))
+    with path.open("rb") as file:
+        head = file.read(44)
+    if len(head) < 44 or head[:8] != BOOT_MAGIC:
+        raise ValueError(msg("image_not_boot", path=path))
+    kernel_size = struct.unpack_from("<I", head, 8)[0]
+    header_version = struct.unpack_from("<I", head, 40)[0]
+    return BootImage(path, path.stat().st_size, sha256_file(path), header_version, kernel_size)
+
+
+def check_boot_image(image: BootImage, report: Report, device: Device | None = None) -> None:
+    if image.header_version != 4:
+        report.add("fail", "image_header", path=image.path, version=image.header_version)
+    if image.kernel_size == 0:
+        report.add("fail", "image_no_kernel", path=image.path)
+    limit = EXPECTED_SIZES["boot_b"] if device is None else device.sizes.get("boot_b") or EXPECTED_SIZES["boot_b"]
+    if image.size > limit:
+        report.add("fail", "image_too_big", path=image.path, size=human(image.size), part="boot_b", limit=human(limit))
+    if device is not None and device.max_download is not None and image.size > device.max_download:
+        report.add(
+            "fail", "image_too_big_download", path=image.path, size=human(image.size), limit=human(device.max_download)
+        )
+    report.add("info", "image_ok", path=image.path, size=human(image.size), sha=image.sha256)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 명령
+
+
+def make_fastboot(args: argparse.Namespace, report: Report) -> Fastboot | None:
+    exe = find_fastboot(args.fastboot)
+    if exe is None:
+        report.add("fail", "no_fastboot")
+        return None
+    report.add("info", "fastboot_found", path=exe)
+    return Fastboot(exe, args.serial)
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    report = Report()
+    fb = make_fastboot(args, report)
+    if fb is not None:
+        check_device(fb, report)
+    # 기기가 없어도 파일은 본다: 언락 전에 묶음과 백업부터 맞춰 볼 수 있다
+    if args.stock:
+        check_stock(Path(args.stock), report)
+    if args.backup:
+        check_backup(Path(args.backup), report)
+    report.print()
+    if report.failed:
+        print(msg("summary_fail", n=report.failed))
+        return 1
+    print(msg("summary_ok"))
+    return 0
+
+
+def confirm(
+    question: str, assume_yes: bool, ask: Callable[[str], str] = input, interactive: bool | None = None
+) -> bool:
+    """사람에게 묻는다. --yes면 묻지 않고, 터미널이 아니면 --yes 없이 진행하지 않는다"""
+    if assume_yes:
+        return True
+    if not (sys.stdin.isatty() if interactive is None else interactive):
+        print(msg("need_yes"), file=sys.stderr)
+        return False
+    try:
+        return ask(question).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def finish_switch(fb: Fastboot, slot: str, reboot: bool) -> int:
+    fb.set_active(slot)
+    print(msg("set_active_done", slot=slot, what=msg(f"what_{slot}")))
+    if reboot:
+        print(msg("rebooting"))
+        fb.reboot()
+    else:
+        print(msg("reboot_later"))
+    return 0
+
+
+def cmd_switch(args: argparse.Namespace) -> int:
+    report = Report()
+    fb = make_fastboot(args, report)
+    device = check_device(fb, report) if fb is not None else None
+    # 안드로이드로 돌아가는 길은 잠긴 기기에서도 열어 둔다(잠긴 채 --set-active=a가 됐다, 2026-11-03)
+    blocking = [
+        finding
+        for finding in report.findings
+        if finding.level == "fail" and not (args.slot == "a" and finding.text == msg("locked"))
+    ]
+    if args.slot == "b" and device is not None and device.unlocked != "yes":
+        report.add("fail", "b_needs_unlock")
+        blocking.append(report.findings[-1])
+    report.print()
+    if fb is None or device is None or blocking:
+        print(msg("stopping"))
+        return 1
+    try:
+        return finish_switch(fb, args.slot, not args.no_reboot)
+    except FastbootError as err:
+        print(str(err), file=sys.stderr)
+        return 1
+
+
+def cmd_repair(args: argparse.Namespace) -> int:
+    report = Report()
+    try:
+        image = read_boot_image(Path(args.image))
+    except ValueError as err:
+        print(f"[{msg('fail')}] {err}")
+        print(msg("stopping"))
+        return 1
+    fb = make_fastboot(args, report)
+    device = check_device(fb, report) if fb is not None else None
+    check_boot_image(image, report, device)
+    report.print()
+    if fb is None or device is None or report.failed:
+        print(msg("stopping"))
+        return 1
+    if not confirm(msg("confirm_repair"), args.yes):
+        print(msg("cancelled"))
+        return 1
+    print(msg("flashing", part="boot_b"))
+    try:
+        fb.flash("boot_b", image.path)
+    except KeyboardInterrupt:
+        print(msg("flash_interrupted", part="boot_b"), file=sys.stderr)
+        return 130
+    except FastbootError as err:
+        print(str(err), file=sys.stderr)
+        return 1
+    print(msg("flashed", part="boot_b"))
+    print(msg("repair_fallback"))
+    try:
+        return finish_switch(fb, "b", not args.no_reboot)
+    except FastbootError as err:
+        print(str(err), file=sys.stderr)
+        return 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ko = LANG == "ko"
+    parser = argparse.ArgumentParser(
+        prog="buntos-flash",
+        description="TB375FC·TB373FU에 buntOS를 굽고 고친다" if ko else "Install and repair buntOS on TB375FC/TB373FU",
+    )
+    parser.add_argument("--fastboot", help="fastboot 경로" if ko else "path to fastboot")
+    parser.add_argument(
+        "--serial", help="기기가 여럿일 때 고를 일련번호" if ko else "device serial when several are attached"
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    check = sub.add_parser("check", help="읽기만 해 상태를 본다" if ko else "read-only status check")
+    check.add_argument("--stock", metavar="DIR", help="순정 묶음의 image 폴더" if ko else "stock firmware image folder")
+    check.add_argument(
+        "--backup", metavar="DIR", help="SP Flash Tool 백업 폴더" if ko else "SP Flash Tool backup folder"
+    )
+    check.set_defaults(func=cmd_check)
+
+    switch = sub.add_parser("switch", help="다음 부팅의 슬롯을 바꾼다" if ko else "set the slot for the next boot")
+    switch.add_argument("slot", choices=SLOTS, help="a: 안드로이드, b: buntOS" if ko else "a: Android, b: buntOS")
+    switch.add_argument("--no-reboot", action="store_true", help="다시 켜지 않는다" if ko else "do not reboot")
+    switch.set_defaults(func=cmd_switch)
+
+    repair = sub.add_parser("repair", help="boot_b를 다시 굽는다" if ko else "rewrite boot_b")
+    repair.add_argument("--image", required=True, help="굽을 부트 이미지(boot.img)" if ko else "boot image to write")
+    repair.add_argument("--yes", action="store_true", help="묻지 않는다" if ko else "do not ask")
+    repair.add_argument("--no-reboot", action="store_true", help="다시 켜지 않는다" if ko else "do not reboot")
+    repair.set_defaults(func=cmd_repair)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    global LANG
+    LANG = pick_language()
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except RefusedWrite as err:
+        print(str(err), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
