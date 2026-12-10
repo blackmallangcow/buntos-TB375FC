@@ -515,12 +515,15 @@ static void *__init tb375fc_merge_lk(const void *builtin, const void *lk)
 	err = fdt_pack(dst);
 	if (err)
 		TB375FC_FAIL("packed tree", err);
-	/* Changed 2026-12-11: the normal boot line is as before; other modes say what is off */
+	/*
+	 * Changed 2026-12-11: the normal boot line is as before; other modes say what is off.
+	 * "merged", not "too", which read as "off too" in the first check.
+	 */
 	if (connsys && gpueb)
 		pr_info("buntos: the bootloader's memory, %d carve-outs, connsys, GPUEB and fuse values are in the tree\\n", n);
 	else
 		pr_info("buntos: boot mode %u: the bootloader's memory, %d carve-outs and fuse values are in the tree; connsys %s, GPUEB %s\\n",
-			mode, n, connsys ? "too" : "off", gpueb ? "too" : "off");
+			mode, n, connsys ? "merged" : "off", gpueb ? "merged" : "off");
 	return dst;
 
 fail:
