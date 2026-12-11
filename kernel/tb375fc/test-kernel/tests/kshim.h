@@ -11,6 +11,7 @@
 #define KSHIM_H
 
 #include <ctype.h>
+#include <setjmp.h>
 #include <stdbool.h>
 #include <errno.h>
 #include <stdint.h>
@@ -45,9 +46,44 @@ typedef uint64_t phys_addr_t;
 static u8 shim_ram[SHIM_RAM_SIZE] __attribute__((aligned(4096)));
 
 static int shim_warns, shim_infos;
-#define pr_warn(...) (shim_warns++, printf("    pr_warn: " __VA_ARGS__))
+/* 바뀐 곳(2026-12-11): 경고의 글도 모아 둔다. 시험이 까닭(어느 값이 맞지 않았는지)을 본다 */
+static char shim_warn_log[1024];
+#define pr_warn(...)                                                                                     \
+	(shim_warns++,                                                                                   \
+	 snprintf(shim_warn_log + strlen(shim_warn_log), sizeof(shim_warn_log) - strlen(shim_warn_log), \
+		  __VA_ARGS__),                                                                          \
+	 printf("    pr_warn: " __VA_ARGS__))
 /* 바뀐 곳(2026-12-10): LK 값 합치기가 성공을 알린다 */
 #define pr_info(...) (shim_infos++, printf("    pr_info: " __VA_ARGS__))
+
+/*
+ * 바뀐 곳(2026-12-11): 합치지 못하면 tb375fc_merged_fdt()가 PSCI SYSTEM_RESET을 SMC로 부른다. 값은
+ * include/uapi/linux/psci.h, 꼴은 include/linux/arm-smccc.h의 arm_smccc_smc(인자 8개와 결과). 시험은 shim_restart를
+ * setjmp로 걸고(shim_restart_armed) 부르며, 여기서 함수 번호를 적고 그리로 돌아간다. 걸지 않고 부르면 시험이 틀린
+ * 것이라 멈춘다. 펌웨어가 거절했을 때의 wfi() 고리까지는 오지 않으므로 오면 멈춘다.
+ */
+#define PSCI_0_2_FN_BASE 0x84000000UL
+#define PSCI_0_2_FN(n) (PSCI_0_2_FN_BASE + (n))
+#define PSCI_0_2_FN_SYSTEM_RESET PSCI_0_2_FN(9)
+
+struct arm_smccc_res {
+	unsigned long a0, a1, a2, a3;
+};
+
+static jmp_buf shim_restart;
+static int shim_restart_armed, shim_smc_calls;
+static unsigned long shim_smc_fn;
+
+static void arm_smccc_smc(unsigned long a0, unsigned long a1, unsigned long a2, unsigned long a3, unsigned long a4,
+			  unsigned long a5, unsigned long a6, unsigned long a7, struct arm_smccc_res *res)
+{
+	shim_smc_calls++;
+	shim_smc_fn = a0;
+	if (!shim_restart_armed || a1 || a2 || a3 || a4 || a5 || a6 || a7 || !res)
+		abort();
+	longjmp(shim_restart, 1);
+}
+#define wfi() abort()
 
 /* late_initcall(fn): 시험이 직접 부르도록 함수 포인터만 남긴다 */
 #define late_initcall(fn) static int (*const shim_late_initcall)(void) = fn

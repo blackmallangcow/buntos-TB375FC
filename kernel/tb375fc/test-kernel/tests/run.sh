@@ -9,6 +9,9 @@
 #    작업 트리의 libfdt로 컴파일해 lk-fdt-test.c의 경계 조건을 돌린다. LK 값 합치기는 lk-merge-test.c(2026-12-10)
 # 3) 빌드 번호(../../buildno.sh): 첫 번호, 커널 링크 횟수 이어 세기, 깨진 파일, 상한, build-test.sh가 쓰는 읽기 길
 # 4) build.sh와 빌드 번호(통합): 가짜 make로 kernel·dtbs·config가 넘기는 LOCALVERSION·KBUILD_BUILD_VERSION을 본다
+# 5) 바뀐 곳(2026-12-11): build-test.sh의 검사(build-checks.sh, 옛 이름 device-values.sh): 내장 트리의 기기 값과 합치기 대상 노드,
+#    빌드 단계의 실패를 덮지 않는지(run_logged와 파이프 검사), Image가 이번 빌드의 것인지(image_has_build).
+#    2)에는 merge-check.sh를 견본 트리로 끝까지 돌리는 통합 시험과, 넣은 코드가 쓰는 이름의 헤더 검사를 더했다
 # 사용법: tests/run.sh [커널 작업 트리]   (기본 ${BUNTOS_BUILD_DIR:-~/buntos-build}/tb375fc/linux-7.2.12-tb375fc)
 #         작업 트리에는 arch/arm64/kernel/{setup.c,Makefile}과 scripts/dtc/libfdt만 있으면 된다
 set -euo pipefail
@@ -89,6 +92,23 @@ else
 		awk '/^extern const char __tb375fc_dtb\[\];/ {on = 1} /^static void __init setup_machine_fdt\(/ {on = 0} on' \
 			"$k/arch/arm64/kernel/setup.c" >"$work/extracted.c"
 		grep -q 'late_initcall(tb375fc_lk_fdt_init);' "$work/extracted.c" && ok "넣은 코드를 떴다 ($(wc -l <"$work/extracted.c")줄)" || bad "넣은 코드를 뜨지 못했다"
+		# 바뀐 곳(2026-12-11): kshim.h가 대신 정의하는 커널 이름은 헤더가 빠져도 이 시험에서는 컴파일된다. 912a2f2는 그래서
+		# 여기서 통과하고 맥 빌드에서 PSCI_0_2_FN_SYSTEM_RESET 정의 없음으로 깨졌다. 넣은 코드가 쓰는 이름마다 그 이름을
+		# 정의한 커널 헤더를 setup.c에 넣었는지 본다(원래 setup.c가 넣는 헤더는 이 작업 트리 사본에 없어 보지 않는다)
+		hdr_missing='' hdr_checked=0
+		for pair in PSCI_0_2_FN_:uapi/linux/psci.h arm_smccc_:linux/arm-smccc.h crc32_:linux/crc32.h \
+			get_unaligned_:linux/unaligned.h kobject_:linux/kobject.h sysfs_:linux/sysfs.h BIN_ATTR_:linux/sysfs.h \
+			memremap:linux/io.h fdt_:linux/libfdt.h; do
+			grep -qE "(^|[^A-Za-z0-9_])${pair%%:*}" "$work/extracted.c" || continue
+			hdr_checked=$((hdr_checked + 1))
+			grep -qxF "#include <${pair#*:}>" "$k/arch/arm64/kernel/setup.c" || hdr_missing+=" ${pair#*:}(${pair%%:*})"
+		done
+		[[ -z $hdr_missing && $hdr_checked -ge 8 ]] && ok "넣은 코드가 쓰는 이름의 헤더를 setup.c에 넣었다 ($hdr_checked개)" ||
+			bad "setup.c에 빠진 헤더:${hdr_missing:- 없음, 본 이름이 $hdr_checked개뿐}"
+		# build-test.sh가 Image에서 찾는 합치기 코드 문구가 넣은 코드에 그대로 있어야 한다(문구를 바꾸면 여기서 알린다)
+		marker=$(. "$tk/build-checks.sh" && printf '%s' "$image_code_marker")
+		[[ -n $marker ]] && grep -qF "pr_warn(\"$marker" "$work/extracted.c" && ok "Image 검사 문구('$marker')가 넣은 코드에 있다" ||
+			bad "Image 검사 문구('$marker')가 넣은 코드에 없다(build-checks.sh의 image_code_marker를 맞춘다)"
 		lf=$T/scripts/dtc/libfdt
 		if cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter -Wno-sign-compare \
 			-fsanitize=address,undefined -fno-sanitize-recover=all -g -I "$work" -I "$here" -I "$lf" \
@@ -107,6 +127,24 @@ else
 			-o "$work/lk-merge-test" 2>"$work/cc.log"; then
 			ok "합치기 코드가 흉내 함수와 함께 컴파일된다 (-Wall -Wextra -Werror, ASan·UBSan)"
 			if "$work/lk-merge-test"; then ok "lk-merge-test"; else bad "lk-merge-test"; fi
+			# 바뀐 곳(2026-12-11): 굽기 전 확인(merge-check.sh)을 견본 트리로 끝까지 돌린다(통합). 견본은 만든 값이다
+			s=$work/samples
+			mkdir -p "$s"
+			"$work/lk-merge-test" --samples "$s" >/dev/null
+			mc() { "$here/merge-check.sh" "$@" "$T" >"$work/mc.log" 2>&1; }
+			mc "$s/builtin.dtb" "$s/lk.dtb" "$s/builtin-old.dtb" && grep -q '다른 줄 0개(phandle 번호만 다른 속성 2개' "$work/mc.log" &&
+				ok "merge-check: 지금 내장 트리로 합친 것이 옛 트리(기기가 지금 쓰는 트리)와 phandle 번호만 다르다" ||
+				{ bad "merge-check: 옛 트리와 맞대기"; sed 's/^/    /' "$work/mc.log" | tail -n 8; }
+			rc=0 && mc "$s/builtin.dtb" "$s/lk.dtb" "$s/builtin.dtb" || rc=$?
+			[[ $rc == 3 ]] && ok "merge-check: 기기 값 없는 트리와 맞대면 다르다(3)" || bad "merge-check: 다른 트리에 $rc"
+			rc=0 && mc "$s/builtin.dtb" "$s/lk-nomem.dtb" - || rc=$?
+			[[ $rc == 1 ]] && grep -q 'cannot boot' "$work/mc.log" && ok "merge-check: 메모리 없는 LK 트리는 합치지 못한다(1)" ||
+				bad "merge-check: 합치지 못하는 트리에 $rc"
+			mc -o "$s/merged.dtb" "$s/builtin.dtb" "$s/lk.dtb" - && [[ $(stat -c %a "$s/merged.dtb") == 600 ]] &&
+				mc "$s/builtin.dtb" "$s/lk.dtb" "$s/merged.dtb" && grep -q '다른 줄 0개(phandle 번호만 다른 속성 0개' "$work/mc.log" &&
+				ok "merge-check: -o로 쓴 합친 트리(0600)와 다시 맞대면 바이트까지 같다" || bad "merge-check -o"
+			rc=0 && "$here/merge-check.sh" "$s/builtin.dtb" "$s/lk.dtb" >/dev/null 2>&1 || rc=$?
+			[[ $rc == 2 ]] && ok "merge-check: 기대 트리를 주지 않으면 멈춘다(2)" || bad "merge-check: 기대 트리 없이 $rc"
 		else
 			bad "컴파일 실패"
 			sed 's/^/    /' "$work/cc.log" | head -40
@@ -221,6 +259,77 @@ FAKE
 	if PATH=$work/fake:$PATH "$b" kernel >/dev/null 2>&1; then bad "깨진 번호로 빌드했다"; else
 		[[ ! -s $FAKE_LOG ]] && ok "번호 파일이 깨졌으면 make를 부르기 전에 멈춘다" || bad "깨진 번호로 make를 불렀다"
 	fi
+	exit "$fails"
+) || fails=$((fails + $?))
+
+# 바뀐 곳(2026-12-11): 시험 dts에서 기기 값을 뺐다. build-test.sh가 만든 트리에 기기 값이 남았거나 합치기가 값을 넣을
+# 노드가 없으면 멈추는 검사(build-checks.sh, 옛 이름 device-values.sh)를 작은 트리로 본다
+echo "5. build-test.sh의 검사(build-checks.sh)"
+if command -v dtc >/dev/null && command -v fdtget >/dev/null; then
+	(
+		fails=0
+		# shellcheck source-path=SCRIPTDIR source=../build-checks.sh
+		. "$tk/build-checks.sh"
+		mk() { # mk <이름> <dts에 더할 줄들>: 보드 모양의 작은 트리
+			printf '/dts-v1/;\n/ { #address-cells = <2>; #size-cells = <2>;\n chosen { %s };\n memory@40000000 { device_type = "memory"; reg = <0 0x40000000 0 0x40000000>; };\n reserved-memory { #address-cells = <2>; #size-cells = <2>; ranges; framebuffer@fc16f000 { reg = <0 0xfc16f000 0 0x3e90000>; no-map; }; %s };\n soc { #address-cells = <2>; #size-cells = <2>;\n  consys@18001000 { compatible = "mediatek,mt6897-consys"; emi-addr = /bits/ 64 <%s>; };\n  wifi@18000000 { compatible = "mediatek,mt6897-wifi"; %s };\n  gpueb@13c2fd1c { compatible = "mediatek,mt6897-gpufreq"; %s };\n }; };\n' \
+				"$2" "$3" "$4" "$5" "$6" | dtc -q -I dts -O dtb -o "$work/$1.dtb" -
+		}
+		mk clean '' '' 0 '' ''
+		[[ -z $(fdt_device_values "$work/clean.dtb") && -z $(fdt_merge_targets "$work/clean.dtb") ]] &&
+			ok "기기 값 없고 노드가 다 있는 트리는 통과" || bad "깨끗한 트리를 막았다: $(fdt_device_values "$work/clean.dtb") $(fdt_merge_targets "$work/clean.dtb")"
+		mk dirty 'atag,devinfo = [11 22];' 'w: mblock-38-wifi@8d900000 { reg = <0 0x8d900000 0 0x1400000>; };' 0x8cc00000 \
+			'memory-region = <&w>;' 'gpueb_mem_addr = /bits/ 64 <0x7fe70000>; gpueb_mem_size = /bits/ 64 <0x180000>;'
+		got=$(fdt_device_values "$work/dirty.dtb" | paste -sd'|')
+		[[ $got == 'atag,devinfo|mblock-38-wifi@8d900000|/soc/consys@18001000 emi-addr|/soc/wifi@18000000 memory-region|/soc/gpueb@13c2fd1c gpueb_mem_addr|/soc/gpueb@13c2fd1c gpueb_mem_size' ]] &&
+			ok "옛 시험 dts의 기기 값 여섯을 다 찾는다" || bad "기기 값 찾기: $got"
+		printf '/dts-v1/;\n/ { chosen { }; };\n' | dtc -q -I dts -O dtb -o "$work/bare.dtb" -
+		[[ $(fdt_device_values "$work/bare.dtb") == '/soc/consys@18001000 emi-addr' ]] &&
+			ok "connsys를 읽지 못하면 남은 것으로 본다(모르면 멈춘다)" || bad "connsys 없는 트리: $(fdt_device_values "$work/bare.dtb")"
+		[[ $(fdt_merge_targets "$work/bare.dtb" | wc -l) == 5 ]] && ok "노드 없는 트리에서 빠진 다섯을 낸다" ||
+			bad "빠진 노드: $(fdt_merge_targets "$work/bare.dtb" | paste -sd'|')"
+		exit "$fails"
+	) || fails=$((fails + $?))
+else
+	echo "  건너뜀: dtc·fdtget이 없다 (device-tree-compiler)"
+fi
+# 바뀐 곳(2026-12-11): #383 첫 빌드(912a2f2)는 make가 실패했는데 build-test.sh가 `make … | grep | tail`의 종료 코드(tail의 것)로
+# 이어 가 지난 Image로 boot.img를 쌌다. 빌드 단계가 실패를 덮지 않는지와 Image 검사를 본다(dtc 없이 돈다)
+(
+	fails=0
+	# shellcheck source-path=SCRIPTDIR source=../build-checks.sh
+	. "$tk/build-checks.sh"
+	rc=0 && run_logged "$work/rl.log" sh -c 'echo out; echo oops >&2; exit 3' >"$work/rl.out" 2>"$work/rl.err" || rc=$?
+	[[ $rc == 3 && $(cat "$work/rl.log") == $'out\noops' && ! -s $work/rl.out ]] && grep -q '멈춤: sh 실패(종료 코드 3)' "$work/rl.err" &&
+		grep -qx '  oops' "$work/rl.err" && ok "run_logged: 실패한 명령의 종료 코드(3)를 돌려주고 기록 끝을 보인다" ||
+		bad "run_logged 실패 길: rc=$rc $(cat "$work/rl.err")"
+	rc=0 && run_logged "$work/rl.log" sh -c 'echo fine' >"$work/rl.out" 2>"$work/rl.err" || rc=$?
+	[[ $rc == 0 && $(cat "$work/rl.log") == fine && ! -s $work/rl.out && ! -s $work/rl.err ]] &&
+		ok "run_logged: 성공하면 아무것도 보이지 않고 기록에만 남는다" || bad "run_logged 성공 길: rc=$rc"
+	# build-test.sh처럼 set -e 아래에서 실패한 단계 뒤로 이어 가지 않아야 한다(#383의 실패)
+	out=$(bash -c 'set -e; . "$1"; run_logged "$2" false; echo 이어감' _ "$tk/build-checks.sh" "$work/rl.log" 2>/dev/null) || true
+	[[ -z $out ]] && ok "set -e 아래에서 실패한 단계 뒤로 이어 가지 않는다" || bad "실패한 단계 뒤로 이어 갔다"
+	# build-test.sh에 빌드 단계의 출력을 파이프로 거르는 줄이 다시 생기면 막는다(그 줄의 종료 코드가 마지막 명령의 것이 된다)
+	piped=$(grep -nE '^[[:space:]]*(make|cpp|dtc|python3|"?\$T/scripts/config|kernel/tb375fc/build\.sh|bsp/[^ ]*/mkimages\.sh)[[:space:]][^#]*\|' \
+		"$tk/build-test.sh" || true)
+	[[ -z $piped ]] && ok "build-test.sh가 빌드 단계의 출력을 파이프로 넘기지 않는다" || bad "파이프로 넘기는 빌드 단계: $piped"
+	# image_has_build: 가짜 Image에 내장 트리, 합치기 문구, 판 이름을 넣고 하나씩 빼 본다
+	head -c 4096 /dev/urandom >"$work/fake.dtb"
+	head -c 4096 /dev/urandom >"$work/other.dtb"
+	banner='Linux version 7.2.12-tb375fc-384 (builder@buntos-dev) #384 SMP PREEMPT'
+	mkimg() { { head -c 65536 /dev/zero; cat "$@"; head -c 65536 /dev/zero; } >"$work/Image"; }
+	printf '%s' "$image_code_marker" >"$work/marker"
+	printf '%s' "$banner" >"$work/banner"
+	ihb() { image_has_build "$work/Image" "$1" "$2" | paste -sd,; }
+	mkimg "$work/fake.dtb" "$work/marker" "$work/banner"
+	image_has_build "$work/Image" "$work/fake.dtb" 7.2.12-tb375fc-384 >/dev/null && ok "image_has_build: 이번 빌드의 Image는 통과" ||
+		bad "image_has_build가 이번 Image를 막았다: $(ihb "$work/fake.dtb" 7.2.12-tb375fc-384)"
+	[[ $(ihb "$work/other.dtb" 7.2.12-tb375fc-384) == '내장 트리' ]] && ok "image_has_build: 다른 내장 트리면 막는다" || bad "다른 트리"
+	[[ $(ihb "$work/fake.dtb" 7.2.12-tb375fc-38) == '판 이름' ]] && ok "image_has_build: 앞부분만 같은 판 이름(-38과 -384)은 막는다" || bad "판 이름 앞부분"
+	: >"$work/empty.dtb"
+	[[ $(ihb "$work/empty.dtb" '') == '내장 트리,판 이름' ]] && ok "image_has_build: 빈 트리와 빈 판 이름은 통과하지 않는다" || bad "빈 값"
+	mkimg "$work/fake.dtb" "$work/banner"
+	[[ $(ihb "$work/fake.dtb" 7.2.12-tb375fc-384) == '합치기 코드' ]] && ok "image_has_build: 합치기 코드가 없는 Image(#382까지의 코드)는 막는다" || bad "합치기 코드"
+	[[ $(ihb "$work/fake.dtb.none" 7.2.12-tb375fc-384) == '읽지 못함: '* ]] && ok "image_has_build: 없는 파일은 막는다" || bad "없는 파일"
 	exit "$fails"
 ) || fails=$((fails + $?))
 

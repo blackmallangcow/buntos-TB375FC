@@ -121,7 +121,7 @@ VCP(벤더 코드의 다른 이름 MMuP)는 멀티미디어용 RISC-V 코어다(
   - `me_vcp_reserved`를 0xbeb00000에 8 MiB 잡는다.
   - `vcp_b`에서 `tinysys-vcp-RV55_A`(199,168바이트)와 `tinysys-vcp-RV55_A_dram`(1,709,392바이트)을 읽고, 둘 다 인증서 사슬과 서명 검증을 지난다.
   - `[PROFILE] ::: load vcp takes 68 ms`.
-- 커널 쪽 시험 트리는 그 예약을 `no-map`으로 옮겨 두었고(`mt6897-lenovo-tb375fc-test.dts:131`), 지금 태블릿의 트리에도 보인다 [실측].
+- 커널 쪽 시험 트리는 그 예약을 `no-map`으로 옮겨 두었고(2026-12-10까지 `mt6897-lenovo-tb375fc-test.dts`의 `mblock-28-me-vcp-reserved`), 지금 태블릿의 트리에도 보인다 [실측]. 2026-12-11부터는 시험 dts에 적지 않고 커널이 부팅 때 LK 트리의 예약 영역을 그대로 옮겨 받는다(`kernel/tb375fc/test-kernel/README.md`의 "LK 값 합치기"). 복구 모드에서는 LK가 이 자리를 0xbf600000에 둔다(#381 기기 기록).
 - 곧 **지금 길에서는 장치 트리에 `vcp-support`를 더할 일이 없다.** 1~3단계는 부트 이미지의 `vendor_boot`·`dtbo`를 건드리지 않고 커널(`boot`)만 바꿔 시험할 수 있다.
 - 모르는 것: LK가 올린 이미지를 TF-A가 어디서 찾는지, SRAM에 이미 들어 있는지. 벤더 커널은 이미지 위치를 다루지 않고 SMC만 부르므로 TF-A가 안다고 본다 [짐작]. 2단계의 첫 시험이 이것을 가린다.
 

@@ -127,7 +127,8 @@
 	status = "okay";
 };
 
-// 9.4 2e 열과 게이지. efuse는 LK의 퓨즈 사본을 읽는다(lk-private.dtsi).
+// 9.4 2e 열과 게이지. efuse는 LK의 퓨즈 사본(/chosen atag,devinfo)을 읽는다.
+// 바뀐 곳(2026-12-11): 퓨즈 사본은 lk-private.dtsi가 아니라 커널이 부팅 때 LK 트리에서 옮겨 넣는다(builtin-dtb.py).
 &efuse {
 	status = "okay";
 };

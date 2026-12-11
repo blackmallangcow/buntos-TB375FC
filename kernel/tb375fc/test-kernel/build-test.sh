@@ -12,14 +12,11 @@ set -e
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 cd "$repo"
-# 퓨즈 사본(lk-private.dtsi)은 저장소에 넣지 않고 주 체크아웃의 .handoff에 둔다. worktree에서 빌드해도 거기서 찾는다.
-# 없으면 멈춘다: dts의 __has_include가 조용히 넘어가면 efuse와 LVTS가 뜨지 않아 CPU와 GPU의 열 보호가 없는 커널이 된다.
+# 결과는 주 체크아웃의 .handoff에 둔다. worktree에서 빌드해도 거기로 간다.
+# 바뀐 곳(2026-12-11, 설치기·복구 설계안 3.1절): 퓨즈 사본(.handoff의 lk-private.dtsi)을 더는 찾지 않는다. 커널이 부팅 때
+# LK 트리에서 퓨즈 사본과 메모리·예약 영역·펌웨어 주소를 옮겨 받고, 못 받으면 내장 트리로 켜지 않고 다시 켠다
+# (efuse와 LVTS가 퓨즈 사본 없이 뜨지 않아 열 보호가 없는 커널이 되는 일은 그래서 생기지 않는다).
 common=$(cd "$(git -c safe.directory='*' -C "$repo" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)
-private=$common/.handoff/tb375fc-test-kernel
-if [[ ! -f "$private/lk-private.dtsi" ]]; then
-	echo "멈춤: $private/lk-private.dtsi가 없다. gen_dts.py로 기기에서 만든다" >&2
-	exit 1
-fi
 # 바뀐 곳(2026-12-09): 명령줄은 프로필에서 받는다. profile.sh가 출시용의 개발용 낱말, 빠진 root=, 길이를 걸러 멈춘다
 profile=${BUNTOS_BOOT_PROFILE:-dev}
 cmdline=$("$here/profile.sh" "$profile")
@@ -38,6 +35,9 @@ B=${BUNTOS_BUILD_DIR:-$HOME/buntos-build}/tb375fc; T=$B/linux-7.2.12-tb375fc; O=
 # initramfs와 루트가 이 커널의 모듈을 찾는다. 여기서는 번호를 올리지 않는다
 # shellcheck source-path=SCRIPTDIR source=../buildno.sh
 . "$here/../buildno.sh"
+# 바뀐 곳(2026-12-11): 검사 모음의 이름이 device-values.sh에서 build-checks.sh로 바뀌었다(빌드 단계 검사를 더함)
+# shellcheck source-path=SCRIPTDIR source=build-checks.sh
+. "$here/build-checks.sh"
 n=$(buildno_current "$B")
 if [[ -z $n ]]; then
 	echo "멈춤: 빌드 번호가 없다. 먼저 kernel/tb375fc/build.sh all(또는 kernel)을 돌린다" >&2
@@ -58,8 +58,12 @@ fi
 mkdir -p "$W" "$dest"
 restore() { kernel/tb375fc/build.sh prepare >/dev/null 2>&1 || true; }
 trap restore EXIT
-kernel/tb375fc/build.sh prepare 2>&1 | tail -n 1 | cut -c1-100
-cpp -nostdinc -I "$private" -I "$T/arch/arm64/boot/dts/mediatek" -I "$T/arch/arm64/boot/dts" -I "$T/include" -I "$T/scripts/dtc/include-prefixes" \
+# 바뀐 곳(2026-12-11): 오래 걸리는 단계(prepare, olddefconfig, make Image, mkimages)는 run_logged로 돌린다. 예전처럼 출력을
+# `| tail`로 거르면 파이프의 종료 코드가 tail의 것이라 실패해도 이어 간다(#383 첫 빌드가 지난 Image로 boot.img를 쌌다).
+# 기록은 $W/<단계>.log에 남는다
+run_logged "$W/prepare.log" kernel/tb375fc/build.sh prepare
+tail -n 1 "$W/prepare.log" | cut -c1-100
+cpp -nostdinc -I "$T/arch/arm64/boot/dts/mediatek" -I "$T/arch/arm64/boot/dts" -I "$T/include" -I "$T/scripts/dtc/include-prefixes" \
 	-undef -D__DTS__ -x assembler-with-cpp "$here/mt6897-lenovo-tb375fc-test.dts" 2>/dev/null >"$W/test.pre.dts"
 dtc -q -I dts -O dtb -i "$T/arch/arm64/boot/dts/mediatek" -o "$W/test.dtb" "$W/test.pre.dts"
 # 바뀐 곳(2026-12-09): 프로필의 명령줄을 넣고 다시 읽어 맞댄다. 트리에 남은 옛 bootargs가 있어도 이것으로 바뀐다
@@ -69,17 +73,39 @@ if [[ $(fdtget -t s "$W/test.dtb" /chosen bootargs) != "$cmdline" ]]; then
 	exit 1
 fi
 echo "프로필 $profile: $cmdline"
-if ! fdtget -p "$W/test.dtb" /chosen | grep -qx 'atag,devinfo'; then
-	echo "멈춤: 시험 장치 트리에 퓨즈 사본이 없다" >&2
+# 바뀐 곳(2026-12-11): 거꾸로, 내장 트리에 어느 기기의 값도 없어야 한다. 남아 있으면 그 기기의 퓨즈 사본이 부트 이미지에
+# 실리고, 합치기가 그 값을 덮어쓰기 전까지 다른 기기의 메모리 배치가 트리에 있게 된다
+leftover=$(fdt_device_values "$W/test.dtb")
+if [[ -n $leftover ]]; then
+	echo "멈춤: 시험 장치 트리에 기기 값이 남았다(커널이 LK에서 받는다): $leftover" >&2
+	exit 1
+fi
+missing=$(fdt_merge_targets "$W/test.dtb")
+if [[ -n $missing ]]; then
+	echo "멈춤: 커널이 LK 값을 넣을 노드가 시험 장치 트리에 없다(이대로면 기기에서 켜지지 않는다): $missing" >&2
 	exit 1
 fi
 python3 -I "$here/builtin-dtb.py" "$T" "$W/test.dtb"
 "$T/scripts/config" --file "$O/.config" --set-str INITRAMFS_SOURCE "$B/images/initramfs.cpio.lz4" -e RD_LZ4
 touch "$T/arch/arm64/kernel/tb375fc-dtb.S"
-make -C "$T" O="$O" ARCH=arm64 LOCALVERSION="-$n" KBUILD_BUILD_VERSION="$n" olddefconfig >/dev/null
-make -C "$T" O="$O" ARCH=arm64 LOCALVERSION="-$n" KBUILD_BUILD_VERSION="$n" -j"$(nproc)" Image 2>&1 |
-	grep -E 'error|warning: .*(setup|tb375fc)|OBJCOPY' | tail -n 4
-bsp/lenovo-tb375fc/boot/mkimages.sh --kernel "$K/Image" --dtb "$W/test.dtb" --initramfs "$B/images/initramfs.cpio.lz4" --out "$W/images" | tail -n 1
+run_logged "$W/olddefconfig.log" make -C "$T" O="$O" ARCH=arm64 LOCALVERSION="-$n" KBUILD_BUILD_VERSION="$n" olddefconfig
+run_logged "$W/make-image.log" make -C "$T" O="$O" ARCH=arm64 LOCALVERSION="-$n" KBUILD_BUILD_VERSION="$n" -j"$(nproc)" Image
+# 성공한 빌드에서도 우리 파일의 경고는 보인다(보일 것이 없어도 grep의 1은 멈출 까닭이 아니다)
+{ grep -E 'error|warning: .*(setup|tb375fc)|OBJCOPY' "$W/make-image.log" || true; } | tail -n 4
+# 바뀐 곳(2026-12-11): make가 성공했다고 해도 Image가 이번 것인지 본다. 이번 내장 트리, 합치기 코드, 이 판 이름이 다 있어야 한다
+if ! stale=$(image_has_build "$K/Image" "$W/test.dtb" "$release"); then
+	echo "멈춤: $K/Image가 이번 빌드의 것이 아니다(없는 것: $(paste -sd, <<<"$stale")). boot.img를 만들지 않는다" >&2
+	exit 1
+fi
+# 지난 boot.img가 남아 있으면 mkimages가 쓰지 못했을 때 그것을 옮길 수 있어 먼저 지운다
+rm -f "$W/images/boot.img"
+run_logged "$W/mkimages.log" bsp/lenovo-tb375fc/boot/mkimages.sh --kernel "$K/Image" --dtb "$W/test.dtb" \
+	--initramfs "$B/images/initramfs.cpio.lz4" --out "$W/images"
+tail -n 1 "$W/mkimages.log"
+if [[ ! -s $W/images/boot.img ]]; then
+	echo "멈춤: mkimages가 boot.img를 만들지 않았다(기록 $W/mkimages.log)" >&2
+	exit 1
+fi
 cp "$W/images/boot.img" "$dest/boot$suffix.img"
 cp "$W/test.dtb" "$dest/test$suffix.dtb"
 sha256sum "$dest/boot$suffix.img"
