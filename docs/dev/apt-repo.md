@@ -107,7 +107,7 @@ gh auth status
 tools/repo/publish.sh --out "$out"
 ```
 
-다시 확인(서명, 해시, 목록 밖 파일, 그 사이 다른 발행)한 뒤 무엇을 올리고 지울지 보이고 묻는다. 차례는 꾸러미 Release(초안으로 올려 GitHub가 붙인 자산 이름·크기를 맞댄 뒤 공개), 색인 파일(`InRelease`는 맨 끝), 빠진 옛 꾸러미 Release 지우기다. 믿는 키는 저장소의 공개 키다. 아직 넣지 않았으면 지문을 확인하고 `--keyring "$out/index/buntos-archive-keyring.pgp"`를 준다.
+다시 확인(서명, 해시, 목록 밖 파일, 그 사이 다른 발행)한 뒤 무엇을 올리고 지울지 보이고 묻는다. 차례는 꾸러미 Release(초안으로 올려 GitHub가 붙인 자산 이름·크기를 맞댄 뒤 공개), 기기가 받는 주소에서 새 `.deb`를 apt와 같은 경로로 받아 보기(apt는 `+`를 `%2b`로 바꿔 요청한다), 색인 파일(`InRelease`는 맨 끝), 빠진 옛 꾸러미 Release 지우기다. 믿는 키는 저장소의 공개 키다. 아직 넣지 않았으면 지문을 확인하고 `--keyring "$out/index/buntos-archive-keyring.pgp"`를 준다.
 
 ### 60일마다
 
@@ -125,6 +125,7 @@ tools/repo/publish.sh --out "$out"                               # 맥
 
 - **"그 사이 다른 발행이 있었다"**: 묶음을 만든 뒤 다른 발행이 올라갔다. `build.py --previous github`부터 다시 한다.
 - **중간에 멈춤**(네트워크 따위): 같은 명령으로 다시 돌리면 이어 간다. 이미 올라간 꾸러미 Release는 자산이 같을 때만 그대로 쓴다. `InRelease`를 바꿔 올리던 중이라 색인에 `InRelease`가 없으면 확인할 것이 없어 `--resume`을 붙여야 이어 간다.
+- **"기기 주소에서 …를 받지 못했다"**: 꾸러미 Release는 공개했지만 색인은 바꾸지 않았으니 기기는 지난 색인을 본다. 공개 직후 늦은 것이면 몇 분 뒤 같은 명령으로 이어 간다. 계속 안 되면 메시지의 주소를 브라우저나 `curl -IL`로 열어 보고, 그만두려면 메시지대로 그 꾸러미 Release를 지운다.
 - **"immutable releases가 켜져 있어…"**: 저장소 설정의 immutable releases가 켜진 뒤 공개한 Release는 자산을 바꾸거나 지울 수 없고, Release를 지워도 그 태그 이름을 다시 쓸 수 없다. 색인 Release(`apt`)가 그렇게 잠기면 모든 기기의 원천을 바꿔야 하므로, 색인 Release를 처음 만들 때는 이 설정이 꺼져 있어야 한다. 이미 만든 색인 Release는 뒤에 켜도 그대로 바꿀 수 있고, 꾸러미 Release는 초안에 자산을 다 올린 뒤 공개하므로 켜져 있어도 된다.
 - **기기에서 "Hash Sum mismatch"**: 색인을 바꿔 올리는 몇 초 사이에 갱신했다. Release 자산에는 폴더가 없어 apt의 by-hash를 쓸 수 없다. 다시 `apt update`하면 풀린다.
 

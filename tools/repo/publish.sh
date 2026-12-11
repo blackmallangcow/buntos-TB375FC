@@ -12,7 +12,9 @@
 # - GitHub의 immutable releases로 apt Release가 잠기지 않게 한다: 만들 때는 저장소 설정이 꺼져 있어야 하고(못 읽어도
 #   멈춘다), 이미 있으면 그 Release가 잠기지 않았어야 한다. 무엇이든 올리기 전에 본다
 # - 차례: 꾸러미 Release를 초안으로 만들어 .deb를 올리고, GitHub가 붙인 자산 이름·크기가 Packages와 같은지 본 뒤
-#   공개한다(이름이 바뀌면 초안을 지우고 멈춘다). 다음에 색인 파일을 바꿔 올리고 InRelease를 맨 끝에 올린다.
+#   공개한다(이름이 바뀌면 초안을 지우고 멈춘다). 공개한 .deb를 기기가 받는 주소에서 apt와 같은 꼴(+ → %2b)로
+#   받아 볼 수 있어야 다음으로 간다(못 받으면 색인을 바꾸지 않고 멈춘다). 다음에 색인 파일을 바꿔 올리고
+#   InRelease를 맨 끝에 올린다.
 #   by-hash가 없어 그 몇 초 동안 갱신하는 기기는 해시 오류를 볼 수 있다. 마지막으로 색인에서 빠진 옛 꾸러미
 #   Release를 지운다(pkg-<날짜>-<시각> 꼴만)
 # - 중간에 멈춘 발행은 같은 명령으로 다시 돌리면 이어 간다: 이미 올라 있는 꾸러미 Release는 자산이 같을 때만
@@ -69,6 +71,9 @@ else
 	die "sha256sum이나 shasum이 없다"
 fi
 size_of() { wc -c <"$1" | tr -d ' '; }
+# apt가 요청 경로에서 바꾸는 글자를 똑같이 바꾼다: Acquire::URIEncode 기본값 "+~ "와 %(apt-pkg/acquire.cc. +는
+# S3 때문에 바꾼다고 적혀 있다. apt 2.8.4로 /pkg-…/x_1.0%2br1_all.deb를 요청하는 것을 확인)
+apt_quote() { printf '%s' "$1" | sed 's/%/%25/g; s/+/%2b/g; s/~/%7e/g; s/ /%20/g'; }
 
 # build.py가 적은 발행 정보. 값은 모두 꼴을 확인한 뒤에만 쓴다
 meta=$out/.buntos-publish
@@ -268,6 +273,20 @@ if [ -n "$tag" ]; then
 		fi
 	fi
 	gh release edit "$tag" --repo "$repo" --draft=false >/dev/null || die "꾸러미 Release $tag를 공개하지 못했다"
+
+	# 기기가 받는 주소에서(인증 없이) 새 .deb의 첫 바이트를 apt가 보낼 경로 그대로 받아 본다. 자산 이름은 위에서
+	# 맞댔지만 GitHub가 %2b를 +로 풀어 그 자산을 내주는지는 여기서만 안다. 색인을 바꾸기 전이라 여기서 멈추면 기기는
+	# 지난 색인을 그대로 본다. 공개 직후에는 늦을 수 있어 세 번까지 본다
+	while read -r name _; do
+		url=$download/$tag/$(apt_quote "$name")
+		tries=1
+		until curl -fsSL -r 0-0 -o /dev/null "$url" 2>/dev/null; do
+			[ "$tries" -lt 3 ] ||
+				die "기기 주소에서 $name를 받지 못했다($url). 꾸러미 Release $tag는 공개했지만 색인은 바꾸지 않아 기기는 지난 색인을 본다. 몇 분 뒤 같은 명령으로 이어 간다(그만두려면 gh release delete $tag --repo $repo --yes --cleanup-tag)"
+			tries=$((tries + 1))
+			sleep 5
+		done
+	done <"$tmp/new"
 fi
 
 # 2) 색인: InRelease를 맨 끝에. apt Release가 없으면(처음) 만든다

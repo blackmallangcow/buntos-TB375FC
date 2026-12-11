@@ -4,8 +4,8 @@
 #
 # apt 저장소 도구(tools/repo/build.py, sign.sh, publish.sh, client/)의 시험(2026-12-11). 대역 꾸러미, 임시 키(임시
 # GNUPGHOME), 가짜 gh(GitHub Release를 로컬 디렉터리로 흉내 냄)로 진짜 apt-ftparchive·gpg·apt-get을 돌린다.
-# 네트워크는 쓰지 않는다. apt는 가짜 Release 디렉터리를 file:로 본다(기기의 https://github.com/<저장소>/releases/
-# download/와 같은 꼴).
+# 네트워크는 쓰지 않는다. apt와 publish.sh의 받아 보기(curl)는 가짜 Release 디렉터리를 file:로 본다(기기의
+# https://github.com/<저장소>/releases/download/와 같은 꼴). curl은 부른 주소를 gh 기록에 남기는 대역을 거친다.
 # 1) 만들기: 색인 필드, 새 꾸러미 Filename(<태그>/<파일>), 내용 해시 필드, 같은 입력이면 같은 묶음, 아키텍처 all
 # 2) 서명: 부키로 서명, 믿는 키와 다른 키·RSA-2048·짧은 키 ID 거부, 확인에 실패한 서명은 남지 않음
 # 3) 올리기와 apt(통합): 처음 발행, 받기와 고정(buntos-*는 500, 그 밖은 -1), 다른 키·서명 없음·고친 목록·고친 꾸러미·
@@ -16,7 +16,8 @@
 # 5) 올리기: 차례(초안 → 자산 맞대기 → 공개 → 색인, InRelease 맨 끝 → 옛 Release 지우기), 그 사이 다른 발행, 묻기,
 #    올리기 전 확인(고친 꾸러미, 목록 밖 파일, 다른 키), GitHub가 자산 이름을 바꾸면 초안을 지우고 멈춤, 태그 커밋,
 #    중간에 멈춘 발행 이어 가기(--resume), immutable releases(켜져 있거나 못 읽으면 색인 Release를 만들지 않음, 잠긴
-#    색인 Release면 멈춤)
+#    색인 Release면 멈춤), 색인 전에 기기 주소에서 새 꾸러미를 apt와 같은 경로(+ → %2b)로 받아 봄(못 받으면 색인을
+#    바꾸지 않고 멈추고, 같은 명령으로 이어 감)
 # 6) 보드 이미지: 원천·고정 설정이 client/ 틀과 같은지, 공개 키가 이 저장소 키(지문)인지
 # 필요한 것: python3, dpkg-deb, apt-utils(apt-ftparchive), apt-get, gpg, gpgv, git, curl, dash. root가 아니어도 돈다.
 # 사용법: tools/repo/test.sh   (KEEP=1이면 임시 디렉터리를 남긴다)
@@ -57,7 +58,17 @@ fails() {
 
 build() { python3 "$here/build.py" "$@"; }
 sign() { dash "$here/sign.sh" "$@"; }
-publish() { dash "$here/publish.sh" "$@"; }
+# 기기 주소를 따로 주지 않으면 그때의 가짜 GitHub(FAKE_GH)의 공개 디렉터리다. publish.sh는 그 주소에서 새 꾸러미와
+# InRelease를 받아 본다
+publish() { BUNTOS_REPO_DOWNLOAD=${BUNTOS_REPO_DOWNLOAD:-file://$FAKE_GH/download} dash "$here/publish.sh" "$@"; }
+# fetched_before_index <가짜 GitHub> <태그>: 그 태그를 공개한 뒤 새 .deb 넷을 받아 보고, 그다음에 색인을 올렸는지
+fetched_before_index() {
+	awk -v t="$2" '
+		index($0, "release edit " t " ") == 1 { e = NR }
+		index($0, "curl ") == 1 && index($0, "/" t "/") && /\.deb$/ { if (!c) c = NR; n++ }
+		/^release (create|upload) apt / && c && !u { u = NR }
+		END { exit !(e && c && u && e < c && n == 4) }' "$1/log"
+}
 # 시각은 한 시간 전부터 센다. apt는 Date가 미래인 Release를 아직 유효하지 않다고 거부한다
 now=$(($(date +%s) - 3600))
 
@@ -164,6 +175,20 @@ delete)
 esac
 EOF
 chmod 0755 "$work/bin/gh"
+# 가짜 curl: 진짜 curl을 부르되, FAKE_GH가 있으면 인자를 gh 기록에 "curl …"으로 남기고(차례를 한 기록에서 본다),
+# FAKE_CURL_FAIL=<글자>가 인자에 들어 있으면 받지 못한 것처럼(HTTP 404의 22) 끝난다
+real_curl=$(command -v curl)
+cat >"$work/bin/curl" <<EOF
+#!/bin/bash
+[[ -z \${FAKE_GH:-} ]] || echo "curl \$*" >>"\$FAKE_GH/log"
+if [[ -n \${FAKE_CURL_FAIL:-} && "\$*" == *"\$FAKE_CURL_FAIL"* ]]; then exit 22; fi
+exec "$real_curl" "\$@"
+EOF
+chmod 0755 "$work/bin/curl"
+# 기다리지 않는 sleep(PATH 앞에 두면 publish.sh의 다시 받아 보기가 바로 끝난다)
+mkdir -p "$work/nosleep"
+printf '#!/bin/sh\nexit 0\n' >"$work/nosleep/sleep"
+chmod 0755 "$work/nosleep/sleep"
 export PATH=$work/bin:$PATH FAKE_GH_REPO=test/buntos
 newgh() { # newgh <디렉터리>: 빈 가짜 GitHub
 	rm -rf "$1"
@@ -301,6 +326,7 @@ check "꾸러미 Release와 apt 색인이 공개됨" '[[ $(ls "$FAKE_GH/download
 check "꾸러미 Release는 초안으로 만들고 사전 공개" 'grep -qx "prerelease=1" "$FAKE_GH/meta-$t1" && grep -q "^release create $t1 .*--draft" "$FAKE_GH/log"'
 check "차례: 초안 → 자산 맞대기 → 공개 → 색인(InRelease 맨 끝)" 'grep -E "^release " "$FAKE_GH/log" | awk "{ print \$2, \$3 }" | tr "\n" " " | grep -q "view apt view $t1 create $t1 view $t1 edit $t1 create apt upload apt upload apt upload apt upload apt upload apt upload apt " && [[ $(grep "^release upload apt" "$FAKE_GH/log" | tail -n 1) == *"/InRelease"* ]]'
 check "기기 주소에서 새 InRelease 확인" 'grep -q "새 InRelease가 보인다" "$work/p.out"'
+check "색인 전에 기기 주소에서 새 꾸러미를 apt와 같은 경로(+ → %2b)로 받아 본다" '[[ $(grep -cE "^curl .* file://$FAKE_GH/download/$t1/buntos-(agent|face|foot|desktop)_${V1//+/%2b}_arm64[.]deb\$" "$FAKE_GH/log") == 4 ]] && fetched_before_index "$FAKE_GH" "$t1"'
 c=$work/client
 client "$c" "$dl" "$work/keyA.pgp"
 check "apt-get update(평평한 저장소 경고 없음)" 'update_ok "$c"'
@@ -421,6 +447,9 @@ check "GitHub가 자산 이름을 바꾸면 초안을 지우고 멈춘다" 'FAKE
 cp -a "$FAKE_GH" "$work/ghL"
 : >"$work/ghL/log" # 앞서 올린 기록은 지우고 이번 것만 본다
 check "apt 색인 Release가 잠겼으면 아무것도 올리기 전에 멈춘다" 'FAKE_GH=$work/ghL FAKE_GH_LOCKED=true fails "잠겨" publish --out "$work/o2" "${key[@]}" --yes && [[ ! -e $work/ghL/download/$t2 && ! -e $work/ghL/draft/$t2 ]] && ! grep -qE "^release (create|upload|edit|delete)" "$work/ghL/log"'
+cp -a "$FAKE_GH" "$work/ghN"
+check "기기 주소에서 새 꾸러미를 받지 못하면 세 번 보고 색인을 바꾸지 않은 채 멈춘다" 'PATH=$work/nosleep:$PATH FAKE_GH=$work/ghN FAKE_CURL_FAIL=/buntos-face_ fails "받지 못했다" publish --out "$work/o2" "${key[@]}" --yes && [[ -d $work/ghN/download/$t2 && $(grep -c "^curl .*/$t2/buntos-face_" "$work/ghN/log") == 3 ]] && cmp -s "$work/ghN/download/apt/InRelease" "$FAKE_GH/download/apt/InRelease"'
+check "그 뒤 같은 명령으로 이어 간다(공개한 꾸러미 Release를 그대로 씀)" 'FAKE_GH=$work/ghN publish --out "$work/o2" "${key[@]}" --yes >"$work/p.out" 2>&1 && grep -q "그대로 쓴다" "$work/p.out" && cmp -s "$work/ghN/download/apt/InRelease" "$work/o2/index/InRelease"'
 check "두 번째 올리기(색인 Release를 만든 뒤 켠 immutable releases는 괜찮다)" 'FAKE_GH_IMMUTABLE=true BUNTOS_REPO_DOWNLOAD=${dl%/} publish --out "$work/o2" "${key[@]}" --yes >/dev/null 2>&1'
 check "기기가 새 판을 받는다" 'update_ok "$c" && [[ $(candidate "$c" buntos-desktop) == "$V2" ]]'
 check "그 사이 다른 발행이 있었으면 멈춘다" 'fails "그 사이 다른 발행" publish --out "$work/o3x" "${key[@]}" --yes && [[ ! -e $FAKE_GH/download/$(tag_at "$((now + 90))") ]]'
