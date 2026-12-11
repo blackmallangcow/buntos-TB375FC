@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # 복구 동작(../mkosi.extra/usr/libexec/buntos/recovery-action)과 buntos-recovery 도구(snapshot, slot, clear-recovery, share)를
-# 진짜 btrfs(루프 장치) 위에서 시험한다. 기기도 QEMU도 없이 루트 권한만 있으면 돈다(설치기·복구 설계안 5절, 2026-12-09).
+# 진짜 btrfs(루프 장치) 위에서 시험한다. 2026-12-11부터 루트에서 굽는 buntos-bootimg와 "이전 커널로 켜기"를 이어 본다. 기기도 QEMU도 없이 루트 권한만 있으면 돈다(설치기·복구 설계안 5절, 2026-12-09).
 # - initramfs와 같은 busybox 애플릿으로 한 번(busybox의 애플릿을 PATH 맨 앞에 둔다), dash와 coreutils로 한 번 돈다
 # - misc와 boot_a·boot_b는 보통 파일로, USB 가젯은 아무것도 하지 않는 대역으로 바꾼다. 파일 서버는 127.0.0.1에서 듣는다
 # - 경우마다 디스크를 새로 만든다: 루트 서브볼륨 buntos-full(dpkg 상태, /home, 모듈 둘, 이전 커널), apt-guard 스냅숏 둘,
@@ -136,6 +136,9 @@ on_top() {
 	return $rc
 }
 
+# 바뀐 곳(2026-12-11): 복구의 커널 판을 경우마다 바꿀 수 있게 했다(buntos-bootimg와 이은 경우). 기본은 375
+act_release=7.2.12-tb375fc-375
+
 # 동작 하나. out, err, rc에 담는다
 act() {
 	set +e
@@ -143,12 +146,38 @@ act() {
 	out=$(env BUNTOS_RECOVERY_RUN="$work/run" BUNTOS_RECOVERY_BIN="$bin" BUNTOS_RECOVERY_GADGET="$work/gadget" \
 		BUNTOS_RECOVERY_CMDLINE="$work/cmdline" BUNTOS_RECOVERY_BOOTCONF="$lib" BUNTOS_RECOVERY_KMSG=/dev/null \
 		BUNTOS_RECOVERY_MISC="$work/misc" BUNTOS_RECOVERY_BOOT="$work/boot_b" BUNTOS_RECOVERY_BOOT_A="$work/boot_a" \
-		BUNTOS_RECOVERY_LISTEN="127.0.0.1:$port" BUNTOS_RECOVERY_RELEASE=7.2.12-tb375fc-375 \
+		BUNTOS_RECOVERY_LISTEN="127.0.0.1:$port" BUNTOS_RECOVERY_RELEASE="$act_release" \
 		BUNTOS_RECOVERY_PATH="$path" $shell "$action" "$@" 2>"$work/err")
 	rc=$?
 	err=$(tail -n 1 "$work/err")
 	set -e
 }
+
+# 바뀐 곳(2026-12-11): 루트에서 부트 이미지를 굽는 buntos-bootimg(../mkosi.extra/usr/sbin)를 맨 위를 붙인 채 루트
+# (buntos-full)를 대상으로 돌린다. $1은 켜져 있는 커널의 판, 나머지는 도구의 인자. 루트의 sh인 dash로 돈다. out, err, rc에 담는다
+bootimg_tool=$here/../mkosi.extra/usr/sbin/buntos-bootimg
+bootimg() {
+	local t=$work/top r=$work/top/buntos-full
+	mount -t btrfs -o subvolid=5 "$loop" "$t"
+	set +e
+	out=$(env BUNTOS_BOOTIMG_CMDLINE="$work/cmdline" BUNTOS_BOOTIMG_DIR="$r/var/lib/buntos/boot" \
+		BUNTOS_BOOTIMG_MODULES="$r/usr/lib/modules" BUNTOS_BOOTIMG_BOOT="$work/boot_b" BUNTOS_BOOTIMG_RELEASE="$1" \
+		dash "$bootimg_tool" "${@:2}" 2>"$work/err")
+	rc=$?
+	err=$(tail -n 1 "$work/err")
+	set -e
+	umount "$t"
+}
+# 굽는 새 커널(376)의 부트 이미지: 머리 v4와 무작위 몸, build-test.sh가 내는 꼴의 boot.info
+python3 -I - "$work/k376.img" <<'EOF'
+import os, struct, sys
+head = bytearray(4096)
+head[0:8] = b'ANDROID!'
+struct.pack_into('<I', head, 40, 4)
+open(sys.argv[1], 'wb').write(bytes(head) + os.urandom(200000))
+EOF
+printf 'release=7.2.12-tb375fc-376\nbuild=376\nsha256=%s\nsize=%s\n' "$(sha256sum <"$work/k376.img" | cut -d' ' -f1)" \
+	"$(stat -c %s "$work/k376.img")" >"$work/k376.info"
 
 printf '#!/bin/sh\nexit 0\n' >"$work/gadget"
 chmod +x "$work/gadget"
@@ -235,6 +264,30 @@ for run in "${runs[@]}"; do
 	check "맞바꾼 뒤 이전 커널은 375" 'printf "%s\n" "$out" | grep -qx prev_kernel=375'
 	act prev-kernel
 	check "두 번 하면 처음 boot_b로 돌아온다" '[ $rc = 0 ] && cmp -s "$work/boot_b" "$work/boot_b.before"'
+
+	# 바뀐 곳(2026-12-11): 루트에서 buntos-bootimg install로 구운 뒤 복구 메뉴의 prev-kernel로 되돌리는 길(통합).
+	# 켜져 있는 커널은 375. 376을 굽고, 다시 켰다고 치고(복구의 커널 376) 이전 커널로 바꾸면 처음 boot_b로 돌아와야 한다
+	fresh
+	cp "$work/boot_b" "$work/boot_b.before"
+	on_top 'for v in 375 376; do mkdir -p buntos-full/usr/lib/modules/7.2.12-tb375fc-$v && echo x >buntos-full/usr/lib/modules/7.2.12-tb375fc-$v/modules.dep; done'
+	bootimg 7.2.12-tb375fc-375 install "$work/k376.img" "$work/k376.info"
+	check "bootimg: 376을 굽는다" '[ $rc = 0 ] && cmp -s -n 204096 "$work/boot_b" "$work/k376.img"'
+	act_release=7.2.12-tb375fc-376
+	act probe
+	check "bootimg 뒤 복구 메뉴에 이전 커널 375가 보인다" 'printf "%s\n" "$out" | grep -qx prev_kernel=375'
+	act prev-kernel
+	check "bootimg 뒤 prev-kernel: 굽기 전 boot_b로 돌아온다" '[ $rc = 0 ] && cmp -s "$work/boot_b" "$work/boot_b.before"'
+	act probe
+	check "되돌린 뒤 이전 커널은 376" 'printf "%s\n" "$out" | grep -qx prev_kernel=376'
+	act_release=7.2.12-tb375fc-375
+	bootimg 7.2.12-tb375fc-375 status
+	check "되돌린 뒤 bootimg status: boot_b는 켜져 있는 375로 보고, 이전 커널 376을 쓸 수 있다" \
+		'[ $rc = 0 ] && printf "%s\n" "$out" | grep -q "^boot_b의 커널: 모름.*(7.2.12-tb375fc-375)" &&
+		 printf "%s\n" "$out" | grep -q "^이전 커널: 7.2.12-tb375fc-376 (복구 메뉴"'
+	bootimg 7.2.12-tb375fc-375 install "$work/k376.img" "$work/k376.info"
+	check "다시 376을 구우면 이전 커널은 375(복구에서 맞바꾼 뒤에도 판을 맞게 안다)" \
+		'[ $rc = 0 ] && cmp -s -n 204096 "$work/boot_b" "$work/k376.img" &&
+		 on_top "grep -qx release=7.2.12-tb375fc-375 buntos-full/var/lib/buntos/boot/prev.info && cmp -s buntos-full/var/lib/buntos/boot/prev.img $work/boot_b.before"'
 
 	fresh
 	on_top 'echo sha256=0000 >>buntos-full/var/lib/buntos/boot/prev.info'

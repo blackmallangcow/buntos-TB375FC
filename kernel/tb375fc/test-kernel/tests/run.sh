@@ -330,6 +330,29 @@ fi
 	mkimg "$work/fake.dtb" "$work/banner"
 	[[ $(ihb "$work/fake.dtb" 7.2.12-tb375fc-384) == '합치기 코드' ]] && ok "image_has_build: 합치기 코드가 없는 Image(#382까지의 코드)는 막는다" || bad "합치기 코드"
 	[[ $(ihb "$work/fake.dtb.none" 7.2.12-tb375fc-384) == '읽지 못함: '* ]] && ok "image_has_build: 없는 파일은 막는다" || bad "없는 파일"
+	# 바뀐 곳(2026-12-11): build-test.sh가 내는 boot.info를 기기의 buntos-bootimg install이 받는지 맞대 본다(두 모듈의 약속).
+	# 보통 파일을 boot_b로, 임시 디렉터리를 모듈과 이전 커널 자리로 쓴다. 기기 쪽 도구는 루트의 sh인 dash로 돈다
+	bootimg=$tk/../../../bsp/lenovo-tb375fc/mkosi.extra/usr/sbin/buntos-bootimg
+	if command -v dash >/dev/null && command -v flock >/dev/null; then
+		bi=$work/bootimg
+		mkdir -p "$bi/mods/7.2.12-tb375fc-383" "$bi/mods/7.2.12-tb375fc-384" "$bi/dir"
+		echo x >"$bi/mods/7.2.12-tb375fc-383/modules.dep"
+		echo x >"$bi/mods/7.2.12-tb375fc-384/modules.dep"
+		head -c 1048576 /dev/zero >"$bi/boot_b"
+		echo 'root=PARTLABEL=buntos rootflags=subvol=buntos-full rw' >"$bi/cmdline"
+		{ printf 'ANDROID!'; head -c 32 /dev/zero; printf '\004\000\000\000'; head -c 8000 /dev/urandom; } >"$bi/boot.img"
+		write_boot_info "$bi/boot.img" 7.2.12-tb375fc-384 dev 0123abc+dirty >"$bi/boot.info"
+		if env BUNTOS_BOOTIMG_CMDLINE="$bi/cmdline" BUNTOS_BOOTIMG_DIR="$bi/dir" BUNTOS_BOOTIMG_MODULES="$bi/mods" \
+			BUNTOS_BOOTIMG_BOOT="$bi/boot_b" BUNTOS_BOOTIMG_RELEASE=7.2.12-tb375fc-383 \
+			dash "$bootimg" install "$bi/boot.img" "$bi/boot.info" >"$bi/out" 2>&1 &&
+			cmp -s -n "$(stat -c %s "$bi/boot.img")" "$bi/boot_b" "$bi/boot.img" && grep -qx release=7.2.12-tb375fc-383 "$bi/dir/prev.info"; then
+			ok "write_boot_info: buntos-bootimg install이 이 boot.info를 받아 굽고 이전 커널(383)을 떠 둔다"
+		else
+			bad "write_boot_info와 buntos-bootimg의 약속: $(tail -n 1 "$bi/out")"
+		fi
+	else
+		echo "  건너뜀: dash나 flock이 없어 boot.info와 buntos-bootimg를 맞대 보지 못했다"
+	fi
 	exit "$fails"
 ) || fails=$((fails + $?))
 
