@@ -81,3 +81,16 @@ for name in missing:
 sys.exit(1 if missing else 0)
 EOF
 }
+
+# 바뀐 곳(2026-12-11): write_boot_info <boot.img> <판 이름> <프로필> <커밋>: 부트 이미지의 판 정보(boot.info)를 표준 출력에
+# 낸다. 기기의 buntos-bootimg(bsp/lenovo-tb375fc/mkosi.extra/usr/sbin)가 읽는 약속이고, 키는 release·build·sha256·size가
+# 꼭 있어야 한다. tests/run.sh가 이 출력을 buntos-bootimg install에 넣어 약속을 맞대 본다
+write_boot_info() {
+	local img=$1 release=$2
+	echo "release=$release"
+	echo "build=${release##*-}"
+	echo "sha256=$(sha256sum <"$img" | cut -d' ' -f1)"
+	echo "size=$(stat -c %s "$img")"
+	echo "profile=$3"
+	echo "commit=$4"
+}

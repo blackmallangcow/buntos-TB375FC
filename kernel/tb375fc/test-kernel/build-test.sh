@@ -108,5 +108,11 @@ if [[ ! -s $W/images/boot.img ]]; then
 fi
 cp "$W/images/boot.img" "$dest/boot$suffix.img"
 cp "$W/test.dtb" "$dest/test$suffix.dtb"
+# 바뀐 곳(2026-12-11): 부트 이미지 옆에 판 정보(boot.info)를 낸다. 기기의 buntos-bootimg install이 이것으로 판 이름과
+# 해시를 맞대고, 굽기 전의 커널을 복구 메뉴의 "이전 커널로 켜기"용으로 떠 둔다
+commit=$(git -c safe.directory='*' -C "$repo" rev-parse HEAD)
+git -c safe.directory='*' -C "$repo" diff --quiet HEAD -- || commit+=+dirty
+write_boot_info "$dest/boot$suffix.img" "$release" "$profile" "$commit" >"$dest/boot$suffix.info"
 sha256sum "$dest/boot$suffix.img"
-echo "커널 $release (#$n). 기기에는 $B/modules/lib/modules/$release를 /usr/lib/modules/에 그대로 넣는다(이전 판 폴더는 남긴다)"
+echo "커널 $release (#$n). 기기에는 $B/modules/lib/modules/$release를 /usr/lib/modules/에 그대로 넣고(이전 판 폴더는 남긴다) depmod한 뒤,"
+echo "boot$suffix.img와 boot$suffix.info를 올려 buntos-bootimg install로 굽는다(지금 커널을 이전 커널로 떠 둔다)"

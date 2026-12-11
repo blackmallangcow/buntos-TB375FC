@@ -15,7 +15,7 @@
 | `tests/run.sh` | 단위 시험: 프로필, `builtin-dtb.py`가 넣는 C 코드를 커널 함수 흉내(`tests/kshim.h`)와 함께 사용자 공간에서 돌린다. 빌드 번호(`../buildno.sh`)와, 가짜 make로 `build.sh`가 넘기는 판 이름도 본다. 합치기(`tests/lk-merge-test.c`), 굽기 전 확인 `tests/merge-check.sh`를 견본 트리로 끝까지 돌리는 통합 시험, `build-checks.sh`도 본다. 흉내가 대신 정의하는 커널 이름은 헤더가 빠져도 컴파일되므로, 넣은 코드가 쓰는 이름마다 그 헤더를 `setup.c`에 넣었는지 따로 본다 |
 | `test-stage.dtsi` | 시험하는 단계까지 켤 노드(지금 핀, 클럭, SPMI, USB, UFS, 입력, connsys, RTC, 열, 게이지, GPU, 충전, 화면). 보드 dts는 그대로 두고 여기서만 `okay`로 바꾼다 |
 | `builtin-dtb.py` | 작업 트리의 `setup_machine_fdt()`를 고쳐 커널에 넣은 트리를 쓰게 한다. LK의 부팅 모드와 켠 까닭을 명령줄로 넘기고, LK의 트리를 남겨 `/sys/firmware/buntos/lk_fdt`(root만 읽기)로 내놓는다 |
-| `build-test.sh` | 빌드 VM에서 시험 커널과 `boot.img`를 만든다. `build.sh kernel`의 빌드 번호를 그대로 써서 판(`7.2.12-tb375fc-<번호>`)이 모듈과 같고, initramfs의 모듈이 다른 빌드 것이면 멈춘다. 단계마다 기록을 `~/buntos-build/tb375fc/test-kernel/<단계>.log`(prepare, olddefconfig, make-image, mkimages)에 남기고, 어느 단계든 실패하거나 Image가 이번 빌드의 것이 아니면 `boot.img`를 만들지 않고 멈춘다(바뀐 곳, 2026-12-11) |
+| `build-test.sh` | 빌드 VM에서 시험 커널과 `boot.img`를 만든다. `build.sh kernel`의 빌드 번호를 그대로 써서 판(`7.2.12-tb375fc-<번호>`)이 모듈과 같고, initramfs의 모듈이 다른 빌드 것이면 멈춘다. 단계마다 기록을 `~/buntos-build/tb375fc/test-kernel/<단계>.log`(prepare, olddefconfig, make-image, mkimages)에 남기고, 어느 단계든 실패하거나 Image가 이번 빌드의 것이 아니면 `boot.img`를 만들지 않고 멈춘다(바뀐 곳, 2026-12-11). `boot.img` 옆에 판 정보 `boot.info`(판 이름, 빌드 번호, 해시, 크기, 프로필, 커밋)를 낸다. 기기의 `buntos-bootimg install`이 읽는다(2026-12-11) |
 | `flash-b-test.sh` | 맥에서 슬롯 `_b`에 굽는다 |
 | `small-root/` | 2b 확인용 작은 Debian 루트. `build.sh <공개 키>`로 만들어 기기의 `buntos` 파티션에 굽는다 |
 
@@ -57,7 +57,7 @@ fastboot --set-active=b && fastboot reboot
 ssh root@172.16.42.1
 ```
 
-커널을 바꿀 때는 fastboot가 없어도 된다. 부트 이미지를 기기로 보내 `boot_b`에 `dd`로 쓰고 재부팅한다. 모듈은 `~/buntos-build/tb375fc/modules/lib/modules/7.2.12-tb375fc-<번호>`를 기기의 `/usr/lib/modules/`에 그대로 넣고 `depmod -a 7.2.12-tb375fc-<번호>`를 돌린다. 빌드마다 판 이름이 달라(2026-12-09부터) 폴더 이름을 바꾸지 않고, 이전 판 폴더는 되돌릴 때를 위해 남겨 둔다. `_a`로 넘어간 뒤 돌아오려면 전원 + 볼륨 올림으로 fastboot에 들어가 `fastboot --set-active=b`를 한다. 그때 재시도도 새로 채워진다.
+커널을 바꿀 때는 fastboot가 없어도 된다. 모듈은 `~/buntos-build/tb375fc/modules/lib/modules/7.2.12-tb375fc-<번호>`를 기기의 `/usr/lib/modules/`에 그대로 넣고 `depmod -a 7.2.12-tb375fc-<번호>`를 돌린다. 그다음 `boot.img`와 `boot.info`를 기기로 보내 `buntos-bootimg install boot.img boot.info`로 굽고 재부팅한다(바뀐 곳, 2026-12-11: 예전에는 `boot_b`에 `dd`로 썼다. 도구는 굽기 전의 커널을 `/var/lib/buntos/boot/prev.img`로 떠 두어 복구 메뉴의 "이전 커널로 켜기"가 쓰게 하고, 쓴 뒤 다시 읽어 해시를 맞댄다. `bsp/lenovo-tb375fc/README.md`의 "루트에서 부트 이미지 굽기"). 빌드마다 판 이름이 달라(2026-12-09부터) 폴더 이름을 바꾸지 않고, 이전 판 폴더는 되돌릴 때를 위해 남겨 둔다. `_a`로 넘어간 뒤 돌아오려면 전원 + 볼륨 올림으로 fastboot에 들어가 `fastboot --set-active=b`를 한다. 그때 재시도도 새로 채워진다.
 
 ## LK 트리 보기
 

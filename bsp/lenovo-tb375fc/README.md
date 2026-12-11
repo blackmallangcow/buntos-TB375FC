@@ -8,7 +8,8 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `boot/test.sh` | 넷을 만들어 다시 풀고 넣은 것과 바이트를 견준다. 원래 이미지가 있으면 머리 필드도 견준다(`check_images.py`) |
 | `initramfs/` | busybox initramfs. 화면·UART에 셸을 띄우고, 직전 부팅의 pstore 기록을 떠 둔다. 명령줄에 `root=`가 있으면 그 파티션으로 넘어간다(`switch_root`). 못 넘어가면 까닭을 남기고 복구 메뉴(아래 절)를 띄운다. 메뉴가 뜨지 못하면 셸과 USB 가젯(ACM + NCM, 기기 172.16.42.1)으로 남아 nvdata·nvcfg·persist를 읽기 전용으로 붙인다 |
 | `initramfs/test.sh` | 루트 전환을 QEMU virt에서 시험한다. 쪽 4096바이트 GPT 디스크, 넘어가지 못하는 경우 열아홉 가지, boot.conf, 복구 메뉴(화면을 `buntos-recovery preview`와 픽셀까지 맞대고 키를 넣는다), `--root`를 주면 systemd·가젯·SSH까지 본다. 시험 이미지 설정은 `initramfs/test-image/` |
-| `initramfs/recovery-action-test.sh` | 복구 메뉴의 디스크 일(`recovery-action`)과 `buntos-recovery`의 도구(스냅숏, 슬롯, 파일 꺼내기 서버)를 루프 장치의 진짜 btrfs에서 시험한다. 기기와 QEMU 없이 루트 권한만 있으면 busybox sh와 dash로 돈다 |
+| `initramfs/recovery-action-test.sh` | 복구 메뉴의 디스크 일(`recovery-action`)과 `buntos-recovery`의 도구(스냅숏, 슬롯, 파일 꺼내기 서버)를 루프 장치의 진짜 btrfs에서 시험한다. 기기와 QEMU 없이 루트 권한만 있으면 busybox sh와 dash로 돈다. 2026-12-11부터 `buntos-bootimg install`로 구운 뒤 "이전 커널로 켜기"로 되돌리는 길도 본다 |
+| `initramfs/bootimg-test.sh` | 루트에서 부트 이미지를 굽는 `buntos-bootimg`의 단위 시험(2026-12-11). boot_b를 보통 파일로 두고 root 없이 dash와 busybox sh로 돈다. 다시 읽기가 틀리는 장치와 자리 모자람은 대역(`dd`, `df`)으로 흉내 낸다 |
 | `mkosi.extra/` | 진짜 루트에 넣는 것: 개발용 USB 길(가젯 스크립트, 서비스 셋), 프리셋, apt 보호(아래 절), 파일 시스템 늘리기 설정, UFS를 데스크톱에서 가리는 udev 규칙(`usr/lib/udev/rules.d/90-buntos-tb375fc-hide-ufs.rules`), UFS 부트 LU(프리로더)를 떼어 내는 udev 규칙(`usr/lib/udev/rules.d/60-buntos-tb375fc-ufs-boot-lu.rules`), 부팅 때 드라이버를 올리는 서비스(`buntos-display`, `buntos-gpu`, `buntos-wifi`, `buntos-charge`) |
 | `video/test.sh` | `video-up`을 가짜 sysfs·modprobe·systemctl과 가짜 시계로 시험한다. 덮개를 닫고 켠 깜빡임, 3초 경계, 올리는 도중 꺼짐, 바깥 화면만 켜짐, `--late`에서 화면이 켜진 뒤 올리는지, 모듈이 실패할 때를 본다. 기기와 루트 권한이 필요 없다 |
 | `wifi/test.sh` | `wifi-boot-kick`을 가짜 busybox·modprobe·systemctl·sleep으로 시험한다. 주소가 있을 때 손대지 않는지, 없을 때 내리고 올리는 차례, Bluetooth 서비스의 상태(돌았음·실패·돌지 않음)마다 주소를 넣는 길, 실패를 실패로 끝내는지 본다. 기기와 루트 권한이 필요 없다 |
@@ -210,7 +211,7 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initra
 |---|---|
 | 다시 시도하기 | boot.conf의 실패 횟수를 0으로 하고 다시 켠다 |
 | 이전 시스템으로 켜기 | 지금 루트를 `<이름>.before-rollback-<시각>`으로 남기고 가장 새 apt-guard 스냅숏을 쓰기 가능한 루트로 만든다(`apt-guard rollback`과 같다). 지금은 `/home`이 루트 안에 있어 홈도 그날로 돌아간다. 홈이 `@home`으로 떨어져 있으면 그대로 둔다 |
-| 이전 커널로 켜기 | 루트의 `/var/lib/buntos/boot/prev.img`(이전 부트 이미지)를 지금 슬롯의 boot에 쓰고, 다시 읽어 해시를 맞댄다. 다르면 원래 것을 되써 둔다 |
+| 이전 커널로 켜기 | 루트의 `/var/lib/buntos/boot/prev.img`(이전 부트 이미지)를 지금 슬롯의 boot에 쓰고, 다시 읽어 해시를 맞댄다. 다르면 원래 것을 되써 둔다. `prev.img`는 루트에서 `buntos-bootimg install`로 구울 때 생긴다(아래) |
 | 파일 꺼내기 | 루트를 읽기 전용으로 붙이고 USB 네트워크에 홈 폴더를 보인다. 맥 브라우저로 `http://172.16.42.1`을 연다. 폴더는 tar로 받는다 |
 | 안드로이드로 돌아가기 | misc에서 슬롯 a를 활성으로 하고 다시 켠다(fastboot `--set-active=a`와 같은 값) |
 | 공장 초기화 | 전원 키를 3초 잡아야 한다. 새 배치(`images/`)가 있는 기기에서만 된다. 지금 기기에서는 까닭을 보이고 아무것도 하지 않는다 |
@@ -227,6 +228,20 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initra
 ```bash
 sudo bsp/lenovo-tb375fc/initramfs/recovery-action-test.sh
 limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initramfs/test.sh --only recovery'
+```
+
+### 루트에서 부트 이미지 굽기(`buntos-bootimg`)
+
+2026-12-11부터 새 부트 이미지는 루트에서 `buntos-bootimg install <boot.img> <boot.info>`로 굽는다(설치기·복구 설계안 5.2절과 7.2절). 그래야 굽기 전의 커널이 `/var/lib/buntos/boot/prev.img`로 남아 복구 메뉴의 "이전 커널로 켜기"가 쓸 수 있다. 그 전에는 `dd`로 손으로 구워 `prev.img`가 생기지 않았고, 메뉴에 그 줄이 보이지 않았다. 4단계의 커널 꾸러미도 postinst에서 이것을 부르게 한다.
+
+- `boot.info`는 `kernel/tb375fc/test-kernel/build-test.sh`가 `boot.img` 옆에 낸다(`release`, `build`, `sha256`, `size`, 프로필, 커밋). 도구는 이미지 해시·크기, 부트 이미지 머리(v4), 판 이름 모양, 그 판의 모듈(`/usr/lib/modules/<판>/modules.dep`, 먼저 넣고 `depmod`)을 본 뒤에 쓴다.
+- 차례: 지금 `boot_b`를 통째로(64 MiB) 떠 두고, 새 이미지를 쓰고 버퍼를 비운 뒤 다시 읽어 해시를 맞댄다. 다르면 떠 둔 것을 되써 원래대로 두고 실패한다. 맞으면 `prev.img`·`prev.info`(이전 커널)와 `cur.info`(지금 슬롯에 쓴 것)를 바꾼다.
+- 떠 둔 커널의 판은 `cur.info`가 지금 `boot_b`와 맞으면 그것으로, 아니면(처음 쓰는 기기, 복구 메뉴에서 맞바꾼 뒤) 켜져 있는 커널(`uname -r`)로 안다. 그 판의 모듈이 없으면 떠 두어도 메뉴가 쓰지 못하므로 멈춘다.
+- 슬롯 b에만 쓴다(안드로이드의 `boot_a`는 건드리지 않는다). 같은 이미지를 다시 주면 아무것도 하지 않는다. 쓰는 도중 전원이 나가면 `boot_b`가 깨질 수 있고, 그때는 LK가 일곱 번 뒤 안드로이드로 가니 맥에서 fastboot로 굽는다(복구 메뉴도 `boot_b`에 있다).
+- `buntos-bootimg status`는 지금 슬롯의 커널과 이전 커널을 메뉴가 쓸 수 있는지 보인다.
+
+```bash
+bsp/lenovo-tb375fc/initramfs/bootimg-test.sh
 ```
 
 ## 기기에서 띄우기 전에
