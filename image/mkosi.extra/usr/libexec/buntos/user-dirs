@@ -1,0 +1,131 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 사용자 폴더(xdg-user-dirs)를 영문 경로로 정하고, 파일 창의 왼쪽 목록에는 세션 언어의 이름이 보이게 한다
+# (설치기·복구 설계안 4.1a절, 사용자 결정 2026-12-12: 영문 경로, 한글 표시). 세션 시작 스크립트가 로그인마다 부른다.
+# buntOS 세션은 XDG 자동 시작과 graphical-session-pre.target을 켜지 않아, 꾸러미 xdg-user-dirs의 자동 실행이 돌지 않는다.
+# 그래서 ~/.config/user-dirs.dirs가 없어 Firefox는 기본값 ~/Downloads에 받았다.
+# 1) LC_ALL=C.UTF-8 xdg-user-dirs-update: user-dirs.dirs가 없으면 영문 이름(Desktop, Documents, Downloads, Music, Pictures,
+#    Public, Templates, Videos. xdg-user-dirs 0.20부터는 Projects도)으로 만들고 없는 폴더를 만든다. 이미 정한 경로는 바꾸지
+#    않고, 사용자가 지운 폴더는 다시 만들지 않는다(표준 동작). 여기서 이름을 다는 것은 위 여덟뿐이다
+# 2) GTK 북마크(~/.config/gtk-3.0/bookmarks, 줄마다 "URI 이름")에 이름을 단다. GTK 3·4 파일 창은 문서·다운로드·음악·사진·
+#    동영상을 늘 보이며 북마크의 이름(없으면 폴더 이름)을 쓰고, Nautilus는 북마크만 보인다.
+#    - 파일이 없거나 비었으면 xdg-user-dirs-gtk처럼 문서·음악·사진·동영상·다운로드 다섯 줄을 만든다
+#    - 있으면 사용자 폴더를 가리키는 줄 가운데 이름이 없거나, 폴더 이름이거나, 여기서 다는 이름(한·영)인 줄만 고친다.
+#      사용자가 단 다른 이름, 다른 북마크, 줄 차례는 그대로 둔다. 파일이 심볼릭 링크면(설정 파일을 따로 관리) 손대지 않는다
+#    - 경로에 영문·숫자·. _ - / 말고 다른 글자가 있는 폴더는 다루지 않는다(URI 인코딩을 피한다)
+# 이름은 buntOS 화면과 같은 말이다. 세션 언어가 한국어가 아니면 폴더 이름(영문)을 단다.
+# 실패해도 로그인을 막지 않는다(부르는 쪽이 || true로 부른다). 시험: tests/unit/user-dirs-test.sh
+set -u
+home=${HOME%/}
+[ -n "$home" ] && [ -d "$home" ] || exit 0
+# XDG 기준 디렉터리 규약: 절대 경로가 아니면 무시한다
+case ${XDG_CONFIG_HOME:-} in
+/*) config=$XDG_CONFIG_HOME ;;
+*) config=$home/.config ;;
+esac
+dirs=$config/user-dirs.dirs
+book=$config/gtk-3.0/bookmarks
+
+if command -v xdg-user-dirs-update >/dev/null 2>&1; then
+	LC_ALL=C.UTF-8 xdg-user-dirs-update || echo "user-dirs: xdg-user-dirs-update failed" >&2
+fi
+[ -f "$dirs" ] || exit 0
+# 북마크가 심볼릭 링크(설정 파일을 따로 관리)거나 보통 파일이 아니면 손대지 않는다
+if [ -L "$book" ] || { [ -e "$book" ] && [ ! -f "$book" ]; }; then
+	exit 0
+fi
+
+# 메시지 언어(POSIX의 우선순위)
+case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in
+ko*) ko=1 ;;
+*) ko=0 ;;
+esac
+
+# 키($1)와 경로($2)의 이름을 label에 둔다. 모르는 키면 비운다
+label_for() {
+	label=''
+	case $1 in DESKTOP | DOCUMENTS | DOWNLOAD | MUSIC | PICTURES | VIDEOS | PUBLICSHARE | TEMPLATES) ;; *) return ;; esac
+	if [ "$ko" = 0 ]; then
+		label=${2##*/}
+		return
+	fi
+	case $1 in
+	DESKTOP) label=데스크탑 ;;
+	DOCUMENTS) label=문서 ;;
+	DOWNLOAD) label=다운로드 ;;
+	MUSIC) label=음악 ;;
+	PICTURES) label=사진 ;;
+	VIDEOS) label=동영상 ;;
+	PUBLICSHARE) label=공개 ;;
+	TEMPLATES) label=템플릿 ;;
+	esac
+}
+
+# 다룰 폴더: 줄마다 "키 경로 이름". user-dirs.dirs의 값은 "$HOME/이름" 또는 "/절대 경로"다(xdg-user-dirs 형식)
+managed=''
+while IFS= read -r line || [ -n "$line" ]; do
+	case $line in XDG_*_DIR=\"*\") ;; *) continue ;; esac
+	key=${line#XDG_}
+	key=${key%%_DIR=*}
+	val=${line#*=\"}
+	val=${val%\"}
+	# shellcheck disable=SC2016 # user-dirs.dirs에는 "$HOME" 글자가 그대로 적힌다
+	case $val in
+	'$HOME'/*) val=$home/${val#'$HOME'/} ;;
+	/*) ;;
+	*) continue ;;
+	esac
+	val=${val%/}
+	case $val in *[!A-Za-z0-9._/-]* | */. | */.. | */./* | */../*) continue ;; esac
+	[ "$val" != "$home" ] && [ -d "$val" ] || continue
+	label_for "$key" "$val"
+	[ -n "$label" ] || continue
+	managed="$managed$key $val $label
+"
+done <"$dirs"
+[ -n "$managed" ] || exit 0
+
+# 공백만 있는 파일도 빈 것으로 본다
+fresh=1
+[ -f "$book" ] && grep -q '[^[:space:]]' "$book" && fresh=0
+mkdir -p "${book%/*}" || exit 1
+tmp=$(mktemp "$book.XXXXXX") || exit 1
+trap 'rm -f "$tmp"' EXIT
+
+if [ "$fresh" = 1 ]; then
+	# xdg-user-dirs-gtk가 만드는 다섯과 그 차례
+	for want in DOCUMENTS MUSIC PICTURES VIDEOS DOWNLOAD; do
+		printf '%s' "$managed" | while read -r key val label; do
+			[ "$key" = "$want" ] && printf 'file://%s %s\n' "$val" "$label"
+		done
+	done >"$tmp"
+	[ -s "$tmp" ] || exit 0
+	chmod 644 "$tmp" || exit 1
+else
+	awk -v managed="$managed" '
+	BEGIN {
+		known = "데스크탑 문서 다운로드 음악 사진 동영상 공개 템플릿 Desktop Documents Downloads Music Pictures Public Templates Videos"
+		n = split(known, k, " ")
+		for (i = 1; i <= n; i++) isknown[k[i]] = 1
+		m = split(managed, rows, "\n")
+		for (i = 1; i <= m; i++) {
+			if (split(rows[i], f, " ") < 3) continue
+			uri = "file://" f[2]
+			want[uri] = f[3]
+			b = f[2]
+			sub(/.*\//, "", b)
+			base[uri] = b
+		}
+	}
+	{
+		sp = index($0, " ")
+		if (sp) { uri = substr($0, 1, sp - 1); lab = substr($0, sp + 1) } else { uri = $0; lab = "" }
+		if ((uri in want) && (lab == "" || lab == base[uri] || (lab in isknown))) print uri " " want[uri]
+		else print
+	}' "$book" >"$tmp" || exit 1
+	cmp -s "$tmp" "$book" && exit 0
+	chmod "$(stat -c %a "$book")" "$tmp" || exit 1
+fi
+mv -f "$tmp" "$book"

@@ -9,12 +9,16 @@
 #    알리지 않고, 같은 폴더의 꾸러미 밖 파일과 다른 꾸러미가 바꾼 것은 알리는지. install이 꾸러미가 돌린 경로를 그대로 두는지
 # 2) rollback(통합): 루프 장치의 btrfs에 루트 서브볼륨과 스냅숏을 만들고, 보드 훅(GUARD_ROLLBACK_HOOK)으로 진짜
 #    buntos-bootimg fit-root를 이어 돌린다. 스냅숏에 지금 커널의 모듈이 없으면 boot_b가 이전 커널이 되고 루트가 돈다
+# 2a) rollback과 /home(2026-12-12, 설치기·복구 설계안 4.1a절): /home이 서브볼륨 @home으로 따로 붙었으면 계정 파일(진짜
+#    accounts.sh)도 지금 것을 되돌린 루트로 옮기고 그렇게 알리는지, 계정 파일이 이상하면 옮기지 않는지, /home이 루트 안이면
+#    전처럼 /home도 돌아간다고 알리는지 본다
 # 루트 권한이 필요하다(루프 장치와 mount). 맥 빌드 VM에서는 sudo로 돌린다.
 # 사용법: tests/unit/apt-guard-test.sh
 # shellcheck disable=SC2016 # check의 조건은 작은따옴표 글을 eval로 푼다
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 guard=$here/../../image/mkosi.extra/usr/libexec/buntos/apt-guard
+accounts=$here/../../image/mkosi.extra/usr/lib/buntos/accounts.sh
 bootimg=$here/../../bsp/lenovo-tb375fc/mkosi.extra/usr/sbin/buntos-bootimg
 [[ $(id -u) == 0 ]] || { echo "루트 권한이 필요하다(루프 장치와 mount)" >&2; exit 1; }
 for t in dpkg-query mkfs.btrfs btrfs losetup findmnt python3 dash flock; do
@@ -25,7 +29,7 @@ w=$(mktemp -d)
 loop=''
 cleanup() {
 	set +e
-	for m in "$w/rootmnt" "$w/run/top" "$w/top"; do
+	for m in "$w/rootmnt/home" "$w/rootmnt" "$w/run/top" "$w/top"; do
 		grep -q " $m " /proc/mounts && umount -l "$m"
 	done
 	[[ -n $loop ]] && losetup -d "$loop"
@@ -99,6 +103,7 @@ guard() {
 	set +e
 	out=$(env DPKG_ADMINDIR="$adm" BUNTOS_APT_GUARD_CONF="$w/etc/apt-guard.conf" BUNTOS_APT_GUARD_CONF_D="$w/etc/conf.d" \
 		BUNTOS_APT_GUARD_RUN="$w/run" BUNTOS_APT_GUARD_STATE="$w/state" BUNTOS_APT_GUARD_LOG="$w/log" \
+		BUNTOS_APT_GUARD_ACCOUNTS="$accounts" \
 		BUNTOS_APT_GUARD_ROOT="${groot:-/}" BUNTOS_APT_NO_SNAPSHOT=1 "${genv[@]}" bash "$guard" "$@" 2>&1)
 	rc=$?
 	set -e
@@ -288,6 +293,22 @@ struct.pack_into('<I', head, 40, 4)
 open(sys.argv[1], 'wb').write(bytes(head) + os.urandom(100000))
 EOF
 }
+# 계정 파일 넷: accounts_in <루트> <암호 표시> [더할 계정]
+accounts_in() {
+	local e=$1/etc
+	mkdir -p "$e"
+	printf 'root:x:0:0:root:/root:/bin/bash\nuser:x:1000:1000::/home/user:/bin/bash\n' >"$e/passwd"
+	printf 'root:x:0:\nuser:x:1000:\n' >"$e/group"
+	printf 'root:*::0:99999:7:::\nuser:$y$%s:20000:0:99999:7:::\n' "$2" >"$e/shadow"
+	printf 'root:*::\nuser:!::\n' >"$e/gshadow"
+	if [[ -n ${3:-} ]]; then
+		printf '%s:x:1001:1001::/home/%s:/bin/bash\n' "$3" "$3" >>"$e/passwd"
+		printf '%s:x:1001:\n' "$3" >>"$e/group"
+		printf '%s:$y$N:20400:0:99999:7:::\n' "$3" >>"$e/shadow"
+		printf '%s:!::\n' "$3" >>"$e/gshadow"
+	fi
+	chmod 640 "$e/shadow" "$e/gshadow"
+}
 # fresh2 <켜진 커널> : 스냅숏(apt-20261211-192144)에는 384 모듈만, 그 뒤 루트에 386을 깔고 boot_b에 구운 것처럼
 fresh2() {
 	grep -q " $w/rootmnt " /proc/mounts && umount "$w/rootmnt"
@@ -298,9 +319,12 @@ fresh2() {
 	mkdir -p "$rr/usr/lib/modules/7.2.12-tb375fc-384" "$rr/var/lib/buntos/boot"
 	echo x >"$rr/usr/lib/modules/7.2.12-tb375fc-384/modules.dep"
 	echo v1 >"$rr/marker"
+	accounts_in "$rr" OLD
 	mkdir -p "$w/top/snapshots"
 	btrfs -q subvolume snapshot -r "$rr" "$w/top/snapshots/apt-20261211-192144"
 	echo v2 >"$rr/marker"
+	# 스냅숏 뒤에 암호를 바꾸고 계정 new를 만들었다
+	accounts_in "$rr" NEW new
 	mkdir -p "$rr/usr/lib/modules/7.2.12-tb375fc-386"
 	echo x >"$rr/usr/lib/modules/7.2.12-tb375fc-386/modules.dep"
 	# 386을 구웠다: boot_b 앞은 386, 이전 커널은 384(굽기 전 boot_b 전체)
@@ -343,6 +367,8 @@ fresh2 7.2.12-tb375fc-384
 guard rollback apt-20261211-192144
 umount "$w/rootmnt"
 check "꾸러미를 깐 뒤 다시 켜기 전에 되돌리면(켜진 384, boot_b 386): 성공한다" '[[ $rc == 0 && $out == *"다음 부팅부터"* ]]'
+check "/home이 루트 안이면 /home도 그때로 돌아간다고 알린다" '[[ $out == *"/home도 그때로 돌아간다"* ]]'
+check "그때 계정 파일은 옮기지 않는다(스냅숏의 것)" 'on_top "grep -q OLD buntos-full/etc/shadow && ! grep -q ^new: buntos-full/etc/passwd"'
 check "그때 boot_b는 이전 커널 384다" 'cmp -s -n 104096 "$boot" "$w/k384.img"'
 check "그때 루트는 스냅숏(v1)이고 옛 루트(v2)는 남는다" \
 	'on_top "grep -qx v1 buntos-full/marker && grep -qx v2 buntos-full.before-rollback-*/marker"'
@@ -380,6 +406,50 @@ rm "$w/etc/conf.d/50-board.conf"
 guard rollback apt-20261211-192144
 umount "$w/rootmnt"
 check "훅이 없으면 루트만 돌린다(boot_b는 건드리지 않는다)" '[[ $rc == 0 ]] && cmp -s "$boot" "$w/boot_b.before"'
+
+echo "== rollback과 /home"
+# @home을 만들어 루트의 /home에 붙인다(initramfs가 하는 것과 같다)
+home_on() {
+	umount "$w/rootmnt"
+	on_top 'btrfs -q subvolume create @home && mkdir -p @home/user buntos-full/home'
+	mount -t btrfs -o subvol=buntos-full "$loop" "$w/rootmnt"
+	mount -t btrfs -o subvol=@home "$loop" "$w/rootmnt/home"
+}
+home_off() {
+	umount "$w/rootmnt/home"
+	umount "$w/rootmnt"
+}
+fresh2 7.2.12-tb375fc-386
+home_on
+guard rollback apt-20261211-192144
+home_off
+check "/home이 따로 붙었으면 /home과 계정은 그대로라고 알린다" '[[ $rc == 0 && $out == *"/home과 계정은 지금 그대로다"* ]]'
+check "되돌린 루트의 계정 파일은 지금 것이다(바꾼 암호, 새 계정)" \
+	'on_top "grep -q NEW buntos-full/etc/shadow && grep -q ^new: buntos-full/etc/passwd && grep -q ^new: buntos-full/etc/gshadow"'
+check "옮긴 shadow의 권한은 640" 'on_top "[ \$(stat -c %a buntos-full/etc/shadow) = 640 ]"'
+check "루트는 스냅숏(v1)이고 옛 루트(v2)와 그 계정은 남는다" \
+	'on_top "grep -qx v1 buntos-full/marker && grep -q NEW buntos-full.before-rollback-*/etc/shadow"'
+check "@home은 그대로다" 'on_top "[ -d @home/user ]"'
+
+fresh2 7.2.12-tb375fc-386
+home_on
+printf 'root:x:0:\n' >"$w/rootmnt/etc/shadow"
+guard rollback apt-20261211-192144
+home_off
+check "지금 계정 파일이 이상하면 되돌리기는 하되 계정은 그때로 돌아간다고 알린다" \
+	'[[ $rc == 0 && $out == *"계정 파일을 옮기지 못했다"* && $out == *"/home은 지금 그대로지만 계정과 암호는 그때로 돌아간다"* ]]'
+check "그때 되돌린 루트의 계정 파일은 스냅숏의 것이다" \
+	'on_top "grep -q OLD buntos-full/etc/shadow && ! grep -q ^new: buntos-full/etc/passwd && ! ls -A buntos-full/etc | grep -q buntos-carry"'
+
+fresh2 7.2.12-tb375fc-386
+home_on
+guard_accounts=$accounts
+accounts=$w/no-such-accounts.sh
+guard rollback apt-20261211-192144
+accounts=$guard_accounts
+home_off
+check "라이브러리가 없으면 계정은 그때로 돌아간다고 알린다" \
+	'[[ $rc == 0 && $out == *"계정과 암호는 그때로 돌아간다"* ]] && on_top "grep -q OLD buntos-full/etc/shadow"'
 groot=''
 
 echo "통과 $pass, 실패 $fail"

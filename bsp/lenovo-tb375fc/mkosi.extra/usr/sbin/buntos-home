@@ -1,0 +1,341 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+# shellcheck disable=SC3043 # local은 dash·busybox sh 모두 쓴다
+#
+# /home을 btrfs 맨 위의 서브볼륨 @home으로 떼어 쓰게 하는 도구(설치기·복구 설계안 4.1a절, 2026-12-12). root로 돈다.
+# @home이 있으면 initramfs가 어느 루트로 켜든 /home에 붙이므로, 루트를 되돌려도(apt-guard rollback, 복구 메뉴의 "이전 시스템으로
+# 켜기") 사용자 파일은 그대로다. 새로 설치하는 기기는 설치기가 @home을 만든다. 이 도구는 /home이 루트 안의 보통 폴더인 기기
+# (손으로 옮겨 온 지금 기기)를 옮기고, @home을 모르는 옛 부트 이미지로 켜졌을 때 대신 붙인다.
+#   buntos-home status   @home이 있는지, /home이 무엇에서 붙었는지, 옮기기가 어디까지 됐는지
+#   buntos-home move     /home을 @home으로 복사(reflink)하고 앞뒤 목록을 맞대어 같으면 @home으로 붙인다. 로그인한 사용자가
+#                        없어야 한다. 루트 안의 옛 /home은 finish까지 그대로 둔다(가려질 뿐이다)
+#   buntos-home finish   다시 켠 뒤 initramfs가 @home을 붙였으면, 루트 안에 가려진 옛 /home을 비운다(옮길 때 목록과 같을 때만)
+#   buntos-home undo     finish 전에만. @home이 옮길 때 목록과 같으면(그 뒤로 바뀐 것이 없으면) 떼고 지운다
+#   buntos-home mount    /home이 마운트 지점이 아니고 맨 위에 @home이 있으면 붙인다(buntos-home.service가 부른다)
+# 맨 위(subvolid=5)는 /run/buntos 아래에 붙였다가 뗀다. 옮길 때 맞댄 목록은 맨 위의 home-move.list(첫 줄 "# root=<루트>",
+# 그 뒤는 NUL로 나눈 항목)에 남아 finish와 undo가 맞댄다. 목록은 경로, 종류, 권한, 소유자, 크기(폴더는 빼고), 수정 시각,
+# 링크 대상을 본다. 확장 속성(ACL 등)은 cp -a가 옮기지만 맞대지는 않는다.
+# move·finish·undo·mount는 한 번에 하나만 돈다($RUN/home.lock).
+# 시험(initramfs/home-test.sh)은 BUNTOS_HOME_* 값으로 루트·자리·사람 사용자 UID 범위·남길 여유를 바꾼다.
+set -u
+# shellcheck source-path=SCRIPTDIR source=../lib/buntos/bootconf.sh
+. "${BUNTOS_HOME_BOOTCONF:-/usr/lib/buntos/bootconf.sh}"
+ROOT=${BUNTOS_HOME_ROOT:-/}
+ROOT=${ROOT%/}
+HOME_DIR=$ROOT/home
+RUN=${BUNTOS_HOME_RUN:-/run/buntos}
+CHOICE=${BUNTOS_HOME_CHOICE:-$RUN/boot-choice}
+# 사람 사용자의 UID(/etc/login.defs의 UID_MIN~UID_MAX 기본값)
+UID_MIN=${BUNTOS_HOME_UID_MIN:-1000}
+UID_MAX=${BUNTOS_HOME_UID_MAX:-59999}
+SUB=@home
+LIST=home-move.list
+SERVICE=buntos-home.service
+# 복사본이 메타데이터로 늘어날 자리(약 20만 항목). 이보다 여유가 적으면 옮기지 않는다
+MIN_FREE_MB=${BUNTOS_HOME_MIN_FREE_MB:-1024}
+
+usage() {
+	echo "사용법: buntos-home status | move | finish | undo | mount" >&2
+	exit 2
+}
+
+die() {
+	echo "buntos-home: $*" >&2
+	exit 1
+}
+
+top='' tmp=''
+cleanup() {
+	if [ -n "$tmp" ]; then
+		rm -rf "$tmp"
+		tmp=''
+	fi
+	[ -n "$top" ] || return 0
+	umount "$top" 2>/dev/null || umount -l "$top" 2>/dev/null
+	rmdir "$top" 2>/dev/null
+	top=''
+}
+
+# 한 번에 하나만 돈다. 두 move가 함께 돌면 서로의 @home.new를 지울 수 있다
+lock() {
+	[ "$(id -u)" = 0 ] || die "run this as root"
+	mkdir -p "$RUN" || die "cannot make $RUN"
+	exec 9>"$RUN/home.lock"
+	flock -n 9 || die "another buntos-home is running"
+}
+
+# 맨 위를 붙이고 dev(장치)와 cur(지금 루트의 서브볼륨)를 정한다. $1 rw|ro
+open_top() {
+	local fsroot
+	[ "$(id -u)" = 0 ] || die "run this as root"
+	[ "$(findmnt -no FSTYPE "${ROOT:-/}")" = btrfs ] || die "/ is not on btrfs"
+	fsroot=$(findmnt -no FSROOT "${ROOT:-/}")
+	dev=$(findmnt -nvo SOURCE "${ROOT:-/}")
+	cur=${fsroot#/}
+	bootconf_name_ok "$cur" || die "/ is '${cur:-the top}', not a subvolume"
+	mkdir -p "$RUN" || die "cannot make $RUN"
+	top=$(mktemp -d "$RUN/home.XXXXXX") || die "cannot make a mount point in $RUN"
+	trap cleanup EXIT
+	trap 'exit 1' HUP INT TERM
+	if ! mount -t btrfs -o "$1,subvolid=5" "$dev" "$top"; then
+		rmdir "$top"
+		top=''
+		die "cannot mount the top of $dev"
+	fi
+}
+
+# 임시 폴더(목록을 담는다)
+make_tmp() {
+	tmp=$(mktemp -d "$RUN/home-list.XXXXXX") || die "cannot make a temporary folder in $RUN"
+}
+
+# /home이 마운트 지점인가
+home_mounted() {
+	findmnt -n --mountpoint "$HOME_DIR" >/dev/null 2>&1
+}
+
+# /home이 @home에서 붙었나
+home_on_sub() {
+	[ "$(findmnt -no FSROOT --mountpoint "$HOME_DIR" 2>/dev/null)" = "/$SUB" ]
+}
+
+# 항목 목록(NUL로 나눔, 정렬). 폴더는 크기를 빼고 본다. $1 폴더
+listing() {
+	(
+		cd "$1" || exit 1
+		find . -mindepth 1 ! -type d -printf '%y %m %U %G %s %T@ %p -> %l\0' &&
+			find . -mindepth 1 -type d -printf 'd %m %U %G - %T@ %p\0'
+	) | LC_ALL=C sort -z
+}
+
+# 두 목록의 다른 줄 앞 몇 개(사람이 읽게)
+list_diff() {
+	tr '\0' '\n' <"$1" >"$1.txt"
+	tr '\0' '\n' <"$2" >"$2.txt"
+	diff "$1.txt" "$2.txt" | grep '^[<>]' | head -n 5
+}
+
+# 로그인한 사람 사용자의 프로세스나 /home 아래를 연 프로세스가 있으면 한 줄씩 낸다(나 자신은 뺀다)
+home_users() {
+	local p uid k v rest
+	for p in /proc/[0-9]*; do
+		[ "${p#/proc/}" = $$ ] && continue
+		uid=''
+		while read -r k v rest; do
+			[ "$k" = Uid: ] && uid=$v && break
+		done 2>/dev/null <"$p/status"
+		case $uid in '' | *[!0-9]*) continue ;; esac
+		if [ "$uid" -ge "$UID_MIN" ] && [ "$uid" -le "$UID_MAX" ]; then
+			echo "pid ${p#/proc/} ($(cat "$p/comm" 2>/dev/null)) of uid $uid"
+		fi
+	done
+	find /proc/[0-9]*/cwd /proc/[0-9]*/root /proc/[0-9]*/fd -maxdepth 1 \
+		\( -lname "$HOME_DIR" -o -lname "$HOME_DIR/*" \) -printf '%p -> %l\n' 2>/dev/null | grep -v "^/proc/$$/"
+}
+
+# /home 아래에 붙은 것(USB 메모리 따위)
+mounts_under_home() {
+	awk -v h="$HOME_DIR" 'index($5, h "/") == 1 { print $5 }' /proc/self/mountinfo
+}
+
+# 맨 위 목록 파일의 첫 줄에 적은 루트
+list_root() {
+	head -n 1 "$top/$LIST" 2>/dev/null | sed -n 's/^# root=//p'
+}
+
+# 목록 파일에서 첫 줄을 뺀 항목들
+list_entries() {
+	tail -n +2 "$top/$LIST"
+}
+
+# 루트와 같은 마운트 옵션으로 @home을 /home에 붙인다
+mount_sub() {
+	local opts
+	opts=$(findmnt -no VFS-OPTIONS "${ROOT:-/}")
+	mount -t btrfs -o "${opts:-rw},subvol=$SUB" "$dev" "$HOME_DIR"
+}
+
+do_status() {
+	open_top ro
+	if bootconf_is_subvol "$top" "$SUB"; then echo "$SUB: yes"; else echo "$SUB: none"; fi
+	if home_on_sub; then
+		echo "/home: on $SUB"
+	elif home_mounted; then
+		echo "/home: on something else ($(findmnt -no SOURCE --mountpoint "$HOME_DIR"))"
+	else
+		echo "/home: a folder in $cur"
+	fi
+	echo "this boot: $(grep -s '^home=' "$CHOICE" || echo 'home= unknown (the initramfs does not mount @home)')"
+	if [ -f "$top/$LIST" ]; then
+		echo "move: done from $(list_root); the old /home is still in $(list_root)/home until 'buntos-home finish'"
+	fi
+	if systemctl is-enabled --quiet "$SERVICE" 2>/dev/null; then
+		echo "$SERVICE: enabled"
+	else
+		echo "$SERVICE: not enabled"
+	fi
+}
+
+# 옮기다 멈출 때: 만들던 @home.new를 지운다
+drop_new() {
+	if bootconf_is_subvol "$top" "$SUB.new"; then
+		btrfs subvolume delete "$top/$SUB.new" >/dev/null || echo "buntos-home: could not delete $SUB.new" >&2
+	fi
+}
+
+do_move() {
+	local src new busy free
+	cd / || die "cannot cd /"
+	lock
+	open_top rw
+	home_mounted && die "/home is a mount point already ($(findmnt -no SOURCE --mountpoint "$HOME_DIR")); nothing to move"
+	bootconf_is_subvol "$top" "$SUB" &&
+		die "$SUB exists but /home is not on it; reboot to use it, or delete it ('btrfs subvolume delete') to move again"
+	# @home 없이 남은 목록은 이름을 바꾸기 전에 멈춘 옮기기의 것이다
+	rm -f "$top/$LIST"
+	grep -qs '^home=' "$CHOICE" ||
+		die "this boot image's initramfs does not mount $SUB (no home= in $CHOICE); install a kernel that does first"
+	systemctl is-enabled --quiet "$SERVICE" 2>/dev/null ||
+		die "$SERVICE is not enabled: boot images whose initramfs does not know $SUB would show an empty /home"
+	src=$top/$cur/home
+	new=$top/$SUB.new
+	[ -d "$src" ] && [ ! -L "$src" ] || die "no /home folder in $cur"
+	busy=$(home_users)
+	[ -z "$busy" ] || die "log out first; these use /home: $(echo "$busy" | head -n 3 | tr '\n' ';')"
+	busy=$(mounts_under_home)
+	[ -z "$busy" ] || die "unmount these first: $(echo "$busy" | tr '\n' ' ')"
+	# 안에 다른 서브볼륨이 있으면 cp가 보통 폴더로 바꾼다. 손으로 옮긴다
+	busy=$(find "$src" -mindepth 1 -xdev -type d -inum 256 2>/dev/null | head -n 3)
+	[ -z "$busy" ] || die "subvolumes inside /home are not supported: $(echo "$busy" | tr '\n' ' ')"
+	free=$(df -Pm "$top" | awk 'NR == 2 { print $4 }')
+	[ "${free:-0}" -ge "$MIN_FREE_MB" ] || die "only ${free:-0} MiB free; need $MIN_FREE_MB MiB"
+	make_tmp
+	# 지난번에 멈춘 자리
+	drop_new
+	[ -e "$new" ] && die "$new is in the way and is not a subvolume"
+	btrfs subvolume create "$new" >/dev/null || die "cannot create $SUB.new"
+	if ! chown --reference="$src" "$new" || ! chmod --reference="$src" "$new"; then
+		drop_new
+		die "cannot set the owner and mode of $SUB.new"
+	fi
+	echo "copying /home to $SUB (reflink: the data blocks are shared, only metadata is written)"
+	listing "$src" >"$tmp/before"
+	if ! cp -a --reflink=always "$src/." "$new/"; then
+		drop_new
+		die "the copy failed; nothing changed"
+	fi
+	listing "$src" >"$tmp/after"
+	if ! cmp -s "$tmp/before" "$tmp/after"; then
+		drop_new
+		die "/home changed during the copy; nothing changed. Log out everything and try again: $(list_diff "$tmp/before" "$tmp/after" | tr '\n' ' ')"
+	fi
+	listing "$new" >"$tmp/copy"
+	if ! cmp -s "$tmp/before" "$tmp/copy" ||
+		[ "$(stat -c '%a %u %g' "$src")" != "$(stat -c '%a %u %g' "$new")" ]; then
+		drop_new
+		die "the copy differs from /home; nothing changed: $(list_diff "$tmp/before" "$tmp/copy" | tr '\n' ' ')"
+	fi
+	if ! { printf '# root=%s\n' "$cur" && cat "$tmp/before"; } >"$top/$LIST.new" || ! sync ||
+		! mv -f "$top/$LIST.new" "$top/$LIST"; then
+		rm -f "$top/$LIST.new"
+		drop_new
+		die "cannot write $LIST at the top"
+	fi
+	if ! mv "$new" "$top/$SUB"; then
+		rm -f "$top/$LIST"
+		drop_new
+		die "cannot rename $SUB.new to $SUB"
+	fi
+	sync
+	# 곧바로 붙여, 다시 켜기 전에 로그인해도 새 홈에 쓰게 한다. 붙이지 못하면 모두 되돌린다
+	if ! mount_sub; then
+		mv "$top/$SUB" "$new" && rm -f "$top/$LIST"
+		drop_new
+		die "cannot mount $SUB on /home; undid the move"
+	fi
+	echo "/home is now on $SUB ($(tr -cd '\000' <"$tmp/before" | wc -c | tr -d ' ') entries checked; the old /home stays in $cur/home)."
+	echo "Reboot, check that /home is on $SUB ('buntos-home status'), then run 'buntos-home finish' to empty the old one."
+}
+
+do_finish() {
+	local old n
+	cd / || die "cannot cd /"
+	lock
+	open_top rw
+	[ -f "$top/$LIST" ] || die "no move to finish ($LIST is not at the top)"
+	[ "$(list_root)" = "$cur" ] ||
+		die "the move was made from '$(list_root)' but / is '$cur'; empty $(list_root)/home by hand if you are sure"
+	home_on_sub || die "/home is not on $SUB in this boot"
+	grep -qsx "home=$SUB" "$CHOICE" ||
+		die "the initramfs did not mount $SUB in this boot ($(grep -s '^home=' "$CHOICE" || echo 'no home=')); reboot first"
+	old=$top/$cur/home
+	make_tmp
+	list_entries >"$tmp/moved"
+	listing "$old" >"$tmp/now"
+	if ! cmp -s "$tmp/moved" "$tmp/now"; then
+		die "the old /home in $cur changed since the move (written while $SUB was not mounted?); not deleting it: $(list_diff "$tmp/moved" "$tmp/now" | tr '\n' ' ')"
+	fi
+	find "$old" -mindepth 1 -maxdepth 1 -exec rm -rf --one-file-system -- {} + || die "could not empty $cur/home"
+	n=$(find "$old" -mindepth 1 | wc -l)
+	[ "$n" = 0 ] || die "$n entries are left in $cur/home"
+	rm -f "$top/$LIST"
+	sync
+	echo "emptied the old /home in $cur. The space comes back when the apt-guard snapshots that still hold it are rotated."
+}
+
+do_undo() {
+	local old busy
+	cd / || die "cannot cd /"
+	lock
+	open_top rw
+	[ -f "$top/$LIST" ] || die "nothing to undo ($LIST is not at the top; after 'finish' the old /home is gone)"
+	[ "$(list_root)" = "$cur" ] || die "the move was made from '$(list_root)' but / is '$cur'"
+	bootconf_is_subvol "$top" "$SUB" || die "no $SUB"
+	if home_mounted && ! home_on_sub; then
+		die "/home is on something else ($(findmnt -no SOURCE --mountpoint "$HOME_DIR"))"
+	fi
+	busy=$(home_users)
+	[ -z "$busy" ] || die "log out first; these use /home: $(echo "$busy" | head -n 3 | tr '\n' ';')"
+	old=$top/$cur/home
+	make_tmp
+	list_entries >"$tmp/moved"
+	listing "$top/$SUB" >"$tmp/sub"
+	if ! cmp -s "$tmp/moved" "$tmp/sub"; then
+		die "$SUB changed since the move; copy the changes to $cur/home by hand first: $(list_diff "$tmp/moved" "$tmp/sub" | tr '\n' ' ')"
+	fi
+	listing "$old" >"$tmp/old"
+	cmp -s "$tmp/moved" "$tmp/old" || die "the old /home in $cur changed since the move; not undoing"
+	if home_on_sub; then
+		umount "$HOME_DIR" || die "cannot unmount /home"
+	fi
+	btrfs subvolume delete "$top/$SUB" >/dev/null || die "cannot delete $SUB (/home is unmounted; the old one in $cur is in use again)"
+	rm -f "$top/$LIST"
+	sync
+	echo "undone: /home is the folder in $cur again and $SUB is deleted"
+}
+
+do_mount() {
+	home_mounted && return 0
+	# 서브볼륨 루트가 아니면(데스크톱처럼 맨 위가 루트) 이 배치가 아니다
+	[ "$(findmnt -no FSTYPE "${ROOT:-/}")" = btrfs ] || return 0
+	case $(findmnt -no FSROOT "${ROOT:-/}") in / | '') return 0 ;; esac
+	lock
+	open_top ro
+	if ! bootconf_is_subvol "$top" "$SUB"; then
+		return 0
+	fi
+	cleanup
+	trap - EXIT
+	mount_sub || die "could not mount $SUB on /home"
+	echo "mounted $SUB on /home (this boot image's initramfs did not)"
+}
+
+case ${1:-} in
+status) [ $# = 1 ] || usage; do_status ;;
+move) [ $# = 1 ] || usage; do_move ;;
+finish) [ $# = 1 ] || usage; do_finish ;;
+undo) [ $# = 1 ] || usage; do_undo ;;
+mount) [ $# = 1 ] || usage; do_mount ;;
+*) usage ;;
+esac

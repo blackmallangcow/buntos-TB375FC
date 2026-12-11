@@ -26,3 +26,5 @@ enable buntos-sleep-keys.service
 enable buntos-boot-check.service
 enable buntos-boot-ok.service
 enable buntos-usb-host-watch.service
+# 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1a절): @home을 모르는 initramfs로 켰을 때 /home을 붙인다
+enable buntos-home.service

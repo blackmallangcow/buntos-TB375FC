@@ -60,6 +60,7 @@ glibc 정적 링크로 약 2.1MB다. 2944x1840에서 한 장 그리는 데 메�
 cargo test -p buntos-recovery                                       # 단위 시험(서버 왕복, tar를 시스템 tar로 풀기 포함)
 sudo bsp/lenovo-tb375fc/initramfs/recovery-action-test.sh           # recovery-action과 도구를 루프 btrfs에서
 bsp/lenovo-tb375fc/initramfs/bootimg-test.sh                        # 이전 커널(prev.img)을 떠 두는 buntos-bootimg
+tests/unit/accounts-test.sh                                         # 이전 시스템으로 켤 때 옮기는 계정 파일(@home 배치, 2026-12-12)
 limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initramfs/test.sh --only recovery'   # QEMU: 화면·키·init
 ```
 

@@ -7,9 +7,10 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `boot/mkimages.sh` | boot·init_boot·vendor_boot·dtbo를 만든다. 헤더 v4, 커널은 LZ4 legacy, vendor_boot의 DTB 영역은 DT 표(`dt_table.py`), dtbo는 빈 오버레이 하나 |
 | `boot/test.sh` | 넷을 만들어 다시 풀고 넣은 것과 바이트를 견준다. 원래 이미지가 있으면 머리 필드도 견준다(`check_images.py`) |
 | `initramfs/` | busybox initramfs. 화면·UART에 셸을 띄우고, 직전 부팅의 pstore 기록을 떠 둔다. 명령줄에 `root=`가 있으면 그 파티션으로 넘어간다(`switch_root`). 못 넘어가면 까닭을 남기고 복구 메뉴(아래 절)를 띄운다. 메뉴가 뜨지 못하면 셸과 USB 가젯(ACM + NCM, 기기 172.16.42.1)으로 남아 nvdata·nvcfg·persist를 읽기 전용으로 붙인다 |
-| `initramfs/test.sh` | 루트 전환을 QEMU virt에서 시험한다. 쪽 4096바이트 GPT 디스크, 넘어가지 못하는 경우 열아홉 가지, boot.conf, 복구 메뉴(화면을 `buntos-recovery preview`와 픽셀까지 맞대고 키를 넣는다), `--root`를 주면 systemd·가젯·SSH까지 본다. 시험 이미지 설정은 `initramfs/test-image/` |
+| `initramfs/test.sh` | 루트 전환을 QEMU virt에서 시험한다. 쪽 4096바이트 GPT 디스크, 넘어가지 못하는 경우 열아홉 가지, boot.conf, `@home` 붙이기(2026-12-12, 경우 이름 `home`), 복구 메뉴(화면을 `buntos-recovery preview`와 픽셀까지 맞대고 키를 넣는다. 2026-12-12부터 스냅숏에 지금 커널의 모듈이 없을 때 "이전 시스템으로 켜기"가 아무것도 바꾸지 않고 멈추는 길도 본다), `--root`를 주면 systemd·가젯·SSH까지 본다. 시험 이미지 설정은 `initramfs/test-image/` |
 | `initramfs/recovery-action-test.sh` | 복구 메뉴의 디스크 일(`recovery-action`)과 `buntos-recovery`의 도구(스냅숏, 슬롯, 파일 꺼내기 서버)를 루프 장치의 진짜 btrfs에서 시험한다. 기기와 QEMU 없이 루트 권한만 있으면 busybox sh와 dash로 돈다. 2026-12-11부터 `buntos-bootimg install`로 구운 뒤 "이전 커널로 켜기"로 되돌리는 길과, "이전 시스템으로 켜기"가 커널도 그 스냅숏에 맞추는 길(맞는 이전 커널이 없으면 멈추는지, 루트를 돌리지 못하면 커널도 되돌리는지)을 본다 |
 | `initramfs/bootimg-test.sh` | 루트에서 부트 이미지를 굽는 `buntos-bootimg`의 단위 시험(2026-12-11). boot_b를 보통 파일로 두고 root 없이 dash와 busybox sh로 돈다. 다시 읽기가 틀리는 장치와 자리 모자람은 대역(`dd`, `df`)으로 흉내 낸다. 프로필, 꾸러미가 부르는 `kernel-installed`·`kernel-removable`, `apt-guard rollback`이 부르는 `fit-root`도 본다 |
+| `initramfs/home-test.sh` | 홈을 서브볼륨 `@home`으로 옮기는 `buntos-home`(아래 "/home 분리" 절)의 시험(2026-12-12). 루프 장치의 진짜 btrfs에서 root로, 기기의 `/bin/sh`인 dash로 돈다. 거절할 때(로그인한 사용자, /home 아래를 연 프로세스·마운트·서브볼륨, 여유, 꺼진 서비스, `@home`을 모르는 initramfs, 함께 도는 `buntos-home`), 복사 중 바뀜과 실패, 옮긴 내용(도구와 따로 만든 목록: 내용 해시, 확장 속성, 하드 링크, 나노초 시각), `undo`·`finish`·`mount`를 본다 |
 | `mkosi.extra/` | 진짜 루트에 넣는 것: 개발용 USB 길(가젯 스크립트, 서비스 셋), 프리셋, apt 보호와 buntOS apt 저장소의 공개 키·원천·고정(아래 절), 파일 시스템 늘리기 설정, UFS를 데스크톱에서 가리는 udev 규칙(`usr/lib/udev/rules.d/90-buntos-tb375fc-hide-ufs.rules`), UFS 부트 LU(프리로더)를 떼어 내는 udev 규칙(`usr/lib/udev/rules.d/60-buntos-tb375fc-ufs-boot-lu.rules`), 부팅 때 드라이버를 올리는 서비스(`buntos-display`, `buntos-gpu`, `buntos-wifi`, `buntos-charge`) |
 | `video/test.sh` | `video-up`을 가짜 sysfs·modprobe·systemctl과 가짜 시계로 시험한다. 덮개를 닫고 켠 깜빡임, 3초 경계, 올리는 도중 꺼짐, 바깥 화면만 켜짐, `--late`에서 화면이 켜진 뒤 올리는지, 모듈이 실패할 때를 본다. 기기와 루트 권한이 필요 없다 |
 | `wifi/test.sh` | `wifi-boot-kick`을 가짜 busybox·modprobe·systemctl·sleep으로 시험한다. 주소가 있을 때 손대지 않는지, 없을 때 내리고 올리는 차례, Bluetooth 서비스의 상태(돌았음·실패·돌지 않음)마다 주소를 넣는 길, 실패를 실패로 끝내는지 본다. 기기와 루트 권한이 필요 없다 |
@@ -186,7 +187,7 @@ pending=0
 - 로그인 화면(greetd)이 뜨고 20초 동안 그대로면 `buntos-boot-check.service`가 `boot-complete.target`을 통과시키고, `buntos-boot-ok.service`가 `try`를 `default`로 올리거나 `pending`을 0으로 되돌린다(systemd의 자동 부팅 평가와 같은 꼴). 지금 `/`가 initramfs가 고른 서브볼륨이 아니면 적지 않는다.
 - `default`도 세 번 이어서 잘 켜지지 않으면(`pending=3`) 복구 메뉴로 간다. LK가 복구 모드(부팅 모드 2)로 켰을 때도 같다.
 - 꺼진 채 충전(부팅 모드 8·9)은 `default`로 켜되 세지 않는다.
-- 고른 것은 `/run/buntos/boot-choice`(`kind=try|default|charger|recovery|legacy`, `root=`)에 남는다. `boot.conf`가 이상하면(`default`가 서브볼륨이 아님, 이상한 글자, `..`) 믿지 않고 명령줄로 켠다. 모르는 줄은 남겨 쓴다.
+- 고른 것은 `/run/buntos/boot-choice`(`kind=try|default|charger|recovery|legacy`, `root=`)에 남는다. 바뀐 곳(2026-12-12): 홈을 붙였는지(`home=@home|none`, 아래 절)도 남는다. `boot.conf`가 이상하면(`default`가 서브볼륨이 아님, 이상한 글자, `..`) 믿지 않고 명령줄로 켠다. 모르는 줄은 남겨 쓴다.
 - 읽고 쓰는 코드는 initramfs와 루트가 함께 쓰는 `mkosi.extra/usr/lib/buntos/bootconf.sh` 하나다. 쓰기는 새 파일에 쓰고 디스크에 내린 뒤 이름을 바꾼다.
 - 루트에서 만들고 고치는 도구는 `buntos-bootconf`다(2026-12-10). `status`는 boot.conf와 이번 시동이 고른 것, `init`은 boot.conf가 없을 때 지금 `/`의 서브볼륨을 `default`로 만든다(손으로 옮겨 온 지금 기기용. 새 설치는 설치기가 만든다). `try <서브볼륨> [횟수]`는 새 루트를 1~9번(기본 3) 먼저 켜 보게 하고, `cancel`은 그것을 지운다. `init`은 initramfs가 `boot-choice`를 남기지 않거나(boot.conf를 읽지 못하는 부트 이미지) `buntos-boot-check`·`buntos-boot-ok.service`가 켜져 있지 않으면 만들지 않는다. 그러면 켜기마다 실패로 세어 넷째 켜기에서 복구 메뉴가 뜨기 때문이다.
 
@@ -196,6 +197,26 @@ pending=0
 bsp/lenovo-tb375fc/initramfs/bootconf-test.sh
 limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initramfs/test.sh --only bootconf'
 ```
+
+### /home 분리(`@home`)
+
+2026-12-12부터(설치기·복구 설계안 4.1a절) btrfs 맨 위에 서브볼륨 `@home`이 있으면 initramfs가 루트를 넘기기 전에 `/sysroot/home`에 붙인다. 옵션은 루트와 같고(읽기 전용·쓰기도 루트를 따른다) `subvol`만 `@home`이다. 어느 루트로 켜도(`try`, 되돌린 스냅숏, 꺼진 채 충전) 같은 홈이 붙으므로 `apt-guard rollback`과 복구 메뉴의 "이전 시스템으로 켜기"가 사용자 파일을 건드리지 않는다. fstab을 쓰지 않아 이미지에 기기 값(파일 시스템 UUID)이 들지 않는다.
+
+- 결과는 `boot-choice`의 `home=@home` 또는 `home=none`이다. `@home`이 있는데 붙지 않으면 빈 홈으로 켜지 않고 복구 메뉴로 간다(`why=home`).
+- `@home`을 모르는 옛 부트 이미지(예: "이전 커널로 켜기"의 `prev.img`)로 켰으면 `buntos-home.service`가 `local-fs.target` 전에 대신 붙인다. 붙지 못해도 부팅은 멈추지 않는다.
+- 루트의 /etc에 있는 계정 파일과 암호는 되돌릴 때 그날로 돌아간다. 그래서 `@home`이 있으면 두 길 모두 지금 루트의 계정 파일(passwd, shadow, group, gshadow, 있으면 subuid·subgid)을 되돌린 루트로 옮긴다(`image/mkosi.extra/usr/lib/buntos/accounts.sh`, initramfs에도 들어간다). 넷이 모두 멀쩡할 때만(줄마다 필드 수, root 줄) 한꺼번에 옮기고, 아니면 그날 것을 둔다고 알린다. 한계: 스냅숏 뒤에 꾸러미가 지운 시스템 사용자는 돌아오지 않고, 얼굴 등록(`/var/lib/buntos-face`)은 시스템과 함께 그날로 돌아간다.
+- /home이 루트 안의 보통 폴더인 기기(손으로 옮겨 온 지금 기기)는 `buntos-home`으로 옮긴다. 새 설치는 설치기가 빈 `@home`을 만든다(3단계, 아직).
+
+```
+buntos-home status   # @home이 있는지, /home이 무엇에서 붙었는지, 옮기기가 어디까지 됐는지
+buntos-home move     # 로그아웃한 뒤. /home을 @home.new에 reflink로 복사하고 앞뒤 목록이 같으면 @home으로 바꿔 곧바로 붙인다
+buntos-home finish   # 다시 켜서 initramfs가 @home을 붙인 것을 확인한 뒤, 루트 안에 가려진 옛 /home을 비운다
+buntos-home undo     # finish 전에만. 그 뒤로 @home이 바뀌지 않았으면 떼고 지운다
+```
+
+- `move`는 다음이 모두 맞을 때만 돈다: 사람 사용자(UID 1000~59999)의 프로세스와 /home 아래를 연 프로세스가 없다, /home 아래에 붙은 것과 다른 서브볼륨이 없다, 이번 부팅의 initramfs가 `@home`을 안다(`boot-choice`에 `home=`), `buntos-home.service`가 켜져 있다, 맨 위에 1 GiB 넘게 남는다. 맞댄 목록(경로, 종류, 권한, 소유자, 크기, 수정 시각, 링크 대상)은 맨 위의 `home-move.list`에 남아 `finish`와 `undo`가 다시 맞댄다. 확장 속성(ACL 등)은 `cp -a`가 옮기지만 목록으로 맞대지는 않는다. `move`·`finish`·`undo`·`mount`는 한 번에 하나만 돈다.
+- 공간: reflink라 메타데이터만 는다. 옛 /home의 데이터 블록은 그것을 담은 apt-guard 스냅숏이 갈릴 때까지 남는다.
+- 시험: `sudo bsp/lenovo-tb375fc/initramfs/home-test.sh`(루프 장치의 진짜 btrfs), initramfs 쪽은 `initramfs/test.sh --only home`(QEMU), 계정 옮기기는 `tests/unit/accounts-test.sh`와 `apt-guard-test.sh`, `recovery-action-test.sh`.
 
 ### 복구 메뉴
 
@@ -210,7 +231,7 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initra
 | 줄 | 하는 일 |
 |---|---|
 | 다시 시도하기 | boot.conf의 실패 횟수를 0으로 하고 다시 켠다 |
-| 이전 시스템으로 켜기 | 지금 루트를 `<이름>.before-rollback-<시각>`으로 남기고 가장 새 apt-guard 스냅숏을 쓰기 가능한 루트로 만든다(`apt-guard rollback`과 같다). 지금은 `/home`이 루트 안에 있어 홈도 그날로 돌아간다. 홈이 `@home`으로 떨어져 있으면 그대로 둔다. 바뀐 곳(2026-12-11): 그 스냅숏에 켜져 있는 커널의 모듈이 없으면(커널 꾸러미를 깔기 전의 스냅숏) 먼저 "이전 커널로 켜기"처럼 `boot_b`를 `prev.img`로 바꾼다. 이전 커널의 모듈이 스냅숏에도 지금 루트에도 있어야 하고, 아니면 아무것도 바꾸지 않고 멈춘다. 루트를 돌리지 못하면 커널도 되돌린다. 처음에는 루트만 돌려 지금 커널이 모듈 없는 루트로 켜졌다 |
+| 이전 시스템으로 켜기 | 지금 루트를 `<이름>.before-rollback-<시각>`으로 남기고 가장 새 apt-guard 스냅숏을 쓰기 가능한 루트로 만든다(`apt-guard rollback`과 같다). 지금은 `/home`이 루트 안에 있어 홈도 그날로 돌아간다. 홈이 `@home`으로 떨어져 있으면 그대로 둔다. 바뀐 곳(2026-12-12): 홈이 `@home`이면 계정 파일도 지금 것을 옮긴다(위 "/home 분리" 절). 바뀐 곳(2026-12-11): 그 스냅숏에 켜져 있는 커널의 모듈이 없으면(커널 꾸러미를 깔기 전의 스냅숏) 먼저 "이전 커널로 켜기"처럼 `boot_b`를 `prev.img`로 바꾼다. 이전 커널의 모듈이 스냅숏에도 지금 루트에도 있어야 하고, 아니면 아무것도 바꾸지 않고 멈춘다. 루트를 돌리지 못하면 커널도 되돌린다. 처음에는 루트만 돌려 지금 커널이 모듈 없는 루트로 켜졌다 |
 | 이전 커널로 켜기 | 루트의 `/var/lib/buntos/boot/prev.img`(이전 부트 이미지)를 지금 슬롯의 boot에 쓰고, 다시 읽어 해시를 맞댄다. 다르면 원래 것을 되써 둔다. `prev.img`는 루트에서 `buntos-bootimg install`로 구울 때 생긴다(아래) |
 | 파일 꺼내기 | 루트를 읽기 전용으로 붙이고 USB 네트워크에 홈 폴더를 보인다. 맥 브라우저로 `http://172.16.42.1`을 연다. 폴더는 tar로 받는다 |
 | 안드로이드로 돌아가기 | misc에서 슬롯 a를 활성으로 하고 다시 켠다(fastboot `--set-active=a`와 같은 값) |
@@ -288,7 +309,7 @@ apt-guard check                 # 지금 상태
 apt-guard refresh               # 바이너리를 바꾼 뒤 의존성을 다시 계산
 apt-guard restore               # post가 알린 파일을 가장 새 스냅숏에서 되돌림
 apt-guard list                  # 스냅숏 목록
-apt-guard rollback <스냅숏>      # 다음 부팅부터 루트 전체를 그때로. /home도 돌아간다
+apt-guard rollback <스냅숏>      # 다음 부팅부터 루트 전체를 그때로. /home이 루트 안이면 /home도 돌아간다
 ```
 
 `apt-guard`는 `/usr/libexec/buntos/`에 있다. `BUNTOS_APT_NO_SNAPSHOT=1`을 붙이면 스냅숏을 건너뛴다.
@@ -297,6 +318,7 @@ apt-guard rollback <스냅숏>      # 다음 부팅부터 루트 전체를 그�
 
 - `GUARD_MANAGED+=('buntos-tb375fc-kernel-*=/usr/lib/modules/*')`: 커널 꾸러미가 가진 모듈 폴더(`/usr/lib/modules/<판>`)는 해시를 재지 않는다. 손으로 넣은 모듈 폴더(꾸러미 이전의 개발 커널)는 그대로 지켜 보아, Debian 커널 꾸러미가 덮으면 알린다. apt 앞뒤 어느 쪽에서든 꾸러미 것이던 폴더는 양쪽 목록에서 빼므로, 꾸러미를 지우거나 손으로 넣은 폴더를 꾸러미가 넘겨받아도 알리지 않는다. 처음에는 꾸러미를 깔면 "더한 파일", 지우면 "바꾼 파일"로 알렸고, 그 뒤 `restore`가 지운 꾸러미의 모듈을 주인 없는 파일로 되살렸다.
 - `GUARD_ROLLBACK_HOOK=(/usr/sbin/buntos-bootimg fit-root)`: `rollback`이 루트를 돌리기 전에 `boot_b`를 그 스냅숏에 맞춘다(위 `buntos-bootimg` 절). 맞추지 못하면 루트도 그대로 둔다. 커널은 루트 밖의 `boot_b`에 있어서, 처음에는 루트만 돌려 커널 꾸러미를 깔기 전의 스냅숏으로 돌리면 지금 커널이 모듈 없는 루트로 켜졌다.
+- 바뀐 곳(2026-12-12): /home이 `@home`으로 따로 붙었으면 `rollback`은 /home과 계정 파일을 지금 그대로 둔다(위 "/home 분리" 절). 계정 파일이 이상해 옮기지 못하면 계정과 암호는 그때로 돌아간다고 알린다.
 - `rollback`은 `apt-guard`가 만든 이름(`apt-YYYYMMDD-HHMMSS`)만 받는다. 이름이 경로에 들어가므로 다른 서브볼륨을 고르지 못하게 한다.
 - 시험: `sudo tests/unit/apt-guard-test.sh`. 가짜 dpkg 상태(`DPKG_ADMINDIR`)로 꾸러미 폴더 빼기를 보고, 루프 장치의 btrfs에서 진짜 `buntos-bootimg fit-root`를 훅으로 걸어 `rollback`을 끝까지 돌린다. 이 시험이 기존 비교 함수의 버그 둘도 찾았다. 앞 목록이 비면 비교하지 않았고(`[ -s ]`), awk가 빈 첫 파일을 가리지 못해(`NR == FNR`) 지켜 보는 파일이 모두 지워져도 알리지 않았다.
 

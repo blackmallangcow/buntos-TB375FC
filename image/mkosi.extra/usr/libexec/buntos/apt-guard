@@ -20,7 +20,8 @@
 #   sums      지켜 보는 파일의 해시를 출력한다
 #   list      스냅숏 목록
 #   restore   post가 알린 파일을 가장 새 스냅숏에서 되돌린다 (스냅숏을 쓰는 루트에서만)
-#   rollback <스냅숏>  다음 부팅부터 루트 전체를 그 스냅숏으로 돌린다 (스냅숏을 쓰는 루트에서만)
+#   rollback <스냅숏>  다음 부팅부터 루트 전체를 그 스냅숏으로 돌린다 (스냅숏을 쓰는 루트에서만). /home이 루트 밖에
+#             따로 붙었으면 사용자 파일은 그대로이고, 계정 파일(/usr/lib/buntos/accounts.sh)도 지금 것을 옮긴다
 #
 # 꾸러미가 가진 폴더(GUARD_MANAGED)와 자체 컴포넌트 꾸러미가 가진 파일(GUARD_OWNED)은 지켜 보는 경로 안에 있어도 해시를
 # 재지 않는다. dpkg가 깔고 올리고 지우는 것이다.
@@ -38,6 +39,8 @@ CONF_D=${BUNTOS_APT_GUARD_CONF_D:-/etc/buntos/apt-guard.conf.d}
 RUN=${BUNTOS_APT_GUARD_RUN:-/run/buntos-apt-guard}
 STATE=${BUNTOS_APT_GUARD_STATE:-/var/lib/buntos/apt-guard}
 LOG=${BUNTOS_APT_GUARD_LOG:-/var/log/buntos-apt-guard.log}
+# 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1a절): rollback이 /home이 따로 붙은 루트에서 계정 파일을 옮기는 라이브러리
+ACCOUNTS=${BUNTOS_APT_GUARD_ACCOUNTS:-/usr/lib/buntos/accounts.sh}
 META=buntos-runtime
 
 GUARD_PATHS=() GUARD_ELF=() GUARD_LIBS=() GUARD_DEPENDS=() GUARD_HOLD=() GUARD_DIVERT=() GUARD_UNITS=()
@@ -539,6 +542,28 @@ cmd_restore() {
 	return "$bad"
 }
 
+# /home이 루트와 따로 붙었나(새 배치의 서브볼륨 @home, 설계안 4.1a절). 그러면 rollback이 사용자 파일을 건드리지 않는다
+home_apart() {
+	local root=${BUNTOS_APT_GUARD_ROOT:-/}
+	findmnt -n --mountpoint "${root%/}/home" >/dev/null 2>&1
+}
+
+# 지금 루트($1)의 계정 파일을 되돌린 루트($2)로 옮긴다. 못 옮기면 까닭을 알리고 1
+carry_accounts() {
+	local err
+	if [ ! -r "$ACCOUNTS" ]; then
+		say "계정 파일을 옮기는 $ACCOUNTS 가 없다"
+		return 1
+	fi
+	# shellcheck source-path=SCRIPTDIR source=../../lib/buntos/accounts.sh
+	. "$ACCOUNTS"
+	if err=$(accounts_carry "$1" "$2" 2>&1); then
+		return 0
+	fi
+	say "계정 파일을 옮기지 못했다: $err"
+	return 1
+}
+
 # 훅이 부트 쪽을 바꾼 뒤 루트를 돌리지 못했을 때. 훅은 지금 루트에도 모듈이 있는 커널로만 바꾸므로 켜지는 데는 문제가
 # 없다. 무엇이 바뀌었는지는 훅이 이미 알렸다
 rollback_hook_note() {
@@ -547,7 +572,7 @@ rollback_hook_note() {
 }
 
 cmd_rollback() {
-	local dev sub name=${1:-} old
+	local dev sub name=${1:-} old home_note
 	[ -n "$name" ] || die "어느 스냅숏인지 준다. apt-guard list"
 	# 바뀐 곳(2026-12-11): 이름은 경로에 들어가므로 apt-guard가 만든 이름 꼴만 받는다(../ 따위로 다른 서브볼륨을 고르지 못하게)
 	[[ $name =~ ^apt-[0-9]{8}-[0-9]{6}$ ]] || die "스냅숏 이름은 apt-YYYYMMDD-HHMMSS 꼴이다: $name"
@@ -576,9 +601,19 @@ cmd_rollback() {
 		rollback_hook_note
 		die "스냅숏을 풀지 못해 루트는 그대로 두었다"
 	fi
+	# 바뀐 곳(2026-12-12, 설계안 4.1a절): /home이 루트 밖에 있으면 사용자 파일은 지금 그대로다. 계정과 암호도 지금 것을
+	# 옮긴다(스냅숏 뒤에 바꾼 암호나 만든 계정이 사라지지 않게). 전에는 늘 /home도 돌아간다고 알렸다
+	home_note="/home도 그때로 돌아간다"
+	if home_apart; then
+		if carry_accounts "$RUN/top/$old" "$RUN/top/$sub"; then
+			home_note="/home과 계정은 지금 그대로다"
+		else
+			home_note="/home은 지금 그대로지만 계정과 암호는 그때로 돌아간다"
+		fi
+	fi
 	sync
 	top_umount
-	say "다음 부팅부터 $name 으로 뜬다. /home도 그때로 돌아간다. 지금 것은 맨 위 서브볼륨의 $old 에 남는다"
+	say "다음 부팅부터 $name 으로 뜬다. $home_note. 지금 것은 맨 위 서브볼륨의 $old 에 남는다"
 }
 
 case "${1:-}" in

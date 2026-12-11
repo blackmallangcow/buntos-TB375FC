@@ -11,10 +11,13 @@
 #    끝날 때마다 GPT와 안드로이드 파티션의 해시가 그대로인지 본다
 # 3a. boot.conf(2026-12-09): 서브볼륨 셋(buntos-full, roots/a, roots/b)과 서브볼륨이 아닌 roots/plain을 둔 btrfs로, 고르기·횟수·
 #    try 올리기·복구·꺼진 채 충전·LK 복구를 본다. mkfs.btrfs에 --subvol이 없으면(btrfs-progs 6.11 앞) 건너뛴다
+# 3a'. @home(2026-12-12, 설계안 4.1a절): 맨 위의 서브볼륨 @home이 어느 루트로 켜도 /home에 붙는지, 없거나 서브볼륨이 아니면
+#    붙이지 않는지, 붙지 않으면 복구로 가는지, 꺼진 채 충전과 boot.conf 없는 루트에서도 붙는지 본다(경우 이름 home)
 # 3b. 복구 메뉴(2026-12-09): virtio-gpu(화면)와 virtio-keyboard(음량·전원 키)를 붙이고 QMP로 키를 누르고 화면을 뜬다.
 #    화면은 같은 사실로 그린 buntos-recovery preview와 픽셀까지 맞댄다. 자동(boot.conf 세 번 실패)·LK 복구 모드·손(음량 아래 키)
-#    으로 들어가 이전 시스템, 안드로이드, 파일 꺼내기를 고르고 디스크가 바뀐 것을 본다. 디스크 일 자체는
-#    recovery-action-test.sh가 진짜 btrfs에서 더 자세히 본다
+#    으로 들어가 이전 시스템, 안드로이드, 파일 꺼내기를 고르고 디스크가 바뀐 것을 본다. 바뀐 곳(2026-12-12): 스냅숏에 지금
+#    커널의 모듈이 없으면 이전 시스템이 아무것도 바꾸지 않고 멈추는지, 그 뒤 메뉴로 돌아와 다시 시도하기가 되는지도 본다
+#    (경우 rec-nomods). 디스크 일 자체는 recovery-action-test.sh가 진짜 btrfs에서 더 자세히 본다
 # 4. --root를 주면 그 루트 파티션 파일(mkosi의 buntos.root-arm64.raw, test-image/mkosi.conf)로 systemd까지 간다. /run/buntos
 #    기록, 디스크 안전, 파일 시스템 늘리기, 가짜 UDC 위의 USB 가젯(호스트 쪽 ttyACM 셸, DHCP, SSH)을 본다
 # 사용법: test.sh [--deb 파일] [--root raw 파일] [--work 디렉터리] [--only 경우 이름...] [--keep]
@@ -445,8 +448,12 @@ mkroot_bc() {
 		sed 's/^/BC choice: /' /run/buntos/boot-choice
 		sed 's/^/BC mount: /' /proc/self/mountinfo
 		sed 's/^/BC log: /' /run/buntos/boot.log
+		# 바뀐 곳(2026-12-12): 맨 위에 무엇이 있는지도 찍는다(BC top. 이전 시스템이 옛 루트를 남겼는지 본다)
 		mkdir -p /tmp/top && mount -t btrfs -o subvolid=5 /dev/vda8 /tmp/top &&
-			grep -v '^#' /tmp/top/boot.conf | tr '\n' ' ' | sed 's/^/BC conf: /' && echo && umount /tmp/top
+			grep -v '^#' /tmp/top/boot.conf | tr '\n' ' ' | sed 's/^/BC conf: /' && echo &&
+			ls /tmp/top | tr '\n' ' ' | sed 's/^/BC top: /' && echo && umount /tmp/top
+		# 바뀐 곳(2026-12-12): /home에 무엇이 보이는지(@home 경우가 쓴다)
+		cat /home/*/marker 2>/dev/null | sed 's/^/BC marker: /'
 		echo BC-END
 		poweroff -f
 	EOF
@@ -552,17 +559,103 @@ else
 	if [[ $(disk_hash "$disk") == "$disk_sum" ]]; then ok "GPT와 안드로이드 파티션이 그대로다"; else bad "GPT나 안드로이드 파티션이 바뀌었다"; fi
 fi
 
+# @home ----------------------------------------------------------------------------------------------------------------
+# 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1a절). 파티션 8(bconf)에 루트 buntos-full(FULL)과 roots/a(A), 그리고 @home을 둔다.
+# 루트 안의 /home에는 옛 홈(ROOT-HOME), @home에는 새 홈(HOME-SUB) 표시를 둔다. 루트의 init이 /home/*/marker를 찍는다
+# mk_home <boot.conf 줄(빈 칸으로 나눔, 없으면 -)> <@home: subvol|plain|none> <루트의 /home: dir|file>
+mk_home() {
+	local t="$work/bc" sub=(--subvol buntos-full --subvol roots/a)
+	rm -rf "$t"
+	mkdir -p "$t/roots"
+	mkroot_bc "$t/buntos-full" FULL
+	mkroot_bc "$t/roots/a" A
+	mkdir -p "$t/roots/a/home"
+	case $3 in
+	dir) mkdir -p "$t/buntos-full/home/old" && echo ROOT-HOME >"$t/buntos-full/home/old/marker" ;;
+	file) echo not-a-directory >"$t/buntos-full/home" ;;
+	esac
+	case $2 in
+	subvol | plain) mkdir -p "$t/@home/user" && echo HOME-SUB >"$t/@home/user/marker" ;;
+	esac
+	[[ $2 == subvol ]] && sub+=(--subvol @home)
+	# shellcheck disable=SC2086 # 줄들을 낱말로 나눈다
+	[[ $1 == - ]] || printf '%s\n' $1 >"$t/boot.conf"
+	truncate -s 200M "$work/bc.btrfs"
+	mkfs.btrfs -q -f -m single -r "$t" "${sub[@]}" "$work/bc.btrfs"
+	put "$disk" 8 "$work/bc.btrfs"
+}
+if [[ ${#only[@]} -gt 0 ]] && ! want home; then
+	:
+elif ! mkfs.btrfs --help 2>&1 | grep -- '--subvol' >/dev/null; then
+	echo "@home: mkfs.btrfs에 --subvol이 없어 건너뛴다 (btrfs-progs 6.11 이상)"
+else
+	echo "@home (경우 이름 home)"
+	mk_home "default=buntos-full pending=0" subvol dir
+	bc_boot home-sub ""
+	has "루트는 buntos-full" '^BC root=FULL'
+	has "@home을 /home에 붙였다(루트의 다른 옵션도 같다)" 'BC mount: [0-9]+ [0-9]+ [0-9:]+ /@home /home rw,noatime'
+	has "/home에 새 홈이 보인다" 'BC marker: HOME-SUB'
+	hasnt "루트 안의 옛 홈은 가려졌다" 'BC marker: ROOT-HOME'
+	has "boot-choice에 home=@home" 'BC choice: home=@home'
+	has "기록에 남겼다" 'BC log: home: @home on /home'
+	has "boot.conf 셈은 그대로 한다" 'BC conf: default=buntos-full pending=1[[:space:]]*$'
+
+	mk_home "default=roots/a" subvol dir
+	bc_boot home-other-root ""
+	has "다른 루트(되돌린 스냅숏 자리)로 켜도" '^BC root=A'
+	has "같은 홈이 붙는다" 'BC marker: HOME-SUB'
+
+	mk_home - subvol dir
+	bc_boot home-legacy ""
+	has "boot.conf가 없어도(명령줄의 루트)" 'BC choice: kind=legacy'
+	has "@home을 붙인다" 'BC mount: [0-9]+ [0-9]+ [0-9:]+ /@home /home rw,noatime'
+
+	mk_home "default=buntos-full pending=3" subvol dir
+	bc_boot home-charger "buntos.lk_bootmode=8"
+	has "꺼진 채 충전도" 'BC choice: kind=charger'
+	has "@home을 붙인다" 'BC marker: HOME-SUB'
+
+	mk_home "default=buntos-full pending=0" none dir
+	bc_boot home-none ""
+	has "@home이 없으면 home=none" 'BC choice: home=none'
+	hasnt "/home에 아무것도 붙이지 않았다" 'BC mount: .* /home '
+	has "루트 안의 홈이 그대로 보인다" 'BC marker: ROOT-HOME'
+
+	mk_home "default=buntos-full pending=0" plain dir
+	bc_boot home-plain ""
+	has "서브볼륨이 아닌 @home 폴더는 쓰지 않는다" 'BC choice: home=none'
+	hasnt "붙이지 않았다" 'BC mount: .* /home '
+
+	mk_home "default=buntos-full pending=0" subvol file
+	bc_stay home-fail ""
+	hasnt "@home이 붙지 않으면 루트로 넘어가지 않는다" '^BC root='
+	has "까닭을 알렸다" 'bunt-init: home: could not mount @home on /home'
+	has "boot-choice에 까닭" 'BC choice: why=home'
+	has "그 시동도 실패로 셌다" 'BC conf: default=buntos-full pending=1[[:space:]]*$'
+	hasnt "패닉이 없다" 'Kernel panic|Attempted to kill init'
+	if [[ $(disk_hash "$disk") == "$disk_sum" ]]; then ok "GPT와 안드로이드 파티션이 그대로다"; else bad "GPT나 안드로이드 파티션이 바뀌었다"; fi
+fi
+
 # 복구 메뉴 ------------------------------------------------------------------------------------------------------------
 # 바뀐 곳(2026-12-09, 설치기·복구 설계안 5절). 파티션 8(bconf)에 buntos-full(FULL)과 apt-guard 스냅숏(SNAP)을, 9(misc)에
-# bootloader_control(_b 활성)을 둔다. 화면은 1280x800 virtio-gpu다. QMP로 키를 누르고 화면을 뜬다
+# bootloader_control(_b 활성)을 둔다. 화면은 1280x800 virtio-gpu다. QMP로 키를 누르고 화면을 뜬다.
+# $@: boot.conf의 줄들. 맨 앞이 --no-modules면 스냅숏에 지금 커널의 모듈 디렉터리를 두지 않는다(커널 꾸러미를 깔기 전의 스냅숏)
+# 바뀐 곳(2026-12-12): 스냅숏에 지금 커널($rel)의 모듈 디렉터리를 둔다. PR 24(1ff9ce7)부터 prev-system은 스냅숏에 지금 커널의
+# 모듈이 없고 맞는 이전 커널도 없으면 아무것도 바꾸지 않고 멈춘다. 이 준비물은 그 전에 만들어 모듈이 없었고, 그래서 rec-auto가
+# 그때부터 멈췄다(2026-12-12 맥 빌드 VM의 전체 실행에서 드러났다)
 mk_rec() {
-	local t="$work/rec"
+	local t="$work/rec" mods=1
+	if [[ ${1-} == --no-modules ]]; then
+		mods=''
+		shift
+	fi
 	rm -rf "$t"
 	mkdir -p "$t/snapshots"
 	mkroot_bc "$t/buntos-full" FULL
 	mkdir -p "$t/buntos-full/home/user"
 	echo hi >"$t/buntos-full/home/user/a.txt"
 	mkroot_bc "$t/snapshots/apt-20261201-031500" SNAP
+	[[ -z $mods ]] || mkdir -p "$t/snapshots/apt-20261201-031500/usr/lib/modules/$rel"
 	printf '%s\n' "$@" >"$t/boot.conf"
 	truncate -s 200M "$work/bc.btrfs"
 	mkfs.btrfs -q -f -m single -r "$t" --subvol buntos-full --subvol snapshots/apt-20261201-031500 "$work/bc.btrfs"
@@ -742,6 +835,40 @@ else
 	bc_boot rec-auto-after ""
 	has "다음 부팅은 스냅숏(SNAP)으로 켠다" '^BC root=SNAP'
 	has "실패 횟수를 0으로 되돌렸다" 'BC conf: default=buntos-full pending=1[[:space:]]*$'
+	has "옛 루트를 이름을 바꿔 남겼다" '^BC top: .*buntos-full\.before-rollback-[0-9]{8}-[0-9]{6} '
+
+	# 바뀐 곳(2026-12-12): 스냅숏에 지금 커널의 모듈이 없고 맞는 이전 커널(prev.img)도 없다 → 이전 시스템이 아무것도 바꾸지
+	# 않고 멈춘다 → 실패 화면에서 전원 키로 메뉴에 돌아온다 → 다시 시도하기 → 그대로 buntos-full로 켠다
+	mk_rec --no-modules default=buntos-full pending=3
+	rec_facts prev_system=2026-12-01 prev_system_home=revert
+	rec_start rec-nomods ""
+	if wait_for 'bunt-init: recovery: menu \(auto\)' 90 && screen_is menu "$work/facts" 30; then
+		ok "자동으로 메뉴를 띄웠다(모듈 없는 스냅숏)"
+	else
+		bad "메뉴를 띄우지 않았다(모듈 없는 스냅숏)"
+	fi
+	press power
+	if wait_for 'recovery: apt-20261201-031500 has no modules for kernel [^ ]+ and no previous kernel fits it' 60; then
+		ok "모듈이 없는 스냅숏에서 멈췄다"
+	else
+		bad "모듈이 없는 스냅숏에서 멈추지 않았다"
+	fi
+	# 위 줄은 recovery-action이 끝나기 직전에 낸다. 메뉴가 끝난 것을 알아채고 실패 화면을 그릴 때까지 기다린다(그 전의
+	# 전원 키는 동작 중 화면이 버린다. 메뉴의 기록은 콘솔이 아니라 /run/buntos/recovery.log로 가서 기다릴 줄이 없다)
+	sleep 2
+	press power
+	if screen_is menu "$work/facts" 15; then ok "실패 화면에서 전원 키로 메뉴에 돌아왔다(사실도 그대로다)"; else bad "메뉴로 돌아오지 않았다"; fi
+	press volumeup
+	press power
+	if wait_for 'bunt-init: recovery: rebooting' 60; then ok "다시 시도하기를 골랐다"; else bad "다시 켜지 않았다"; fi
+	stop
+	hasnt "루트를 바꾸지 않았다" 'recovery: root: .* is now '
+	hasnt "패닉이 없다" 'Kernel panic|Attempted to kill init'
+	bc_boot rec-nomods-after ""
+	has "그대로 buntos-full(FULL)로 켰다" '^BC root=FULL'
+	has "실패 횟수를 0으로 되돌렸다" 'BC conf: default=buntos-full pending=1[[:space:]]*$'
+	hasnt "옛 루트를 옮겨 두지 않았다" '^BC top: .*before-rollback'
+	if [[ $(disk_hash "$disk") == "$disk_sum" ]]; then ok "GPT와 안드로이드 파티션이 그대로다"; else bad "GPT나 안드로이드 파티션이 바뀌었다"; fi
 
 	# LK 복구 모드: 다시 시도하기를 미리 고른다 → 위로 두 번(안드로이드) → 슬롯 a
 	mk_rec default=buntos-full pending=0

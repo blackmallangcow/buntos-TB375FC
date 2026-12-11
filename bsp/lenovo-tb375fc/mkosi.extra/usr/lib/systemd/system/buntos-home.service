@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 맨 위에 @home이 있는데 /home이 비어 있으면(@home을 모르는 옛 부트 이미지의 initramfs로 켰을 때) /home에 붙인다
+# (설치기·복구 설계안 4.1a절). 새 initramfs는 루트를 넘기기 전에 붙이므로 그때는 조건으로 건너뛴다. @home이 없으면
+# 아무것도 하지 않는다. buntos-home move는 이 서비스가 켜져 있어야 옮긴다.
+# 붙이지 못해도 부팅은 멈추지 않는다. 그때 /home은 루트 안의 폴더다(옮긴 뒤 finish 했다면 비어 있다)
+
+[Unit]
+Description=Mount @home on /home when the initramfs did not
+Documentation=file:/usr/sbin/buntos-home
+DefaultDependencies=no
+ConditionPathIsMountPoint=!/home
+After=systemd-remount-fs.service
+Before=local-fs.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/buntos-home mount
+
+[Install]
+WantedBy=local-fs.target
