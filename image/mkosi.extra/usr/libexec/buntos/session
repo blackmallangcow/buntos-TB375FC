@@ -27,4 +27,9 @@ for version in 3.0 4.0; do
 	fi
 done
 
+# 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1a절): 사용자 폴더(다운로드 등)를 영문 경로로 정하고, 파일 창의 왼쪽 목록에는
+# 세션 언어의 이름을 단다. 전에는 user-dirs.dirs를 만드는 것이 없어(꾸러미의 자동 실행은 이 세션에서 돌지 않는다) 앱마다
+# 제 기본값을 썼다. 오래 걸리거나 실패해도 로그인은 이어 간다
+timeout 10 /usr/libexec/buntos/user-dirs || true
+
 exec systemd-cat --identifier=bunt-comp bunt-comp
