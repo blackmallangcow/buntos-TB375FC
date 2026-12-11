@@ -17,6 +17,7 @@
 #    올리기 전 확인(고친 꾸러미, 목록 밖 파일, 다른 키), GitHub가 자산 이름을 바꾸면 초안을 지우고 멈춤, 태그 커밋,
 #    중간에 멈춘 발행 이어 가기(--resume), immutable releases(켜져 있거나 못 읽으면 색인 Release를 만들지 않음, 잠긴
 #    색인 Release면 멈춤)
+# 6) 보드 이미지: 원천·고정 설정이 client/ 틀과 같은지, 공개 키가 이 저장소 키(지문)인지
 # 필요한 것: python3, dpkg-deb, apt-utils(apt-ftparchive), apt-get, gpg, gpgv, git, curl, dash. root가 아니어도 돈다.
 # 사용법: tools/repo/test.sh   (KEEP=1이면 임시 디렉터리를 남긴다)
 # shellcheck disable=SC2016,SC2034 # check의 조건은 작은따옴표 글을 eval로 풀고, 그 안에서 읽는 값은 안 쓰는 것처럼 보인다
@@ -464,7 +465,23 @@ sign --out "$work/oc" --key "$A" >/dev/null
 gh release create "$(tag_at "$((now + 480))")" --repo test/buntos --prerelease "${c1[0]}" # 같은 태그의 다른 Release
 check "자산이 다른 꾸러미 Release가 이미 있으면 멈춘다" 'fails "자산이 Packages와 다르다" publish --out "$work/oc" "${key[@]}" --yes && cmp -s "$FAKE_GH/download/apt/InRelease" "$work/ob/index/InRelease"'
 
-echo "6) 정적 검사"
+echo "6) 보드 이미지의 원천·고정·공개 키"
+# 이미지가 기기에 넣는 셋. 원천과 고정 설정은 client/의 틀과 같아야 하고(위 시험이 그 틀로 apt를 돌렸다), 공개 키는
+# 사용자의 맥에서 만든 이 저장소 키여야 한다(2026-12-11, 주 키는 인증만, 서명은 Ed25519 부키). 키를 바꾸면 여기와
+# docs/dev/apt-repo.md의 지문을 함께 고친다
+bsp=$src/bsp/lenovo-tb375fc/mkosi.extra
+fork_uri=https://github.com/blackmallangcow/buntos-TB375FC/releases/download/
+check "보드 원천은 틀에 이 포크 주소를 넣은 것" 'cmp -s <(sed "s|@URI@|$fork_uri|" "$here/client/buntos.sources.in") "$bsp/etc/apt/sources.list.d/buntos.sources"'
+check "보드 고정 설정은 client/buntos.pref와 같다" 'cmp -s "$here/client/buntos.pref" "$bsp/etc/apt/preferences.d/buntos.pref"'
+kr=$bsp/usr/share/keyrings/buntos-archive-keyring.pgp
+# 키마다 "<종류>:<알고리즘>:<쓰임>:<지문>". 비밀 키가 섞였으면 sec·ssb로 나와 맞지 않는다
+kinfo=$(gpg --show-keys --with-colons --with-subkey-fingerprints "$kr" 2>/dev/null |
+	awk -F: '$1 ~ /^(pub|sub|sec|ssb)$/ { k = $1 ":" $4 ":" $12 } $1 == "fpr" { printf "%s:%s ", k, $10 }')
+check "보드 공개 키는 이 저장소 키(주 키 인증만, Ed25519 서명 부키)" '[[ $kinfo == "pub:22:cSC:1B5ACCB29B0BC11D40E4F14FDBAD6F56C50B9EC7 sub:22:s:ABBA95B6F6CC9B152055785F2DD950205F5BF215 " ]]'
+check "보드 공개 키는 이진 OpenPGP(apt의 Signed-By .pgp)" '[[ -s $kr && $(head -c 5 "$kr") != "-----" ]]'
+check "원천이 가리키는 키 자리에 공개 키가 있다" '[[ -f $bsp$(sed -n "s/^Signed-By: //p" "$bsp/etc/apt/sources.list.d/buntos.sources") ]]'
+
+echo "7) 정적 검사"
 check "sign.sh·publish.sh는 POSIX sh" 'dash -n "$here/sign.sh" && dash -n "$here/publish.sh"'
 if command -v shellcheck >/dev/null; then
 	check "shellcheck" 'shellcheck -s sh "$here/sign.sh" "$here/publish.sh" && shellcheck "$here/test.sh"'

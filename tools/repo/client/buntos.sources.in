@@ -1,5 +1,5 @@
 # buntOS 자체 컴포넌트 apt 저장소(tools/repo, 설치기·복구 설계안 7.1a절). GitHub Release 위의 평평한 저장소라
-# Components가 없고 Suites는 색인 Release의 태그(apt/)다. @URI@는 https://github.com/<저장소>/releases/download/ 꼴이다.
+# Components가 없고 Suites는 색인 Release의 태그(apt/)다. URIs는 https://github.com/<저장소>/releases/download/ 꼴이다.
 # 서명은 이 저장소 전용 공개 키로만 믿는다(Signed-By)
 Types: deb
 URIs: @URI@

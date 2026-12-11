@@ -19,6 +19,8 @@ Suites: apt/
 Signed-By: /usr/share/keyrings/buntos-archive-keyring.pgp
 ```
 
+이 저장소의 서명 키는 2026-12-11에 사용자의 맥에서 만들었다. 주 키는 `1B5A CCB2 9B0B C11D 40E4 F14F DBAD 6F56 C50B 9EC7`(Ed25519, 인증만, 만료 없음)이고 서명 부키는 `ABBA 95B6 F6CC 9B15 2055 785F 2DD9 5020 5F5B F215`(Ed25519, 2031-12-10까지)다. 공개 키 `bsp/lenovo-tb375fc/mkosi.extra/usr/share/keyrings/buntos-archive-keyring.pgp`, 원천 `…/etc/apt/sources.list.d/buntos.sources`, 고정 `…/etc/apt/preferences.d/buntos.pref`가 이미지에 들어간다. `tools/repo/test.sh`가 공개 키의 지문과, 원천·고정 설정이 `tools/repo/client/`의 틀과 같은지 본다. 키를 바꾸면 이 문단과 시험의 지문을 함께 고친다.
+
 발행은 세 단계이고 하는 자리가 다르다. 키가 있는 맥에서 도는 코드를 줄이려고 나눴다.
 
 | 단계 | 어디서 | 도구 | 필요한 것 |
