@@ -5,6 +5,8 @@
 # apt-guard(image/mkosi.extra/usr/libexec/buntos/apt-guard)의 시험(2026-12-11). 기기 없이 돈다.
 # 1) 꾸러미가 가진 폴더(GUARD_MANAGED): apt 앞뒤 해시 비교에서 커널 꾸러미의 모듈 폴더를 빼는지, 손으로 넣은 폴더는
 #    그대로 지켜 보는지. dpkg 상태는 DPKG_ADMINDIR의 가짜 꾸러미 목록이다
+# 1a) 자체 컴포넌트 꾸러미가 가진 파일(GUARD_OWNED, 2026-12-11): 꾸러미가 손으로 덮은 파일을 넘겨받거나 올리거나 지워도
+#    알리지 않고, 같은 폴더의 꾸러미 밖 파일과 다른 꾸러미가 바꾼 것은 알리는지. install이 꾸러미가 돌린 경로를 그대로 두는지
 # 2) rollback(통합): 루프 장치의 btrfs에 루트 서브볼륨과 스냅숏을 만들고, 보드 훅(GUARD_ROLLBACK_HOOK)으로 진짜
 #    buntos-bootimg fit-root를 이어 돌린다. 스냅숏에 지금 커널의 모듈이 없으면 boot_b가 이전 커널이 되고 루트가 돈다
 # 루트 권한이 필요하다(루프 장치와 mount). 맥 빌드 VM에서는 sudo로 돌린다.
@@ -198,6 +200,72 @@ echo b >"$m/v1/kernel/a.ko"
 pkg buntos-tb375fc-kernel-x 'install ok installed' "$m/v[1]" "$m/v[1]/kernel" "$m/v[1]/kernel/a.ko"
 guard sums
 check "글롭 글자가 든 폴더 이름도 그 폴더만 뺀다" '[[ $out != *"v[1]/kernel"* && $out == *"$m/v1/kernel/a.ko"* ]]'
+
+echo "== 자체 컴포넌트 꾸러미가 가진 파일"
+o=$r/opt/ours
+fresh_owned() {
+	fresh1
+	echo hand >"$o/bunt-comp"
+	echo 'GUARD_OWNED=(buntos-desktop buntos-foot)' >>"$w/etc/apt-guard.conf"
+}
+fresh_owned
+guard pre
+echo v1 >"$o/bunt-comp"
+pkg buntos-desktop 'install ok installed' "$o" "$o/bunt-comp"
+guard post
+check "꾸러미가 손으로 덮은 파일을 넘겨받으면(꾸러미 이전 이미지에 처음 깔 때) 알리지 않는다" '[[ $rc == 0 ]] && quiet'
+guard pre
+echo v2 >"$o/bunt-comp"
+guard post
+check "꾸러미를 올려 그 파일이 바뀌어도 알리지 않는다" 'quiet'
+guard pre
+echo v3 >"$o/bunt-comp"
+echo changed >"$o/bin"
+guard post
+check "같은 폴더의 꾸러미 밖 파일이 바뀌면 그 파일만 알린다" \
+	'[[ $out == *"우리 파일을 바꿨다"* ]] && [[ $(cat "$w/state/changed") == "$o/bin" ]]'
+rm -f "$w/state/changed"
+guard pre
+rm "$o/bunt-comp"
+pkg buntos-desktop 'deinstall ok config-files'
+guard post
+check "꾸러미를 지워도 알리지 않는다" 'quiet'
+fresh_owned
+pkg buntos-desktop 'install ok installed' "$o" "$o/bunt-comp"
+guard pre
+echo other >"$o/bunt-comp"
+pkg buntos-desktop 'deinstall ok not-installed'
+pkg evil 'install ok installed' "$o" "$o/bunt-comp"
+guard post
+check "앞에서 우리 꾸러미 것이던 파일을 다른 꾸러미가 넘겨받아도 알리지 않는다(앞뒤 어느 쪽이든 빼는 규칙)" 'quiet'
+fresh_owned
+guard pre
+echo debian >"$o/bunt-comp"
+pkg evil 'install ok installed' "$o" "$o/bunt-comp"
+guard post
+check "GUARD_OWNED에 없는 꾸러미가 손으로 덮은 파일을 덮으면 알린다" \
+	'[[ $out == *"우리 파일을 바꿨다"* ]] && grep -qx "$o/bunt-comp" "$w/state/changed"'
+fresh_owned
+ln -s bunt-comp "$o/link"
+pkg buntos-desktop 'install ok installed' "$o" "$o/bunt-comp" "$o/link" "$o/gone"
+guard sums
+check "꾸러미 목록의 고리와 없는 경로는 건너뛰고, 꾸러미 밖 파일은 잰다" \
+	'[[ $out != *"$o/bunt-comp"* && $out == *"$o/bin"* && $rc == 0 ]]'
+
+# install: 꾸러미가 돌린 경로(buntos-foot의 /usr/bin/foot)에 지역 돌리기를 더하지 않는다. 바이너리가 없어 refresh에서
+# 멈추지만(의존성이 하나도 없다) 돌리기는 그 앞에서 끝난다
+fresh_owned
+echo ours >"$o/foot"
+echo ours >"$o/os-release"
+: >"$adm/diversions"
+DPKG_ADMINDIR=$adm dpkg-divert --quiet --package buntos-foot --no-rename --divert "$o/foot.dpkg-dist" --add "$o/foot"
+echo "GUARD_DIVERT=(\"$o/foot\" \"$o/os-release\")" >>"$w/etc/apt-guard.conf"
+guard install
+check "install은 꾸러미가 돌린 경로를 그대로 두고 다른 경로에는 지역 돌리기를 건다" \
+	'[[ $out != *"돌리지 못했다"* && $(DPKG_ADMINDIR=$adm dpkg-divert --listpackage "$o/foot") == buntos-foot &&
+	    $(DPKG_ADMINDIR=$adm dpkg-divert --listpackage "$o/os-release") == LOCAL ]]'
+guard install
+check "install을 다시 돌려도(지역 돌리기가 이미 있어도) 돌리기에서 멈추지 않는다" '[[ $out != *"돌리지 못했다"* ]]'
 
 echo "== rollback"
 guard rollback ../buntos-full

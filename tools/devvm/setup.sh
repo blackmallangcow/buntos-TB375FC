@@ -13,6 +13,9 @@ packages=(
 	# mkosi가 이미지를 만들 때 쓰는 도구
 	bubblewrap uidmap systemd-container systemd-repart systemd-ukify systemd-boot systemd-boot-efi
 	debian-archive-keyring dosfstools mtools e2fsprogs btrfs-progs erofs-utils squashfs-tools cpio zstd xz-utils
+	# 바뀐 곳(2026-12-11, 꾸러미): mkosi가 PackageDirectories의 꾸러미(자체 컴포넌트, TB375FC 커널 등)로 지역 저장소를 만들 때
+	# 쓰는 apt-ftparchive. Debian 기본 설치에 대개 있지만 기대지 않는다
+	apt-utils
 	# 이미지 부팅(QEMU, UEFI 펌웨어)과 x86-64 교차 빌드(binfmt)
 	qemu-system-arm qemu-system-x86 qemu-utils qemu-efi-aarch64 ovmf qemu-user-binfmt swtpm swtpm-tools virtiofsd
 	# 3D 가상 GPU(virtio-gpu-gl, virglrenderer)와 화면 없는 GL 화면(egl-headless). tools/image/vmctl.sh의 VMCTL_GPU=virgl

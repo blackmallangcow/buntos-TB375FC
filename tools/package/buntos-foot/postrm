@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# buntos-foot postrm: 지우면(또는 처음 깔다 멈추면) 돌리기를 풀고 Debian foot을 /usr/bin/foot으로 되돌린다.
+# 처음 깔다 멈췄는데 /usr/bin/foot이 남아 있으면 preinst가 넘겨받은 로컬 돌리기의 손으로 덮은 foot이 dpkg의 백업에서
+# 되살아난 것이다. 그때는 파일을 옮기지 않고 그 로컬 돌리기로 되돌린다(옮기면 dpkg-divert가 덮어쓰기를 거절한다).
+# DPKG_ROOT는 dpkg --root로 다른 트리에 깔 때 dpkg가 준다(tools/package/test.sh). dpkg-divert는 그것을 스스로 읽는다
+set -e
+
+file=/usr/bin/foot
+dist=/usr/bin/foot.dpkg-dist
+
+case "$1" in
+remove | abort-install | disappear)
+	if [ "$(dpkg-divert --listpackage "$file")" = buntos-foot ]; then
+		if [ "$1" = abort-install ] && [ -e "${DPKG_ROOT:-}$file" ]; then
+			dpkg-divert --quiet --package buntos-foot --no-rename --divert "$dist" --remove "$file"
+			dpkg-divert --quiet --local --no-rename --divert "$dist" --add "$file"
+		else
+			dpkg-divert --quiet --package buntos-foot --rename --divert "$dist" --remove "$file"
+		fi
+	fi
+	# 꾸러미 이전의 이미지는 Debian foot 위에 우리 foot을 덮은 뒤 돌렸다. 그 뒤 Debian foot을 올린 적이 없으면 Debian 것이
+	# .dpkg-dist에도 없어 되돌릴 것이 없다
+	if [ "$1" = remove ] && [ ! -e "${DPKG_ROOT:-}$file" ] && dpkg-query -W -f '${db:Status-Abbrev}' foot 2>/dev/null | grep -q '^ii'; then
+		echo "buntos-foot: Debian foot의 $file 이 없다. apt install --reinstall foot 으로 되살린다" >&2
+	fi
+	;;
+esac
+exit 0

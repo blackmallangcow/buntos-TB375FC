@@ -22,7 +22,8 @@
 #   restore   post가 알린 파일을 가장 새 스냅숏에서 되돌린다 (스냅숏을 쓰는 루트에서만)
 #   rollback <스냅숏>  다음 부팅부터 루트 전체를 그 스냅숏으로 돌린다 (스냅숏을 쓰는 루트에서만)
 #
-# 꾸러미가 가진 폴더(GUARD_MANAGED)는 지켜 보는 경로 안에 있어도 해시를 재지 않는다. 그 안은 dpkg가 깔고 지운다.
+# 꾸러미가 가진 폴더(GUARD_MANAGED)와 자체 컴포넌트 꾸러미가 가진 파일(GUARD_OWNED)은 지켜 보는 경로 안에 있어도 해시를
+# 재지 않는다. dpkg가 깔고 올리고 지우는 것이다.
 # 부트 이미지를 루트 밖에 두는 보드는 GUARD_ROLLBACK_HOOK으로 rollback 앞에서 부트 쪽을 그 스냅숏에 맞춘다.
 #
 # 곧바로 하고 싶으면 BUNTOS_APT_NO_SNAPSHOT=1 apt-get ...으로 스냅숏을 건너뛴다.
@@ -40,7 +41,7 @@ LOG=${BUNTOS_APT_GUARD_LOG:-/var/log/buntos-apt-guard.log}
 META=buntos-runtime
 
 GUARD_PATHS=() GUARD_ELF=() GUARD_LIBS=() GUARD_DEPENDS=() GUARD_HOLD=() GUARD_DIVERT=() GUARD_UNITS=()
-GUARD_MANAGED=() GUARD_ROLLBACK_HOOK=()
+GUARD_MANAGED=() GUARD_OWNED=() GUARD_ROLLBACK_HOOK=()
 GUARD_KEEP=3 GUARD_MIN_FREE_GB=3
 # 공통 설정에 보드 설정을 얹는다
 for conf in "$CONF" "$CONF_D"/*.conf; do
@@ -141,6 +142,32 @@ snapshot() {
 	return $rc
 }
 
+# 해시를 재지 않을 폴더와 파일. dpkg가 깔고 올리고 지우는 것이다.
+# 바뀐 곳(2026-12-11, 자체 컴포넌트 꾸러미): 해시 비교는 이제 이것을 부른다(전에는 managed_dirs). GUARD_OWNED(꾸러미 글롭)의
+# 꾸러미가 가진 파일을 더한다. 자체 컴포넌트를 꾸러미(tools/package)로 깔면서 지켜 보던 우리 파일 대부분이 dpkg 것이 되었고, 그것을 apt로 올리는
+# 것은 맞는 일이다. 꾸러미 없이 손으로 덮은 파일과 이미지에만 덮는 설정 파일(/etc/greetd/config.toml 따위)은 그대로 지켜 본다
+managed_paths() {
+	local entry pkg line
+	{
+		for entry in "${GUARD_OWNED[@]}"; do
+			for pkg in $(installed_like "$entry"); do
+				# 고리는 빼고 파일만. 돌린 경로 알림 줄("diverted by …")은 파일이 아니라 저절로 빠진다
+				dpkg-query -L "$pkg" 2>/dev/null | while IFS= read -r line; do
+					if [[ -f $line && ! -L $line ]]; then
+						echo "$line"
+					fi
+				done
+			done
+		done
+		managed_dirs
+	} | sort -u
+}
+
+# 파일이 남아 있을 수 있는 상태(설치됨, 풀림, 반쯤 설정됨 따위)의 꾸러미 이름. 지워졌거나(n) 설정 파일만 남은(c) 것은 뺀다
+installed_like() {
+	dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' "$1" 2>/dev/null | awk 'substr($1, 2, 1) !~ /[nc]/ { print $2 }'
+}
+
 # 바뀐 곳(2026-12-11, 커널 꾸러미): GUARD_MANAGED(꾸러미 글롭=폴더 글롭)의 꾸러미가 가진 폴더를 낸다. 그 아래는 dpkg가
 # 깔고 지우는 곳이라 해시를 재지 않는다. 처음에는 지켜 보는 /usr/lib/modules에 커널 꾸러미를 깔면 "더한 파일",
 # 지우면 "바꾼 파일"로 알렸고, 그 뒤 restore가 지운 꾸러미의 모듈을 주인 없는 파일로 되살렸다.
@@ -149,9 +176,7 @@ managed_dirs() {
 	local entry pkgs pkg dirs line
 	for entry in "${GUARD_MANAGED[@]}"; do
 		dirs=${entry#*=}
-		# 파일이 남아 있을 수 있는 상태만(설치됨, 풀림, 반쯤 설정됨 따위). 지워졌거나(n) 설정 파일만 남은(c) 것은 뺀다
-		pkgs=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' "${entry%%=*}" 2>/dev/null |
-			awk 'substr($1, 2, 1) !~ /[nc]/ { print $2 }')
+		pkgs=$(installed_like "${entry%%=*}")
 		for pkg in $pkgs; do
 			dpkg-query -L "$pkg" 2>/dev/null | while IFS= read -r line; do
 				# shellcheck disable=SC2053 # 오른쪽은 글롭이다
@@ -160,7 +185,7 @@ managed_dirs() {
 				fi
 			done
 		done
-	done | sort -u
+	done
 }
 
 # find -path의 글롭 글자를 글자 그대로 받게 한다
@@ -169,12 +194,12 @@ glob_quote() {
 	sed 's/[][*?\\]/\\&/g' <<<"$1"
 }
 
-# 지켜 보는 파일. $1은 빼고 볼 폴더 목록 파일(없으면 지금의 managed_dirs)
+# 지켜 보는 파일. $1은 빼고 볼 폴더·파일 목록 파일(없으면 지금의 managed_paths)
 guard_files() {
 	local p d skip=()
 	while IFS= read -r d; do
 		[ -n "$d" ] && skip+=(-o -path "$(glob_quote "$d")")
-	done < <(if [ -n "${1:-}" ]; then cat "$1" 2>/dev/null; else managed_dirs; fi)
+	done < <(if [ -n "${1:-}" ]; then cat "$1" 2>/dev/null; else managed_paths; fi)
 	for p in "${GUARD_PATHS[@]}"; do
 		[ -e "$p" ] || continue
 		if [ ${#skip[@]} -gt 0 ]; then
@@ -189,7 +214,7 @@ sums() {
 	guard_files "${1:-}" | xargs -r -d '\n' sha256sum 2>/dev/null
 }
 
-# sha256sum 줄 가운데 $1(폴더 목록 파일)의 폴더 아래 것을 뺀다
+# sha256sum 줄 가운데 $1(폴더·파일 목록 파일)의 것과 그 폴더 아래 것을 뺀다
 drop_under() {
 	awk 'FILENAME == ARGV[1] { if ($0 != "") dir[n++] = $0; next }
 	     { p = substr($0, 67); for (i = 0; i < n; i++) if (p == dir[i] || index(p, dir[i] "/") == 1) next; print }' "$1" -
@@ -254,7 +279,7 @@ cmd_pre() {
 	in_chroot && return 0
 	mkdir -p "$RUN" "$STATE"
 	: >"$RUN/not-restarted"
-	managed_dirs >"$RUN/before.managed"
+	managed_paths >"$RUN/before.managed"
 	sums "$RUN/before.managed" >"$RUN/before.sha256"
 	unit_states >"$RUN/before.units"
 	[ "${BUNTOS_APT_NO_SNAPSHOT:-}" = 1 ] && return 0
@@ -279,7 +304,7 @@ cmd_post() {
 	# 꾸러미를 지워도 우리 파일이 바뀐 것으로 보지 않는다
 	{
 		cat "$RUN/before.managed" 2>/dev/null
-		managed_dirs
+		managed_paths
 	} | sort -u >"$RUN/managed"
 	sums "$RUN/managed" >"$RUN/after.sha256"
 	drop_under "$RUN/managed" <"$RUN/before.sha256" >"$RUN/before.kept"
@@ -456,9 +481,15 @@ CONTROL
 }
 
 cmd_install() {
-	local p g base=/usr/share/buntos/base-packages
+	local p g owner base=/usr/share/buntos/base-packages
 	for p in "${GUARD_DIVERT[@]}"; do
 		[ -e "$p" ] || continue
+		# 바뀐 곳(2026-12-11, 자체 컴포넌트 꾸러미): 꾸러미가 이미 돌린 경로(buntos-foot의 /usr/bin/foot)는 그대로 둔다. 같은
+		# 경로에 지역 돌리기를 더하면 dpkg-divert가 거절해 install 전체가 멈췄다. 설정에서 빼도 낡은 설정 파일이 남은 기기를 막는다
+		owner=$(dpkg-divert --listpackage "$p" 2>/dev/null)
+		if [ -n "$owner" ] && [ "$owner" != LOCAL ]; then
+			continue
+		fi
 		dpkg-divert --quiet --local --no-rename --divert "$p.dpkg-dist" --add "$p" || die "$p 를 돌리지 못했다"
 	done
 	cmd_refresh || return 1

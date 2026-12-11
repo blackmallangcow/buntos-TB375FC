@@ -1,0 +1,5 @@
+Section: admin
+Priority: optional
+Description: buntOS face check service
+ The system service org.buntos.Face1, its face engine and models, and the
+ PAM module used by sudo and administrator authentication.

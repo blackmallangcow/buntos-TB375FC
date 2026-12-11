@@ -1,0 +1,5 @@
+Section: utils
+Priority: optional
+Description: buntOS AI agent daemon and command line tool
+ buntd-agent (started on demand by its user socket), the bunt command, and
+ the privileged helper that changes the agent's access policy through polkit.

@@ -34,7 +34,7 @@ VM에는 저장소 폴더만 쓰기 가능하게 연결되고, VM 안에서도 �
 limactl shell buntos-dev bash tools/devvm/setup.sh
 ```
 
-mkosi(버전은 스크립트에 고정), QEMU, UEFI 펌웨어, TPM 에뮬레이터, x86-64 교차 빌드용 binfmt, 이미지 도구와 자체 컴포넌트를 빌드하는 개발 패키지(GTK4, gtk4-layer-shell, libinput, PAM 등)를 설치한다. 여러 번 실행해도 된다. 스크립트에 패키지가 더해지면(잠금 화면의 `libpam0g-dev`, 화면 기록 부호기 시험의 GStreamer 등) 다시 실행한다. 컴포지터의 화면 기록 부호기 시험(`recording::tests`)은 `gst-launch-1.0`이 없으면 알리고 건너뛴다. kvm 그룹 추가는 새 세션부터 적용되므로 처음 한 번은 VM을 다시 시작한다:
+mkosi(버전은 스크립트에 고정), QEMU, UEFI 펌웨어, TPM 에뮬레이터, x86-64 교차 빌드용 binfmt, 이미지 도구와 자체 컴포넌트를 빌드하는 개발 패키지(GTK4, gtk4-layer-shell, libinput, PAM 등)를 설치한다. 여러 번 실행해도 된다. 스크립트에 패키지가 더해지면(잠금 화면의 `libpam0g-dev`, 화면 기록 부호기 시험의 GStreamer, 자체 컴포넌트 꾸러미의 지역 저장소를 만드는 `apt-utils`(2026-12-11) 등) 다시 실행한다. 컴포지터의 화면 기록 부호기 시험(`recording::tests`)은 `gst-launch-1.0`이 없으면 알리고 건너뛴다. kvm 그룹 추가는 새 세션부터 적용되므로 처음 한 번은 VM을 다시 시작한다:
 
 ```bash
 limactl stop buntos-dev

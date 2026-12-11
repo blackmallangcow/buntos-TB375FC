@@ -1,0 +1,6 @@
+Section: x11
+Priority: optional
+Depends: buntos-agent (= @VERSION@), buntos-face (= @VERSION@), buntos-foot (= @VERSION@)
+Description: buntOS desktop session
+ The buntOS compositor, shell, system settings, package manager, login and
+ lock screens, with their theme, wallpapers, sounds and icons.

@@ -7,10 +7,11 @@
 # 키를 먹는다) 0001 패치가 clipboard-copy-or-cancel 바인딩을 더한다. 업스트림에 열린 요청이 있다
 # (https://codeberg.org/dnkl/foot/issues/1333). 업스트림에 들어오면 이 폴더와 tools/image/build.sh의 foot 부분을 지운다.
 # 이미지와 같은 Debian 스냅숏(image/mkosi.conf의 Snapshot=)의 컨테이너에서 Debian 소스를 그대로 빌드한다(Debian의 빌드
-# 옵션과 시험이 그대로 돈다). 바이너리만 내고, 이미지에는 tools/image/build.sh가 /usr/libexec/buntos/foot으로 넣는다.
+# 옵션과 시험이 그대로 돈다). 바이너리만 내고, 이미지에는 꾸러미 buntos-foot(tools/package)이 /usr/bin/foot으로 넣는다.
 # 사용법: image/foot/build.sh   (빌드 VM이나 CI. docker나 nerdctl이 있어야 한다)
 # 출력: $BUNTOS_BUILD_DIR/foot/<아키텍처>/foot. 마지막 줄에 그 경로를 낸다. 소스 판, 패치, 이 파일이 그대로면 다시 빌드하지
-#       않는다
+#       않는다. 바뀐 곳(2026-12-11): 옆의 foot.shlibs에 라이브러리 꾸러미 의존성(tools/package/shlibdeps.sh)을 같은
+#       컨테이너에서 재어 둔다. 꾸러미 buntos-foot이 쓴다(tools/package)
 set -euo pipefail
 
 # 이미지 스냅숏의 foot 소스 판. 스냅숏을 옮기면 같이 맞춘다(패치가 붙지 않으면 빌드가 멈춘다)
@@ -36,9 +37,9 @@ snapshot=$(sed -n 's/^Snapshot=//p' "$repo/image/mkosi.conf")
 base=$(sed -n 's/^base=//p' "$repo/tools/image/cargo-debian.sh")
 stamp=$({
 	printf '%s\n' "$debian_version" "$release" "$snapshot" "$base"
-	cat "$here/build.sh" "$here"/*.patch
+	cat "$here/build.sh" "$here"/*.patch "$repo/tools/package/shlibdeps.sh"
 } | sha256sum | cut -c1-16)
-if [[ -x "$out/foot" && "$(cat "$out/.stamp" 2>/dev/null)" == "$stamp" ]]; then
+if [[ -x "$out/foot" && -s "$out/foot.shlibs" && "$(cat "$out/.stamp" 2>/dev/null)" == "$stamp" ]]; then
 	echo "$out/foot"
 	exit 0
 fi
@@ -102,7 +103,8 @@ mkdir -p "$work/patches"
 cp "$here"/*.patch "$work/patches/"
 
 # shellcheck disable=SC2016 # 컨테이너 안의 bash가 펼친다
-docker run --rm "${user[@]}" --volume "$work:/work" --env HOME=/tmp --env ARCH="$arch" \
+docker run --rm "${user[@]}" --volume "$work:/work" --volume "$repo/tools/package:/pkgtools:ro" \
+	--env HOME=/tmp --env ARCH="$arch" \
 	"$image" bash -euo pipefail -c '
 cp -R /src/foot-*/ /work/src
 cd /work/src
@@ -114,8 +116,10 @@ dpkg-deb -x /work/foot_*_"$ARCH".deb /work/x
 if ldd /work/x/usr/bin/foot | grep "not found"; then
 	exit 1
 fi
+/pkgtools/shlibdeps.sh /work/x/usr/bin/foot | cut -f2 >/work/foot.shlibs
 ' >&2
 install -m 0755 "$work/x/usr/bin/foot" "$out/foot"
+install -m 0644 "$work/foot.shlibs" "$out/foot.shlibs"
 echo "$stamp" >"$out/.stamp"
 rm -rf "$work"
 echo "$out/foot"

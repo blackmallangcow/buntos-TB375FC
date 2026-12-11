@@ -46,113 +46,28 @@ if [[ -n "${BUNTOS_TOOLS_TREE:-}" ]]; then
 fi
 
 # 자체 컴포넌트(bunt-comp, bunt-shell, bunt-settings, bunt-packages, buntd-agent와 bunt, bunt-greeter와 bunt-lock, 얼굴
-# 확인 서비스와 엔진)와 고친 foot(image/foot)을 빌드해 이미지에 넣을 트리로 모은다.
+# 확인 서비스와 엔진)와 고친 foot(image/foot)을 빌드해 꾸러미로 만든다. mkosi가 그 꾸러미를 dpkg로 깐다.
 # 지금은 빌드 VM과 아키텍처가 같은 보드만 지원한다. 다른 아키텍처는 CI에서 빌드한다.
+# 바뀐 곳(2026-12-11, 꾸러미, 설치기·복구 설계안 7.1a절): 예전에는 모은 트리를 --extra-tree로 루트에 그대로 덮어 dpkg가
+# 그 파일을 몰랐다(기기에서 apt로 올릴 수 없었다). 이제 tools/image/stage.sh가 모으고 tools/package/build.sh가
+# buntos-desktop·buntos-agent·buntos-face·buntos-foot으로 나눈다. Debian 꾸러미의 설정 파일과 같은 경로인 것(greetd와
+# foot의 설정)은 두 꾸러미가 한 파일을 가질 수 없어 전처럼 이미지에만 덮는다($out/image-only)
 stage_components() {
-	local arch host
+	local arch host debarch
 	arch=$(sed -n 's/^Architecture=//p' "$bsp")
 	host=$(uname -m)
-	if [[ ! ("$arch" == arm64 && "$host" == aarch64) && ! ("$arch" == x86-64 && "$host" == x86_64) ]]; then
+	rm -rf "$out/stage" "$out/stage-shlibs" "$out/debs" "$out/image-only"
+	case "$arch/$host" in
+	arm64/aarch64) debarch=arm64 ;;
+	x86-64/x86_64) debarch=amd64 ;;
+	*)
 		echo "알림: $host 빌드 VM에서는 $arch용 자체 컴포넌트를 빌드하지 않는다. 그래픽 세션 없이 이미지를 만든다" >&2
-		rm -rf "$out/stage"
 		return
-	fi
-	local cargo target
-	# BUNTOS_CARGO가 있으면 그 명령으로 빌드한다 (CI: tools/image/cargo-debian.sh, 머리말 참고)
-	cargo=${BUNTOS_CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
-	target="${CARGO_TARGET_DIR:-$build_root/cargo-target}"
-	# `bunt --version`과 buntd-agent의 시작 기록이 알리는 빌드 커밋. 바깥에서 주면 그 값(git 정보 없이 꺼낸 트리 사본),
-	# 아니면 이 저장소의 HEAD이고 바뀐 파일이 있으면 -dirty를 붙인다. 값이 바뀌면 cargo가 에이전트를 다시 빌드한다
-	local commit=${BUNTOS_COMMIT:-}
-	if [[ -z "$commit" ]] && commit=$(git -C "$repo" rev-parse --short=12 HEAD 2>/dev/null); then
-		git -C "$repo" diff --quiet HEAD -- 2>/dev/null || commit+=-dirty
-	fi
-	(cd "$repo" && BUNTOS_COMMIT="${commit:-unknown}" CARGO_TARGET_DIR="$target" "$cargo" build --release --locked --workspace)
-	rm -rf "$out/stage"
-	install -D -m 0755 "$target/release/bunt-comp" "$out/stage/usr/bin/bunt-comp"
-	install -D -m 0755 "$target/release/bunt-shell" "$out/stage/usr/bin/bunt-shell"
-	install -D -m 0755 "$target/release/bunt-settings" "$out/stage/usr/bin/bunt-settings"
-	install -D -m 0755 "$target/release/bunt-packages" "$out/stage/usr/bin/bunt-packages"
-	install -D -m 0755 "$target/release/buntd-agent" "$out/stage/usr/bin/buntd-agent"
-	install -D -m 0755 "$target/release/bunt" "$out/stage/usr/bin/bunt"
-	local unit
-	for unit in buntd-agent.service buntd-agent.socket; do
-		install -D -m 0644 "$repo/agent/data/$unit" "$out/stage/usr/lib/systemd/user/$unit"
-	done
-	install -D -m 0755 "$target/release/bunt-greeter" "$out/stage/usr/bin/bunt-greeter"
-	# 잠금 화면 (컴포지터가 화면을 잠그면 띄운다. PAM 서비스는 image/mkosi.extra/etc/pam.d/bunt-lock)
-	install -D -m 0755 "$target/release/bunt-lock" "$out/stage/usr/bin/bunt-lock"
-	install -D -m 0755 "$target/release/buntd-setup" "$out/stage/usr/libexec/buntos/buntd-setup"
-	install -D -m 0755 "$target/release/bunt-access-helper" \
-		"$out/stage/usr/libexec/buntos/bunt-access-helper"
-	# 얼굴 확인 서비스 (ADR-016, face/faced). 시스템 버스에서 org.buntos.Face1로 활성화된다. 유닛, D-Bus 설정, PAM
-	# 서비스는 그 크레이트의 data/root에 있다
-	install -D -m 0755 "$target/release/buntos-faced" "$out/stage/usr/libexec/buntos/buntos-faced"
-	# sudo와 관리자 인증의 PAM 모듈(face/pam, ADR-016 3단계). PAM은 다중 아키텍처 디렉터리에서 모듈을 찾는다. 쓰는
-	# PAM 서비스는 image/mkosi.extra/etc/pam.d/{sudo,sudo-i,polkit-1}이다
-	install -D -m 0644 "$target/release/libpam_buntos_face.so" \
-		"$out/stage/usr/lib/$host-linux-gnu/security/pam_buntos_face.so"
-	# 얼굴 인식 엔진(face/engine): 서비스가 자식 프로세스로 띄워 libcamera의 카메라로 얼굴을 찾고 특징을 뽑는다. 이미지와
-	# 같은 Debian 스냅숏의 컨테이너에서 빌드하고, 소스가 그대로면 다시 빌드하지 않는다. 모델 두 파일과 그 라이선스는
-	# OpenCV Zoo에서 받아 sha256을 맞춘 것이다(face/engine/models.sh)
-	local engine models
-	engine=$("$repo/face/engine/build.sh" | tail -n 1)
-	install -D -m 0755 "$engine" "$out/stage/usr/libexec/buntos/buntos-face-engine"
-	models=$("$repo/face/engine/models.sh" | tail -n 1)
-	install -d "$out/stage/usr/share/buntos/face/models"
-	install -m 0644 "$models"/*.onnx "$models"/LICENSE-* "$out/stage/usr/share/buntos/face/models/"
-	# 크레이트의 data/root는 이미지 루트에 그대로 놓는다(안의 경로가 이미지 안의 경로다):
-	# 로그인 화면의 greetd·D-Bus 설정, 접근 정책의 polkit 동작, 얼굴 확인 서비스의 유닛 등
-	local crate
-	for crate in greeter access face/faced; do
-		if [[ -d "$repo/$crate/data/root" ]]; then
-			cp -a "$repo/$crate/data/root/." "$out/stage/"
-		fi
-	done
-	# 터미널 foot: 터미널에서도 Ctrl+C·Ctrl+V로 복사하고 붙이도록 고친 판과 그 설정(image/foot). Debian의 foot을
-	# 덮고, apt-guard가 경로를 돌려(GUARD_DIVERT) Debian이 foot을 올려도 이것이 남는다. 처음 한 번 몇 분 걸리고, 소스
-	# 판과 패치가 그대로면 다시 빌드하지 않는다
-	local foot
-	foot=$("$repo/image/foot/build.sh" | tail -n 1)
-	install -D -m 0755 "$foot" "$out/stage/usr/bin/foot"
-	install -D -m 0644 "$repo/image/foot/foot.ini" "$out/stage/etc/xdg/foot/foot.ini"
-	install -D -m 0644 "$repo/settings/data/org.buntos.Settings.desktop" \
-		"$out/stage/usr/share/applications/org.buntos.Settings.desktop"
-	install -D -m 0644 "$repo/packages/data/org.buntos.PackageManager.desktop" \
-		"$out/stage/usr/share/applications/org.buntos.PackageManager.desktop"
-	install -D -m 0644 "$repo/shell/data/org.buntos.shell.gschema.xml" \
-		"$out/stage/usr/share/glib-2.0/schemas/org.buntos.shell.gschema.xml"
-	# 앱 창에 입히는 모양(창 단추 신호등). 세션 스크립트가 사용자 CSS에서 읽게 한다
-	install -D -m 0644 "$repo/theme/gtk4-apps.css" "$out/stage/usr/share/buntos/gtk-4.0/buntos.css"
-	install -D -m 0644 "$repo/theme/gtk3-apps.css" "$out/stage/usr/share/buntos/gtk-3.0/buntos.css"
-	# 기본 배경화면 (tools/wallpapers/generate.py). 만드는 데 몇 분 걸리므로 생성기가 바뀌었을 때만
-	# 다시 만든다
-	local wallpapers="$build_root/wallpapers" stamp
-	stamp=$(sha256sum "$repo/tools/wallpapers/generate.py" | cut -d' ' -f1)
-	if [[ "$(cat "$wallpapers/.stamp" 2>/dev/null)" != "$stamp" ]]; then
-		rm -rf "$wallpapers"
-		python3 -I "$repo/tools/wallpapers/generate.py" "$wallpapers"
-		echo "$stamp" >"$wallpapers/.stamp"
-	fi
-	install -d "$out/stage/usr/share/backgrounds/buntos"
-	install -m 0644 "$wallpapers"/*.png "$out/stage/usr/share/backgrounds/buntos/"
-	# 경고음과 시동음: XDG 사운드 테마 buntos (tools/sounds/generate.py). 배경화면처럼 생성기가 바뀌었을 때만
-	# 다시 만든다
-	local sounds="$build_root/sounds"
-	stamp=$(sha256sum "$repo/tools/sounds/generate.py" | cut -d' ' -f1)
-	if [[ "$(cat "$sounds/.stamp" 2>/dev/null)" != "$stamp" ]]; then
-		rm -rf "$sounds"
-		python3 -I "$repo/tools/sounds/generate.py" "$sounds"
-		echo "$stamp" >"$sounds/.stamp"
-	fi
-	install -D -m 0644 "$sounds/index.theme" "$out/stage/usr/share/sounds/buntos/index.theme"
-	install -d "$out/stage/usr/share/sounds/buntos/stereo"
-	install -m 0644 "$sounds"/stereo/*.wav "$out/stage/usr/share/sounds/buntos/stereo/"
-	local icon
-	for icon in "$repo"/shell/data/icons/*.svg "$repo/settings/data/org.buntos.Settings.svg" \
-		"$repo/packages/data/org.buntos.PackageManager.svg"; do
-		install -D -m 0644 "$icon" "$out/stage/usr/share/icons/hicolor/scalable/apps/$(basename "$icon")"
-	done
+		;;
+	esac
+	"$repo/tools/image/stage.sh" "$out/stage" "$out/stage-shlibs"
+	"$repo/tools/package/build.sh" --stage "$out/stage" --shlibs "$out/stage-shlibs" --out "$out/debs" \
+		--image-only "$out/image-only" --arch "$debarch" >&2
 }
 
 if [[ $# -eq 0 ]]; then
@@ -176,8 +91,15 @@ if [[ $# -eq 0 ]]; then
 		exit 1
 	fi
 	stage_components
-	if [[ -d "$out/stage" ]]; then
-		extra+=(--extra-tree="$out/stage")
+	# 바뀐 곳(2026-12-11, 꾸러미): 모은 트리 대신 꾸러미를 지역 저장소로 주고 이름으로 깐다. mkosi는 꾸러미를 깐 뒤에
+	# 덮을 트리를 복사하므로 image-only의 설정 파일이 Debian 꾸러미의 것을 이긴다
+	if [[ -d "$out/debs" ]]; then
+		pkgs=$(find "$out/debs" -maxdepth 1 -name '*.deb' -printf '%f\n' | sed 's/_.*//' | sort -u | paste -sd,)
+		[[ -n "$pkgs" ]] || {
+			echo "$out/debs에 꾸러미가 없다" >&2
+			exit 1
+		}
+		extra+=(--package-directory="$out/debs" --package="$pkgs" --extra-tree="$out/image-only")
 	fi
 	set -- -f build
 fi
