@@ -78,7 +78,9 @@ fresh() {
 	done
 	head -c 1048576 /dev/urandom >"$boot"
 	cp "$boot" "$work/boot_b.before"
-	echo 'console=tty0 root=PARTLABEL=buntos androidboot.slot_suffix=_b' >"$work/cmdline"
+	# 바뀐 곳(2026-12-11): 기기의 명령줄과 같게 슬롯 낱말을 두지 않는다(LK가 넘기지 않는다). 처음에는 _b를 넣어 시험해
+	# 기기에서만 드러난 멈춤(슬롯 낱말이 없으면 멈춤)을 못 봤다
+	echo 'console=tty0 root=PARTLABEL=buntos rootflags=subvol=buntos-full rootfstype=btrfs rw' >"$work/cmdline"
 	running=7.2.12-tb375fc-382
 	fakepath=''
 }
@@ -130,7 +132,8 @@ for shell in "${shells[@]}"; do
 	check "status: 이전 커널 382를 복구 메뉴가 쓸 수 있다" 'grep -q "^이전 커널: 7.2.12-tb375fc-382 (복구 메뉴" <<<"$out"'
 
 	# 같은 이미지를 다시: 아무것도 바꾸지 않는다(멱등)
-	cp "$d/prev.img" "$work/prev.keep"
+	# 앞의 install이 실패했으면 prev.img가 없다. 그때는 시험을 멈추지 않고 아래 조건이 실패로 알린다
+	cp "$d/prev.img" "$work/prev.keep" 2>/dev/null || rm -f "$work/prev.keep"
 	cp "$boot" "$work/boot_b.before"
 	run install "$work/k384.img" "$work/k384.img.info"
 	check "같은 이미지를 다시 쓰면 바꾸지 않는다" \
@@ -169,8 +172,13 @@ for shell in "${shells[@]}"; do
 	fresh
 	echo 'console=tty0 androidboot.slot_suffix=_a' >"$work/cmdline"
 	refuse "슬롯 a(안드로이드의 boot_a)" "슬롯이 b가 아니다" "$work/k384.img" "$work/k384.img.info"
-	echo 'console=tty0' >"$work/cmdline"
-	refuse "명령줄에 슬롯이 없다" "슬롯이 b가 아니다" "$work/k384.img" "$work/k384.img.info"
+	echo 'console=tty0 androidboot.slot_suffix=_c' >"$work/cmdline"
+	refuse "슬롯 c" "슬롯이 b가 아니다(c)" "$work/k384.img" "$work/k384.img.info"
+	# 명령줄에 _b가 있으면 그대로 쓴다(없을 때는 위의 모든 경우가 본다)
+	fresh
+	echo 'console=tty0 androidboot.slot_suffix=_b' >"$work/cmdline"
+	run install "$work/k384.img" "$work/k384.img.info"
+	check "명령줄에 _b가 있어도 쓴다" '[[ $rc == 0 ]] && cmp -s -n 304096 "$boot" "$work/k384.img"'
 	fresh
 	rm -r "$mods/7.2.12-tb375fc-384"
 	refuse "새 판의 모듈이 없다" "modules.dep가 없다" "$work/k384.img" "$work/k384.img.info"

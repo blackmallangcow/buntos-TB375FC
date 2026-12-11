@@ -237,7 +237,7 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initra
 - `boot.info`는 `kernel/tb375fc/test-kernel/build-test.sh`가 `boot.img` 옆에 낸다(`release`, `build`, `sha256`, `size`, 프로필, 커밋). 도구는 이미지 해시·크기, 부트 이미지 머리(v4), 판 이름 모양, 그 판의 모듈(`/usr/lib/modules/<판>/modules.dep`, 먼저 넣고 `depmod`)을 본 뒤에 쓴다.
 - 차례: 지금 `boot_b`를 통째로(64 MiB) 떠 두고, 새 이미지를 쓰고 버퍼를 비운 뒤 다시 읽어 해시를 맞댄다. 다르면 떠 둔 것을 되써 원래대로 두고 실패한다. 맞으면 `prev.img`·`prev.info`(이전 커널)와 `cur.info`(지금 슬롯에 쓴 것)를 바꾼다.
 - 떠 둔 커널의 판은 `cur.info`가 지금 `boot_b`와 맞으면 그것으로, 아니면(처음 쓰는 기기, 복구 메뉴에서 맞바꾼 뒤) 켜져 있는 커널(`uname -r`)로 안다. 그 판의 모듈이 없으면 떠 두어도 메뉴가 쓰지 못하므로 멈춘다.
-- 슬롯 b에만 쓴다(안드로이드의 `boot_a`는 건드리지 않는다). 같은 이미지를 다시 주면 아무것도 하지 않는다. 쓰는 도중 전원이 나가면 `boot_b`가 깨질 수 있고, 그때는 LK가 일곱 번 뒤 안드로이드로 가니 맥에서 fastboot로 굽는다(복구 메뉴도 `boot_b`에 있다).
+- 슬롯 b에만 쓴다(안드로이드의 `boot_a`는 건드리지 않는다). 이 기기의 LK는 buntOS 커널에 `androidboot.slot_suffix`를 넘기지 않으므로 그 낱말이 없으면 b로 보고, 있는데 b가 아니면 멈춘다(`recovery-action`과 같다. 바뀐 곳, 2026-12-11: 처음 판은 낱말이 없으면 멈춰 기기에서 쓰지 못했다). 같은 이미지를 다시 주면 아무것도 하지 않는다. 쓰는 도중 전원이 나가면 `boot_b`가 깨질 수 있고, 그때는 LK가 일곱 번 뒤 안드로이드로 가니 맥에서 fastboot로 굽는다(복구 메뉴도 `boot_b`에 있다).
 - `buntos-bootimg status`는 지금 슬롯의 커널과 이전 커널을 메뉴가 쓸 수 있는지 보인다.
 
 ```bash

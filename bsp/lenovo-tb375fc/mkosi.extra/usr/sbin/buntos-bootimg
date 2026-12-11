@@ -15,7 +15,7 @@
 #   3) prev.img, prev.info를 바꾸고 cur.info(지금 슬롯에 쓴 것)를 적는다
 # 2) 도중에 전원이 나가면 boot_b가 깨질 수 있다. 그러면 LK가 일곱 번 뒤 안드로이드로 가고, 호스트에서 fastboot로 굽는다
 # (복구 메뉴도 boot_b의 initramfs에 있어 쓸 수 없다). 그때까지 prev.img·prev.info는 그 전 것 그대로다.
-# 안드로이드의 boot_a는 쓰지 않는다. 명령줄의 슬롯이 b가 아니면 멈춘다.
+# 안드로이드의 boot_a는 쓰지 않는다. 명령줄에 슬롯(androidboot.slot_suffix)이 있는데 b가 아니면 멈춘다.
 # 시험(initramfs/bootimg-test.sh)은 아래 BUNTOS_BOOTIMG_* 값으로 장치와 경로를 바꾼다.
 # shellcheck disable=SC3043 # dash와 busybox sh는 local을 안다(recovery-action과 같다)
 set -u
@@ -112,13 +112,17 @@ sha_ok() {
 	case $1 in *[!0-9a-f]*) return 1 ;; esac
 }
 
-slot=$(arg androidboot.slot_suffix '')
+# 바뀐 곳(2026-12-11, 기기 시험): 처음에는 명령줄에 슬롯 낱말이 없으면 멈췄다. 그런데 이 기기의 LK는 buntOS 커널에
+# androidboot.* 낱말을 넘기지 않아(LK 트리의 /chosen bootargs에도 없다) 기기에서 status·install이 모두 멈췄다. 우리 커널은
+# 슬롯 b로만 켜지므로 recovery-action과 같이 없으면 b로 보고, 있는데 b가 아닐 때만 멈춘다. misc의 slot_suffix는 안드로이드가
+# 마지막에 적은 값이라("_a") 지금 켜진 슬롯을 말하지 않는다
+slot=$(arg androidboot.slot_suffix _b)
 slot=${slot#_}
 boot=${BUNTOS_BOOTIMG_BOOT-}
 
 find_boot() {
 	# 안드로이드의 boot_a를 덮지 않는다. 우리 커널은 슬롯 b로만 켜진다
-	[ "$slot" = b ] || die "명령줄의 슬롯이 b가 아니다(${slot:-없음}). boot_b로 켜진 buntOS에서만 쓴다"
+	[ "$slot" = b ] || die "명령줄의 슬롯이 b가 아니다($slot). boot_b로 켜진 buntOS에서만 쓴다"
 	if [ -z "$boot" ]; then
 		boot=$(part boot_b) || die "boot_b 파티션을 찾지 못했다"
 	fi

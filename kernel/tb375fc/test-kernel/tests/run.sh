@@ -339,7 +339,7 @@ fi
 		echo x >"$bi/mods/7.2.12-tb375fc-383/modules.dep"
 		echo x >"$bi/mods/7.2.12-tb375fc-384/modules.dep"
 		head -c 1048576 /dev/zero >"$bi/boot_b"
-		echo 'root=PARTLABEL=buntos androidboot.slot_suffix=_b' >"$bi/cmdline"
+		echo 'root=PARTLABEL=buntos rootflags=subvol=buntos-full rw' >"$bi/cmdline"
 		{ printf 'ANDROID!'; head -c 32 /dev/zero; printf '\004\000\000\000'; head -c 8000 /dev/urandom; } >"$bi/boot.img"
 		write_boot_info "$bi/boot.img" 7.2.12-tb375fc-384 dev 0123abc+dirty >"$bi/boot.info"
 		if env BUNTOS_BOOTIMG_CMDLINE="$bi/cmdline" BUNTOS_BOOTIMG_DIR="$bi/dir" BUNTOS_BOOTIMG_MODULES="$bi/mods" \
