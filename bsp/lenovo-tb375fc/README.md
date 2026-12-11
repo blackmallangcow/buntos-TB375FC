@@ -268,6 +268,8 @@ bsp/lenovo-tb375fc/initramfs/bootimg-test.sh
 
 기기와 이미지의 apt는 live forky를 보고 `apt upgrade`를 그대로 써도 된다. 바뀐 곳(2026-12-11): 새 이미지부터 자체 컴포넌트는 꾸러미(`buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`, 설계안 ARCHITECTURE 10장의 패키지 형식)로 깔리고, 커널은 `buntos-tb375fc-kernel-<n>` 꾸러미다. 아래는 꾸러미 이전의 사정이고, 지금 기기의 루트(꾸러미 이전 이미지)에는 그대로 맞다. 그때 우리 바이너리와 모듈은 dpkg가 모르는 파일이라 apt에게 의존성이 없고, 그래서 위험은 덮어쓰기보다 **쓰는 줄 모르고 라이브러리를 지우는 것**이다. dpkg가 모르는 파일 2375개를 forky의 전체 파일 목록과 맞대 보니 경로가 겹치는 것은 설치되지 않은 꾸러미 하나(`sxmo-utils`의 `mimeapps.list`)뿐이었다(2026-11-05).
 
+우리 꾸러미를 apt로 받는 길(바뀐 곳, 2026-12-11, 설치기·복구 설계안 7.1a절): 자체 컴포넌트 꾸러미 넷과 커널 꾸러미는 이 포크의 GitHub Release에 둔 서명한 apt 저장소로 낸다(`tools/repo/`, 쓰는 법은 [apt 저장소 내기](../../docs/dev/apt-repo.md)). 서명 키를 사용자의 맥에서 만든 뒤 공개 키(`/usr/share/keyrings/buntos-archive-keyring.pgp`), 원천(`/etc/apt/sources.list.d/buntos.sources`), 고정(`/etc/apt/preferences.d/buntos.pref`, 이 저장소에서는 `buntos-*`만 받는다)을 이 보드의 `mkosi.extra`에 함께 넣는다. 그 전까지 이미지와 기기는 이 저장소를 보지 않는다. 기기에 처음 깔기 전에는 꾸러미를 아는 apt-guard(2026-12-11 판)를 먼저 넣는다. 옛 판은 꾸러미가 올린 파일을 바뀐 파일로 알리고 `restore`가 되돌린다.
+
 도구와 공통 설정은 buntOS 공통 레시피(`image/`, 설계안 5.5절)에 있고, `image/mkosi.postinst.chroot`가 `/usr/libexec/buntos/apt-guard install`을 돌린다. 이 기기가 더 지키는 것은 `/etc/buntos/apt-guard.conf.d/50-tb375fc.conf`에 있다(커널 모듈, GPU와 패널 펌웨어, Mesa, 소리). 커널과 부트로더 차단(`preferences.d/70-buntos-tb375fc`)도 여기에만 있다.
 
 | 무엇 | 어떻게 | 막는 것 |
