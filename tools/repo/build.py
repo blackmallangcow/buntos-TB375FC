@@ -15,7 +15,7 @@
 tools/repo/publish.sh가 맥의 gh로 한다.
 - 지난 색인은 믿지 않고 확인한다: InRelease 서명을 --keyring으로 보고(gpgv, SHA-256 이상), 서명된 Release의 해시로
   Packages를 확인한 것만 이어 낸다. 이어 내는 꾸러미의 내용 확인은 기기의 apt가 Packages의 SHA256으로 한다
-- 새 꾸러미: 이름은 buntos-*, 판에 에포크·dirty·shallow가 없어야 한다. 같은 이름·판·아키텍처인데 바이트가 다르면,
+- 새 꾸러미: 이름은 buntos-*, 판에 에포크·dirty·shallow·~가 없어야 한다(~는 GitHub가 자산 이름에서 .로 바꾼다). 같은 이름·판·아키텍처인데 바이트가 다르면,
   또는 같은 갈래(이름 끝의 -<숫자>를 뗀 이름. 커널 꾸러미 buntos-tb375fc-kernel-<n>이 한 갈래)에서 이미 낸 판보다
   낮으면 멈춘다
 - 같은 판 묶음: buntos-* 꾸러미에 (= 판)으로 기대면 그 판이 이번 것이나 지난 색인에 있어야 한다(넷 중 하나만 내는
@@ -325,6 +325,10 @@ def check_new(e):
         die(f"{e.path}: 판에 받지 않는 글자(에포크 따위)가 있다: '{e.version}'")
     if "dirty" in e.version or "shallow" in e.version:
         die(f"{e.path}: 커밋하지 않은 트리나 얕은 클론에서 만든 판은 내지 않는다: '{e.version}'")
+    # GitHub Release는 올린 자산 이름의 ~를 .로 바꿔 둔다(+는 그대로 둔다). 그러면 Packages의 Filename과 자산 이름이
+    # 달라 기기가 받지 못한다. publish.sh도 올린 뒤 이름을 맞대 보지만, 그 전에 여기서 까닭을 알려 막는다
+    if "~" in e.version:
+        die(f"{e.path}: 판에 ~가 있다. GitHub Release가 자산 이름의 ~를 .로 바꿔 apt가 받지 못한다: '{e.version}'")
     if e.arch not in ARCHES + ("all",):
         die(f"{e.path}: 아키텍처 '{e.arch}'는 이 저장소에 없다({' '.join(ARCHES)} all)")
     if e.size > FILE_LIMIT:
