@@ -459,6 +459,7 @@ macOS 26의 화면 잠금(⌃⌘Q), 로그아웃(⇧⌘Q), 응용 프로그램 �
 | 훅 `DPkg::Pre-Invoke`, `DPkg::Post-Invoke` (`/etc/apt/apt.conf.d/70-buntos-guard`) | apt가 dpkg를 부르기 전에 우리 파일의 해시를 재고, 끝나면 해시, 라이브러리, 서비스 켜짐 상태, 다시 시작하지 않은 서비스를 비교해 알린다. 기록은 `/var/log/buntos-apt-guard.log`다. 패키지 매니저와 앱 스토어도 libapt를 쓰므로 함께 걸린다 | 그래도 일이 난 것을 모르고 지나가는 것 |
 
 - **공통과 보드.** 도구와 위 표는 모든 이미지에 공통이고 설정은 `/etc/buntos/apt-guard.conf`에 있다. 보드는 `/etc/buntos/apt-guard.conf.d/*.conf`에 `GUARD_HOLD+=(...)`처럼 더한다(`bsp/<보드>/mkosi.extra`). 직접 빌드한 커널과 Mesa를 쓰는 태블릿 포크는 그것과 GPU 펌웨어의 고정, Debian 커널과 부트로더 차단(`preferences.d`)을 보드 쪽에 둔다.
+- **꾸러미가 가진 폴더와 rollback 훅(2026-12-11).** 보드는 `GUARD_MANAGED`(`꾸러미 글롭=폴더 글롭`)로 지켜 보는 경로 안의 꾸러미 폴더를 해시 비교에서 빼고(TB375FC의 커널 꾸러미 모듈 폴더), `GUARD_ROLLBACK_HOOK`으로 `rollback`이 루트를 돌리기 전에 부트 쪽을 그 스냅숏에 맞춘다(TB375FC는 루트 밖의 `boot_b`, `buntos-bootimg fit-root`). 훅이 실패하면 아무것도 바꾸지 않는다. 시험은 `tests/unit/apt-guard-test.sh`(루트 권한, 루프 장치의 btrfs).
 - **데스크톱 이미지는 커널을 막지 않는다.** Debian 커널, Mesa, 펌웨어를 그대로 쓰므로 고정하지 않는다. 그것을 올리는 것이 곧 보안 업데이트다. apt가 넣은 커널은 dracut이 initrd를 만들고 부트 항목(`/boot/loader/entries`)이 더해져 다음 부팅의 기본이 된다. 이미지의 UKI는 그 뒤에도 항목으로 남는다.
 - **스냅숏은 루트가 btrfs 서브볼륨일 때만 쓴다.** 그때는 apt 앞에 읽기 전용 스냅숏을 맨 위 서브볼륨의 `snapshots/`에 3개까지 남기고, 못 만들면 dpkg 앞에서 멈춘다(`restore`, `rollback`). 지금 데스크톱 이미지는 파티션의 맨 위 서브볼륨을 그대로 루트로 쓰므로(`subvolid=5`) 스냅숏을 건너뛰고 apt를 막지 않으며 해시 비교와 알림만 한다. D6의 트랜잭션 스냅숏은 디스크에 설치하는 길(11장 데스크톱 라인의 B)에서 루트를 서브볼륨으로 만들면 켜진다.
 
@@ -1086,6 +1087,7 @@ buntOS/
   i18n/                   Fluent 리소스 (ko, en)와 이를 읽는 공용 크레이트 bunt-i18n
   policy/                 기본 권한/전원/메모리 정책 TOML
   tests/e2e/              QEMU e2e 하네스와 시나리오
+  tests/unit/             이미지 공통 셸 도구의 단위·통합 시험(apt-guard, 루트 권한)
   ci/                     CI 파이프라인 정의
   tools/devvm/            개발용 빌드 VM 설정(Lima)과 설치 스크립트
 ```

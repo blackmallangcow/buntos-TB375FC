@@ -239,6 +239,61 @@ for run in "${runs[@]}"; do
 	check "prev-system: 스냅숏은 그대로" 'on_top "[ -d snapshots/apt-20261201-031500 ] && [ -d snapshots/apt-20261130-010000 ]"'
 	check "prev-system: pending을 0으로" 'on_top "grep -qx pending=0 boot.conf"'
 
+	# 바뀐 곳(2026-12-11, 커널 꾸러미): 스냅숏 뒤에 커널(376)을 깔았다. 스냅숏에는 376의 모듈이 없으니 이전 커널(371,
+	# 스냅숏에도 모듈이 있다)로 함께 바꿔야 한다. 처음에는 루트만 돌려 376이 모듈 없는 루트로 켜졌다
+	kfresh() { # 스냅숏 뒤에 깐 376으로 켜진 것처럼
+		fresh
+		on_top 'mkdir -p buntos-full/usr/lib/modules/7.2.12-tb375fc-376 && cp buntos-full/var/lib/buntos/boot/prev.img '"$work"'/prev371.img'
+		cp "$work/boot_b" "$work/boot_b.before"
+		act_release=7.2.12-tb375fc-376
+	}
+	last_changed() { printf "%s\n" "$out" | grep '^changed=' | tail -n 1; }
+	kfresh
+	act prev-system
+	check "prev-system(스냅숏에 지금 커널 모듈 없음): 다시 켠다" \
+		'[ $rc = 0 ] && printf "%s\n" "$out" | grep -qx next=reboot && [ "$(last_changed)" = changed=1 ]'
+	check "그때 boot_b는 이전 커널(371)이다" 'cmp -s -n 300000 "$work/boot_b" "$work/prev371.img"'
+	check "그때 루트는 스냅숏(v1)이다" 'on_top "grep -qx v1 buntos-full/marker"'
+	check "옛 루트에는 376이 이전 커널로 남는다(boot_b 전체, prev.info 376)" \
+		'on_top "cmp -s buntos-full.before-rollback-*/var/lib/buntos/boot/prev.img $work/boot_b.before &&
+		 grep -qx release=7.2.12-tb375fc-376 buntos-full.before-rollback-*/var/lib/buntos/boot/prev.info"'
+	check "새 루트의 이전 커널 기록은 스냅숏 그대로(371)" \
+		'on_top "grep -qx release=7.2.12-tb375fc-371 buntos-full/var/lib/buntos/boot/prev.info"'
+
+	# 맞는 이전 커널이 없으면 아무것도 바꾸지 않는다
+	for spoil in 'rm buntos-full/var/lib/buntos/boot/prev.img' \
+		'sed -i s/7.2.12-tb375fc-371/7.2.12-tb375fc-376/ buntos-full/var/lib/buntos/boot/prev.info' \
+		'mkdir -p buntos-full/usr/lib/modules/7.2.12-tb375fc-380 && sed -i "s/371/380/g" buntos-full/var/lib/buntos/boot/prev.info' \
+		'echo sha256=0000 >>buntos-full/var/lib/buntos/boot/prev.info'; do
+		kfresh
+		on_top "$spoil"
+		act prev-system
+		check "맞는 이전 커널이 없으면($spoil) 실패하고 아무것도 바꾸지 않는다" \
+			'[ $rc != 0 ] && [ "$(last_changed)" != changed=1 ] && cmp -s "$work/boot_b" "$work/boot_b.before" &&
+			 on_top "grep -qx v2 buntos-full/marker && ! ls -d buntos-full.before-* 2>/dev/null"'
+	done
+	kfresh
+	on_top 'rm buntos-full/var/lib/buntos/boot/prev.img'
+	act prev-system
+	check "그때 까닭은 스냅숏과 커널 판을 말한다" \
+		'[ "$err" = "apt-20261201-031500 has no modules for kernel 7.2.12-tb375fc-376 and no previous kernel fits it" ]'
+
+	# 커널을 바꾼 뒤 스냅숏을 풀지 못하면 루트와 커널을 모두 되돌린다(아무것도 바꾸지 않았다)
+	kfresh
+	printf '#!/bin/sh\n[ "$1" = snapshot ] && { echo "snapshot: fake failure" >&2; exit 1; }\nexec %s "$@"\n' "$bin" >"$work/failbin"
+	chmod +x "$work/failbin"
+	realbin=$bin
+	bin=$work/failbin
+	act prev-system
+	bin=$realbin
+	check "스냅숏을 풀지 못하면 실패하고 바꾸지 않았다고 알린다" \
+		'[ $rc != 0 ] && [ "$err" = "cannot restore apt-20261201-031500 as buntos-full" ] && [ "$(last_changed)" = changed=0 ]'
+	check "그때 boot_b는 원래 것(376)으로 되돌린다" 'cmp -s "$work/boot_b" "$work/boot_b.before"'
+	check "그때 루트와 이전 커널 기록도 그대로다" \
+		'on_top "grep -qx v2 buntos-full/marker && cmp -s -n 300000 buntos-full/var/lib/buntos/boot/prev.img $work/prev371.img &&
+		 grep -qx release=7.2.12-tb375fc-371 buntos-full/var/lib/buntos/boot/prev.info && ! ls -d buntos-full.before-* 2>/dev/null"'
+	act_release=7.2.12-tb375fc-375
+
 	fresh
 	on_top 'btrfs -q subvolume delete snapshots/apt-*'
 	act prev-system
