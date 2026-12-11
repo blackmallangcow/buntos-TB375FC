@@ -6,15 +6,19 @@
 # 빌드 없이 돈다: 저장소를 임시 디렉터리에 베끼고 무거운 빌드만 대역(이 컴퓨터의 /usr/bin/true를 베낀 ELF)으로 바꾼 뒤,
 # 진짜 stage.sh와 build.sh를 돌린다. 의존성은 진짜 dpkg-shlibdeps로 잰다.
 # 1) 만들기: 꾸러미 넷과 이미지에만 덮는 트리가 모은 파일을 빠짐없이 한 번씩 나누는지, 이미지의 mkosi.extra와 겹치지
-#    않는지, control(판, 같은 판 의존, 라이브러리 의존 합치기), 권한·소유자, conffiles, md5sums
+#    않는지, control(판, 같은 판 의존, 라이브러리 의존 합치기), 권한·소유자, conffiles, md5sums, 외부 크레이트 고지(바뀐 곳,
+#    2026-12-11: cargo-about 대역으로 산출물마다 재료를 뽑고, 꾸러미마다 같은 원문은 한 번으로 합친다)
 # 2) 같은 입력이면 같은 .deb(파일 시각과 권한, umask가 달라도)
 # 3) 판: git 커밋 수, 바뀐 파일(+dirty), 얕은 클론(+shallow), BUNTOS_PACKAGE_VERSION, 잘못된 판, git 없는 트리
-# 4) 막기: 어느 줄에도 맞지 않는 파일, 두 줄에 맞는 파일, 맞는 파일 없는 줄, 의존성 없는 ELF, --image-only 없음, 빈 트리
+# 4) 막기: 어느 줄에도 맞지 않는 파일, 두 줄에 맞는 파일, 맞는 파일 없는 줄, 의존성 없는 ELF, --image-only 없음, 빈 트리,
+#    고지 재료가 없거나 꼴이 다른 ELF, cargo-about이 라이선스를 정하지 못함, 다른 판의 cargo-about, 크레이트를 못 찾는 산출물
 # 5) dpkg로 깔기·올리기·지우기(통합, dpkg --root … --force-script-chrootless): Debian foot 돌리기(새로 깔 때, 꾸러미 이전의
 #    로컬 돌리기를 넘겨받을 때, Debian foot을 올릴 때, 지울 때, 처음 깔다 멈출 때, 다른 꾸러미가 돌리고 있을 때)
 # 6) 설정 맞대기: apt-guard의 GUARD_OWNED가 꾸러미 목록과 같고, 이미지에만 덮는 파일은 apt-guard가 지켜 본다
 # root가 아니어도 돈다(다른 루트에 까는 시험이라 --force-not-root). 필요한 것: dpkg-dev(dpkg-shlibdeps), git, python3.
 # 사용법: tools/package/test.sh
+#   REAL_CARGO_ABOUT=<cargo-about 실행 파일>이면 진짜 작업 공간에서 진짜 cargo·cargo-about으로 고지 재료를 뽑아 보는
+#   검사를 더한다(크레이트 소스를 받으니 네트워크가 필요하고 1분 안팎 걸린다)
 # shellcheck disable=SC2016,SC2034 # check의 조건은 작은따옴표 글을 eval로 풀고, 그 안에서 읽는 값은 안 쓰는 것처럼 보인다
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -55,9 +59,15 @@ mkelf() { { cat "$true_elf"; printf '\n%s\n' "$2"; } >"$1" && chmod 0755 "$1"; }
 # cargo 대역: stage.sh의 rust=( ) 표에 적힌 산출물을 ELF로 만든다. STUB_TAG가 바뀌면 내용도 바뀐다(올리기 시험)
 mapfile -t bins < <(sed -n '/^rust=(/,/^)/p' "$fake/tools/image/stage.sh" | awk '$1 !~ /^(#|rust=|\))/ { print $1 }')
 mkdir -p "$work/bin"
+# 바뀐 곳(2026-12-11): 외부 크레이트 고지(licenses.py collect)가 부르는 metadata는 $work/metadata.json(FAKE_METADATA로
+# 바꾼다)을 내고, fetch는 받은 표시($work/fetched)만 남긴다
 cat >"$work/bin/cargo" <<EOF
 #!/bin/bash
 set -e
+case \${1:-} in
+metadata) cat "\${FAKE_METADATA:-$work/metadata.json}"; exit ;;
+fetch) touch "$work/fetched"; exit ;;
+esac
 mkdir -p "\$CARGO_TARGET_DIR/release"
 for n in ${bins[*]}; do
 	{ cat "$true_elf"; printf '\n%s %s\n' "\$n" "\${STUB_TAG:-1}"; } >"\$CARGO_TARGET_DIR/release/\$n"
@@ -109,9 +119,56 @@ g commit -q -m one
 base=$(sed -n '/^\[workspace\.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' "$fake/Cargo.toml")
 sha() { g rev-parse --short=12 HEAD; }
 
+# cargo metadata 대역(바뀐 곳, 2026-12-11): 산출물마다 크레이트 하나. bunt-lock·buntd-setup은 bunt-greeter 크레이트의 bin이고
+# (한 크레이트의 산출물 여럿), PAM 모듈은 cdylib이다(이름의 -는 산출물에서 _). 산출물을 남기지 않는 lib 대상도 섞는다
+python3 - "$work/metadata.json" "$work/crates" "${bins[@]}" <<'PY'
+import json, sys
+out, root, bins = sys.argv[1], sys.argv[2], sys.argv[3:]
+pkgs = {}
+for b in bins:
+    if b in ("bunt-lock", "buntd-setup"):
+        crate, target = "bunt-greeter", {"name": b, "kind": ["bin"]}
+    elif b.endswith(".so"):
+        crate, target = "pam-buntos-face", {"name": "pam-buntos-face", "kind": ["cdylib"]}
+    else:
+        crate, target = b, {"name": b, "kind": ["bin"]}
+    pkgs.setdefault(crate, []).append(target)
+meta = {"packages": [{"name": c, "manifest_path": f"{root}/{c}/Cargo.toml",
+                      "targets": t + [{"name": c.replace("-", "_"), "kind": ["lib"]}]} for c, t in sorted(pkgs.items())]}
+json.dump(meta, open(out, "w"))
+PY
+# cargo-about 대역: 판을 알리고(FAKE_ABOUT_VERSION으로 바꾼다), generate는 고정한 선택이 다 있어야 하고 cargo fetch가 먼저
+# 돌았어야 한다(--frozen은 크레이트를 받지 않는다). 크레이트마다 모두가 쓰는 shared·shared-b(한 MIT 원문)와 그 크레이트만
+# 쓰는 dep-<크레이트>(Apache-2.0)를 낸다. ABOUT_FAIL이 있으면 라이선스를 정하지 못한 것처럼 실패한다. 부른 -m은 about.log에
+about_version=$(sed -n 's/^about_version=//p' "$fake/tools/image/stage.sh")
+cat >"$work/bin/cargo-about" <<EOF
+#!/bin/bash
+set -e
+if [[ \$1 == --version ]]; then echo "cargo-about \${FAKE_ABOUT_VERSION:-$about_version}"; exit; fi
+args=" \$* "
+for want in " generate " " --format json " " --frozen " " --fail " " -c $fake/tools/package/about.toml "; do
+	[[ \$args == *"\$want"* ]] || { echo "cargo-about 대역: '\$want'이 없다" >&2; exit 2; }
+done
+[[ -e $work/fetched ]] || { echo "cargo-about 대역: 크레이트를 받지 않았다(cargo fetch)" >&2; exit 3; }
+[[ -z \${ABOUT_FAIL:-} ]] || { echo "error: failed to satisfy license requirements" >&2; exit 1; }
+m=\${args##* -m }
+m=\${m%% *}
+echo "\$m" >>"$work/about.log"
+c=\$(basename "\$(dirname "\$m")")
+shared='{"name": "MIT License", "id": "MIT", "text": "MIT shared text", "source_path": null, "used_by": [{"crate": {"name": "shared", "version": "1.0.0"}, "path": null}, {"crate": {"name": "shared-b", "version": "2.0.0"}, "path": null}]}'
+own='{"name": "Apache License 2.0", "id": "Apache-2.0", "text": "Apache text of '\$c'", "source_path": null, "used_by": [{"crate": {"name": "dep-'\$c'", "version": "0.1.0"}, "path": null}]}'
+echo '{"overview": [], "crates": [], "licenses": ['"\$shared"', '"\$own"']}'
+EOF
+chmod +x "$work/bin/cargo-about"
+
+# stage [<트리> <의존성 트리>]: 대역 빌드로 진짜 stage.sh를 돌린다. 고지는 PATH의 cargo(대역)와 cargo-about 대역으로
+# 뽑는다(바뀐 곳, 2026-12-11)
 stage() {
-	BUNTOS_BUILD_DIR=$work/build CARGO_TARGET_DIR=$work/target BUNTOS_CARGO=$work/bin/cargo BUNTOS_COMMIT=test \
-		BUNTOS_SHLIBDEPS_EXEC='' "$fake/tools/image/stage.sh" "$work/stage" "$work/shlibs" >"$work/stage.out" 2>&1 ||
+	local st=${1:-$work/stage} sh=${2:-$work/shlibs}
+	rm -f "$work/fetched" "$work/about.log"
+	PATH=$work/bin:$PATH BUNTOS_CARGO_ABOUT=$work/bin/cargo-about \
+		BUNTOS_BUILD_DIR=$work/build CARGO_TARGET_DIR=$work/target BUNTOS_CARGO=$work/bin/cargo BUNTOS_COMMIT=test \
+		BUNTOS_SHLIBDEPS_EXEC='' "$fake/tools/image/stage.sh" "$st" "$sh" >"$work/stage.out" 2>&1 ||
 		{ cat "$work/stage.out"; return 1; }
 }
 pkgbuild() { "$fake/tools/package/build.sh" --stage "$work/stage" --shlibs "$work/shlibs" --arch "$arch" "$@"; }
@@ -123,6 +180,16 @@ echo "== 만들기"
 check "stage.sh가 대역 빌드로 끝난다" 'stage'
 check "의존성을 이 컴퓨터의 dpkg-shlibdeps로 쟀다(cargo 산출물마다 libc6)" \
 	'[[ $(find "$work/shlibs" -name "*.shlibs" | wc -l) == $((${#bins[@]} + 2)) ]] && grep -q "^libc6 (>= " "$work/shlibs/usr/bin/bunt-comp.shlibs"'
+check "외부 크레이트 고지 재료가 ELF마다 있고, foot·얼굴 엔진(C·C++)은 빈 목록이다" \
+	'[[ $(find "$work/shlibs" -name "*.licenses.json" | wc -l) == $((${#bins[@]} + 2)) ]] &&
+	 [[ $(cat "$work/shlibs/usr/bin/foot.licenses.json") == "{\"licenses\": []}" &&
+	    $(cat "$work/shlibs/usr/libexec/buntos/buntos-face-engine.licenses.json") == "{\"licenses\": []}" ]]'
+check "cargo-about은 cargo fetch 뒤에 크레이트마다 한 번(산출물이 셋인 bunt-greeter도 한 번)" \
+	'[[ $(wc -l <"$work/about.log") == $((${#bins[@]} - 2)) && -z $(sort "$work/about.log" | uniq -d) ]]'
+check "한 크레이트의 산출물은 같은 재료, cdylib은 lib<이름>.so로 맞춘다" \
+	'cmp -s "$work/shlibs/usr/bin/bunt-lock.licenses.json" "$work/shlibs/usr/bin/bunt-greeter.licenses.json" &&
+	 grep -q "dep-bunt-greeter 0.1.0" "$work/shlibs/usr/libexec/buntos/buntd-setup.licenses.json" &&
+	 grep -q "dep-pam-buntos-face 0.1.0" "$work/shlibs/usr/lib/$(uname -m)-linux-gnu/security/pam_buntos_face.so.licenses.json"'
 pkgbuild --out "$work/out1" --image-only "$work/io1" >"$work/build.out" 2>&1 || { cat "$work/build.out"; exit 1; }
 ver=$base+r1.g$(sha)
 names=(buntos-agent buntos-desktop buntos-face buntos-foot)
@@ -133,9 +200,12 @@ deb() { echo "$work/out1/${1}_${ver}_$arch.deb"; }
 # out1에 든 foot(아래에서 새 판을 모으면 stage의 것은 바뀐다)
 cp "$work/stage/usr/bin/foot" "$work/foot.v1"
 
-# 모은 파일 = 꾸러미 넷(문서 copyright 빼고) + 이미지에만 덮는 것, 겹침 없이
+# 모은 파일 = 꾸러미 넷(build.sh가 얹는 문서 copyright·THIRD-PARTY-LICENSES 빼고) + 이미지에만 덮는 것, 겹침 없이.
+# 바뀐 곳(2026-12-11): 외부 크레이트 고지도 문서로 뺀다
 (cd "$work/stage" && find . \( -type f -o -type l \) -printf '/%P\n' | sort) >"$work/staged"
-for n in "${names[@]}"; do deb_files "$(deb "$n")" | grep -vx "/usr/share/doc/$n/copyright" >"$work/files.$n"; done
+for n in "${names[@]}"; do
+	deb_files "$(deb "$n")" | grep -vxE "/usr/share/doc/$n/(copyright|THIRD-PARTY-LICENSES)" >"$work/files.$n"
+done
 (cd "$work/io1" && find . -type f -printf '/%P\n' | sort) >"$work/files.image-only"
 check "모은 파일이 꾸러미와 이미지 트리에 빠짐없이 한 번씩 든다" \
 	'cmp -s "$work/staged" <(sort "$work"/files.*) && [[ -z $(sort "$work"/files.* | uniq -d) ]]'
@@ -185,7 +255,8 @@ check "desktop의 /etc/buntos/greeter.toml과 face의 /etc/pam.d/buntos-face가 
 	 ctrl buntos-face && grep -qx /etc/pam.d/buntos-face "$work/ctrl/conffiles"'
 check "md5sums가 파일마다 한 줄이고 맞다" \
 	'for n in "${names[@]}"; do ctrl "$n"; rm -rf "$work/x"; mkdir "$work/x"; dpkg-deb -x "$(deb "$n")" "$work/x";
-	   [[ $(wc -l <"$work/ctrl/md5sums") == $(($(wc -l <"$work/files.$n") + 1)) ]] && (cd "$work/x" && md5sum --quiet -c "$work/ctrl/md5sums") || return 1; done'
+	   docs=$(find "$work/x/usr/share/doc/$n" -type f | wc -l);
+	   [[ $(wc -l <"$work/ctrl/md5sums") == $(($(wc -l <"$work/files.$n") + docs)) ]] && (cd "$work/x" && md5sum --quiet -c "$work/ctrl/md5sums") || return 1; done'
 check "꾸러미 스크립트: foot은 preinst·postrm, desktop·face는 postinst·postrm, agent는 없다(0755)" \
 	'ctrl buntos-foot && [[ -x $work/ctrl/preinst && -x $work/ctrl/postrm && ! -e $work/ctrl/postinst ]] &&
 	 ctrl buntos-desktop && [[ -x $work/ctrl/postinst && -x $work/ctrl/postrm ]] && ctrl buntos-face && [[ -x $work/ctrl/postinst ]] &&
@@ -207,6 +278,24 @@ copyright_globs_hit() {
 	done
 }
 check "copyright의 Files: 글롭마다 꾸러미에 맞는 파일이 있다" 'copyright_globs_hit'
+# 외부 크레이트 고지(바뀐 곳, 2026-12-11)
+notice() { dpkg-deb --fsys-tarfile "$(deb "$1")" | tar -xO "./usr/share/doc/$1/THIRD-PARTY-LICENSES"; }
+check "Rust 프로그램이 든 꾸러미 셋에 THIRD-PARTY-LICENSES(0644)가 있고 foot에는 없다" \
+	'for n in buntos-desktop buntos-agent buntos-face; do grep -q "^-rw-r--r-- .* ./usr/share/doc/$n/THIRD-PARTY-LICENSES$" "$work/list" || return 1; done &&
+	 ! grep -q "/usr/share/doc/buntos-foot/THIRD-PARTY-LICENSES" "$work/list"'
+check "같은 원문은 꾸러미에 한 번, 그 크레이트들은 모두(desktop: 크레이트 다섯과 shared·shared-b)" \
+	'notice buntos-desktop >"$work/n.desktop" &&
+	 [[ $(grep -c "^MIT shared text$" "$work/n.desktop") == 1 && $(grep -o "shared 1\.0\.0" "$work/n.desktop" | wc -l) == 1 &&
+	    $(grep -o "shared-b 2\.0\.0" "$work/n.desktop" | wc -l) == 1 &&
+	    $(grep -c "^Apache text of bunt-greeter$" "$work/n.desktop") == 1 ]] &&
+	 for c in bunt-comp bunt-shell bunt-settings bunt-packages bunt-greeter; do grep -q "dep-$c 0\.1\.0" "$work/n.desktop" || return 1; done &&
+	 [[ $(grep -c "^Apache text of " "$work/n.desktop") == 5 ]]'
+check "agent·face의 고지는 그 꾸러미 프로그램의 크레이트만" \
+	'notice buntos-agent >"$work/n.agent" && notice buntos-face >"$work/n.face" &&
+	 [[ $(grep -o "dep-[a-z-]* " "$work/n.agent" | LC_ALL=C sort | tr -d "\n") == "dep-bunt dep-bunt-access-helper dep-buntd-agent " ]] &&
+	 [[ $(grep -o "dep-[a-z-]* " "$work/n.face" | LC_ALL=C sort | tr -d "\n") == "dep-buntos-faced dep-pam-buntos-face " ]]'
+check "copyright가 고지를 가리킨다(Rust 프로그램이 든 꾸러미)" \
+	'for n in buntos-desktop buntos-agent buntos-face; do grep -q "THIRD-PARTY-LICENSES next to this file" "$fake/tools/package/$n/copyright" || return 1; done'
 
 echo "== 같은 입력이면 같은 .deb"
 pkgbuild --out "$work/out2" --image-only "$work/io2" >/dev/null 2>&1
@@ -277,6 +366,29 @@ rm "$work/shlibs.x/usr/bin/foot.shlibs"
 check "의존성(.shlibs)이 없는 ELF" \
 	'fails "/usr/bin/foot의 의존성" "$fake/tools/package/build.sh" --stage "$work/stage" --shlibs "$work/shlibs.x" --arch "$arch" --out "$work/v" --image-only "$work/vio"'
 restore
+# 바뀐 곳(2026-12-11): 외부 크레이트 고지 재료
+cp -a "$work/shlibs" "$work/shlibs.x"
+rm "$work/shlibs.x/usr/bin/foot.licenses.json"
+check "고지 재료(.licenses.json)가 없는 ELF(외부 크레이트가 없는 foot도)" \
+	'fails "/usr/bin/foot의 라이선스 고지 재료" "$fake/tools/package/build.sh" --stage "$work/stage" --shlibs "$work/shlibs.x" --arch "$arch" --out "$work/v" --image-only "$work/vio"'
+restore
+cp -a "$work/shlibs" "$work/shlibs.x"
+echo '{"licenses": [{"id": "MIT", "name": "MIT License", "text": "x", "crates": []}]}' >"$work/shlibs.x/usr/bin/bunt.licenses.json"
+check "고지 재료의 꼴이 다르면(크레이트 없는 원문) 멈춘다" \
+	'fails "bunt.licenses.json를 읽지 못했다" "$fake/tools/package/build.sh" --stage "$work/stage" --shlibs "$work/shlibs.x" --arch "$arch" --out "$work/v" --image-only "$work/vio"'
+restore
+check "cargo-about이 라이선스를 정하지 못하면(accepted 밖) stage.sh가 멈춘다" \
+	'! ABOUT_FAIL=1 stage "$work/stage.f" "$work/shlibs.f" >/dev/null && grep -q "failed to satisfy license requirements" "$work/stage.out"'
+check "고정한 판이 아닌 cargo-about은 쓰지 않는다" \
+	'! FAKE_ABOUT_VERSION=0.0.1 stage "$work/stage.f" "$work/shlibs.f" >/dev/null && grep -q "cargo-about $about_version이 아니다" "$work/stage.out"'
+lic() { python3 -I "$fake/tools/package/licenses.py" collect --repo "$fake" --cargo "$work/bin/cargo" --cargo-about "$work/bin/cargo-about" \
+	--config "$fake/tools/package/about.toml" --out "$work/lx" "$@"; }
+check "어느 크레이트도 만들지 않는 산출물은 멈춘다" 'fails "하나로 정하지 못했다" lic bunt-nothere /usr/bin/bunt-nothere'
+python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); m["packages"].append({"name": "twin", "manifest_path": "/x/twin/Cargo.toml", "targets": [{"name": "bunt", "kind": ["bin"]}]}); json.dump(m, open(sys.argv[2], "w"))' \
+	"$work/metadata.json" "$work/metadata.twin.json"
+check "두 크레이트가 같은 이름의 산출물을 만들면 멈춘다" 'FAKE_METADATA=$work/metadata.twin.json fails "하나로 정하지 못했다" lic bunt /usr/bin/bunt'
+check "이미지 안 경로가 절대 경로가 아니거나 ..가 들면 멈춘다" \
+	'fails "경로가 이상하다" lic bunt usr/bin/bunt && fails "경로가 이상하다" lic bunt /usr/../bunt'
 check "이미지에만 덮는 파일이 있는데 --image-only가 없다" 'fails "--image-only가 없다" pkgbuild --out "$work/v"'
 mkdir -p "$work/empty"
 check "빈 트리" 'fails "파일이 없다" "$fake/tools/package/build.sh" --stage "$work/empty" --shlibs "$work/shlibs" --arch "$arch" --out "$work/v"'
@@ -400,6 +512,21 @@ dpkg-divert --root="$r" --quiet --package other --rename --divert /usr/bin/foot.
 dpkgr -i "$(deb buntos-foot)"
 check "다른 꾸러미가 /usr/bin/foot을 돌리고 있으면 깔지 않는다" \
 	'[[ $rc != 0 && $(owner) == other ]] && grep -q "이미 other 꾸러미가" "$work/dpkg.out" && grep -qx "debian foot 1" "$r/usr/bin/foot.other"'
+
+echo "== 진짜 작업 공간의 외부 크레이트 고지(REAL_CARGO_ABOUT)"
+if [[ -n ${REAL_CARGO_ABOUT:-} ]]; then
+	mapfile -t real < <(sed -n '/^rust=(/,/^)/p' "$repo/tools/image/stage.sh" | awk '$1 !~ /^(#|rust=|\))/ { print $1; print $2 }' |
+		sed "s|^\"/usr/lib/\$host-linux-gnu|/usr/lib/$(uname -m)-linux-gnu|; s|\"$||")
+	check "진짜 cargo·cargo-about으로 산출물마다 재료를 뽑는다(accepted 밖 라이선스 없음)" \
+		'python3 -I "$repo/tools/package/licenses.py" collect --repo "$repo" --cargo "$(command -v cargo)" --cargo-about "$REAL_CARGO_ABOUT" \
+		   --config "$repo/tools/package/about.toml" --out "$work/real" "${real[@]}" 2>"$work/real.err" || { cat "$work/real.err"; false; }'
+	check "Rust 산출물마다 외부 크레이트가 있고, 컴포지터에는 third_party의 smithay가 든다" \
+		'[[ $(find "$work/real" -name "*.licenses.json" | wc -l) == $((${#real[@]} / 2)) ]] &&
+		 for f in $(find "$work/real" -name "*.licenses.json"); do grep -q "\"crates\": \[\"" "$f" || return 1; done &&
+		 grep -q "\"smithay 0\." "$work/real/usr/bin/bunt-comp.licenses.json"'
+else
+	echo "  건너뜀(REAL_CARGO_ABOUT 없음)"
+fi
 
 echo "== 설정 맞대기"
 conf=$repo/image/mkosi.extra/etc/buntos/apt-guard.conf

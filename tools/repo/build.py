@@ -15,7 +15,9 @@
 tools/repo/publish.sh가 맥의 gh로 한다.
 - 지난 색인은 믿지 않고 확인한다: InRelease 서명을 --keyring으로 보고(gpgv, SHA-256 이상), 서명된 Release의 해시로
   Packages를 확인한 것만 이어 낸다. 이어 내는 꾸러미의 내용 확인은 기기의 apt가 Packages의 SHA256으로 한다
-- 새 꾸러미: 이름은 buntos-*, 판에 에포크·dirty·shallow·~가 없어야 한다(~는 GitHub가 자산 이름에서 .로 바꾼다). 같은 이름·판·아키텍처인데 바이트가 다르면,
+- 새 꾸러미: 이름은 buntos-*, 판에 에포크·dirty·shallow·~가 없어야 한다(~는 GitHub가 자산 이름에서 .로 바꾼다).
+  Rust 프로그램이 든 자체 컴포넌트 꾸러미(buntos-desktop·agent·face)는 외부 크레이트 라이선스 고지
+  (/usr/share/doc/<꾸러미>/THIRD-PARTY-LICENSES)가 있어야 한다. 같은 이름·판·아키텍처인데 바이트가 다르면,
   또는 같은 갈래(이름 끝의 -<숫자>를 뗀 이름. 커널 꾸러미 buntos-tb375fc-kernel-<n>이 한 갈래)에서 이미 낸 판보다
   낮으면 멈춘다
 - 같은 판 묶음: buntos-* 꾸러미에 (= 판)으로 기대면 그 판이 이번 것이나 지난 색인에 있어야 한다(넷 중 하나만 내는
@@ -64,6 +66,10 @@ VERSION_RE = re.compile(r"^[0-9][A-Za-z0-9.+~-]*$")
 TAG_RE = re.compile(r"^pkg-[0-9]{8}-[0-9]{6}$")
 FILENAME_RE = re.compile(r"^(pkg-[0-9]{8}-[0-9]{6})/([^/]+)$")
 DIGEST_FIELD = "Buntos-Content"
+# Rust 프로그램이 외부 크레이트를 안에 담는 자체 컴포넌트 꾸러미(tools/package). 그 라이선스 고지(tools/package/licenses.py)
+# 가 없으면 내지 않는다. 고지는 2026-12-11에 넣었다. 그 전 커밋으로 만든 꾸러미를 실수로 내지 않게 막는다
+NOTICE_PACKAGES = ("buntos-desktop", "buntos-agent", "buntos-face")
+NOTICE_FILE = "usr/share/doc/{}/THIRD-PARTY-LICENSES"
 # Release 자산은 하나가 2 GiB 미만이어야 한다(GitHub). 여유를 둔다
 FILE_LIMIT = 2 * 1024**3 - 64 * 1024**2
 # gpgv 상태의 해시 알고리즘 번호(RFC 9580): SHA-256, SHA-384, SHA-512. SHA-1(2)은 apt도 거부한다
@@ -335,6 +341,23 @@ def check_new(e):
         die(f"{e.path}: {e.size} 바이트라 GitHub Release 자산 한도에 걸린다")
 
 
+def check_notice(e):
+    if e.name not in NOTICE_PACKAGES:
+        return
+    want = NOTICE_FILE.format(e.name)
+    found = False
+    p = subprocess.Popen(["dpkg-deb", "--fsys-tarfile", e.path], stdout=subprocess.PIPE)
+    with tarfile.open(fileobj=p.stdout, mode="r|") as tf:
+        for m in tf:
+            name = m.name[2:] if m.name.startswith("./") else m.name
+            if name == want and m.isfile() and m.size > 0:
+                found = True
+    if p.wait() != 0:
+        die(f"dpkg-deb --fsys-tarfile {e.path} 실패")
+    if not found:
+        die(f"{e.path}: 외부 크레이트 라이선스 고지(/{want})가 없다. 2026-12-11 이후 커밋의 tools/package/build.sh로 다시 만든다")
+
+
 def candidates(pool, name, arch):
     for d in pool:
         if d.arch != "all" and arch != "all" and d.arch != arch:
@@ -512,6 +535,7 @@ def build(a, out, now, work):
     for path in a.debs:
         e = read_deb(path)
         check_new(e)
+        check_notice(e)
         if e.key in seen:
             if seen[e.key].sha256 != e.sha256:
                 die(f"{e.label}가 두 번 주어졌고 바이트가 다르다")

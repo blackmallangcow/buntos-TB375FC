@@ -87,7 +87,7 @@ mkdir -p .handoff/apt
 tools/repo/build.py --out "$out" --previous github <꾸러미 .deb…>
 ```
 
-- 꾸러미는 `tools/package/build.sh`의 출력(이미지 빌드에서는 `$BUNTOS_BUILD_DIR/<보드>/debs/`)과 커널 꾸러미(`kernel/tb375fc/package.sh`의 출력)다.
+- 꾸러미는 `tools/package/build.sh`의 출력(이미지 빌드에서는 `$BUNTOS_BUILD_DIR/<보드>/debs/`)과 커널 꾸러미(`kernel/tb375fc/package.sh`의 출력)다. Rust 프로그램이 든 자체 컴포넌트 꾸러미(`buntos-desktop`·`buntos-agent`·`buntos-face`)에는 담은 외부 크레이트의 라이선스 고지(`/usr/share/doc/<꾸러미>/THIRD-PARTY-LICENSES`)가 있어야 하고, 없으면 `build.py`가 받지 않는다. 고지는 2026-12-11에 넣었으니 그 전 커밋으로 만든 꾸러미는 다시 만든다.
 - `--previous github`은 지금 올라 있는 색인(`apt` Release의 `InRelease`, `Packages`)을 받아 저장소의 공개 키로 확인하고 이어 낸다. 처음 발행만 `--previous -`다.
 - 네 꾸러미는 같은 판(`= 판`)으로 서로 기대므로 함께 준다. 하나라도 빠지면 멈춘다. 네 꾸러미의 내용(판 글자와 파일 시각을 뺀 것)이 지난 판과 모두 같으면 내지 않고 3으로 끝난다.
 - `+dirty`·`+shallow` 판, `~`가 든 판(GitHub Release가 자산 이름의 `~`를 `.`로 바꿔 apt가 받지 못한다. `+`는 그대로다), 이미 낸 판보다 낮은 판, 이미 낸 판과 이름·판이 같은데 바이트가 다른 꾸러미는 받지 않는다.

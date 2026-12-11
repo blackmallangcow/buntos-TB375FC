@@ -12,7 +12,7 @@
 #    지난 Valid-Until 거부, 평평한 저장소 경고 없음
 # 4) 이어 내기: 지난 색인 확인(다른 키, SHA-1 서명, 고친 Packages, 이상한 Filename, 다른 저장소), 바뀐 것 없으면 안 냄(3), --refresh,
 #    갈래마다 세 판과 지울 꾸러미 Release, 커널 갈래와 메타 꾸러미, 같은 판 다른 바이트, 낮은 판, 같은 판 묶음 빠짐,
-#    dirty·shallow·에포크·~·이름·아키텍처 거부
+#    dirty·shallow·에포크·~·이름·아키텍처 거부, 외부 크레이트 고지가 없는 자체 컴포넌트 꾸러미 거부
 # 5) 올리기: 차례(초안 → 자산 맞대기 → 공개 → 색인, InRelease 맨 끝 → 옛 Release 지우기), 그 사이 다른 발행, 묻기,
 #    올리기 전 확인(고친 꾸러미, 목록 밖 파일, 다른 키), GitHub가 자산 이름을 바꾸면 초안을 지우고 멈춤, 태그 커밋,
 #    중간에 멈춘 발행 이어 가기(--resume), immutable releases(켜져 있거나 못 읽으면 색인 Release를 만들지 않음, 잠긴
@@ -202,11 +202,22 @@ newgh "$FAKE_GH"
 # 대역 꾸러미
 debs=$work/debs
 mkdir -p "$debs"
-mkdeb() { # mkdeb <이름> <판> <아키텍처> <내용> [Depends]
+# mkdeb <이름> <판> <아키텍처> <내용> [Depends]. NO_NOTICE가 있으면 외부 크레이트 고지를 넣지 않고, NOTICE_DIR(고지를 둘
+# 문서 폴더 이름, 기본은 그 꾸러미)·NOTICE_TEXT(고지 내용, 빈 글이면 빈 파일)로 고지를 바꾼다
+mkdeb() {
 	local d=$work/pkg/$1-$2-$3
 	rm -rf "$d"
 	mkdir -p "$d/DEBIAN" "$d/usr/share/buntos-test"
 	printf '%s\n' "$4" >"$d/usr/share/buntos-test/$1"
+	# Rust 프로그램이 든 자체 컴포넌트 꾸러미에는 tools/package/build.sh처럼 외부 크레이트 고지를 넣는다
+	case $1 in
+	buntos-desktop | buntos-agent | buntos-face)
+		if [[ -z ${NO_NOTICE:-} ]]; then
+			mkdir -p "$d/usr/share/doc/${NOTICE_DIR:-$1}"
+			printf '%s' "${NOTICE_TEXT-Third-party Rust crates in $1}" >"$d/usr/share/doc/${NOTICE_DIR:-$1}/THIRD-PARTY-LICENSES"
+		fi
+		;;
+	esac
 	touch -d "@$((now - RANDOM))" "$d/usr/share/buntos-test/$1" # 시각은 내용 비교에 들지 않아야 한다
 	{
 		printf 'Package: %s\nVersion: %s\nArchitecture: %s\n' "$1" "$2" "$3"
@@ -390,6 +401,11 @@ check "dirty 판은 내지 않는다" 'fails "커밋하지 않은" build --out "
 check "shallow 판은 내지 않는다" 'fails "얕은 클론" build --out "$work/x8" --previous - "$(mkdeb buntos-x 1.0+r0.gabc+shallow arm64 d)"'
 check "에포크는 받지 않는다" 'fails "에포크" build --out "$work/x8" --previous - "$(mkdeb buntos-x 1:1.0 arm64 d)"'
 check "~가 든 판은 받지 않는다(GitHub가 자산 이름의 ~를 바꾼다)" 'fails "~를 .로" build --out "$work/x8" --previous - "$(mkdeb buntos-x 1.0~rc1 arm64 d)"'
+check "외부 크레이트 고지가 없는 자체 컴포넌트 꾸러미(고지를 넣기 전 커밋)는 받지 않는다" \
+	'fails "라이선스 고지" build --out "$work/x8" --previous - "$(NO_NOTICE=1 mkdeb buntos-face 1.0+r1.gabc arm64 d)"'
+check "고지가 다른 꾸러미의 문서 폴더에 있거나 비었어도 받지 않는다" \
+	'fails "라이선스 고지" build --out "$work/x8" --previous - "$(NOTICE_DIR=buntos-agent mkdeb buntos-face 1.0+r1.gabc arm64 d)" &&
+	 fails "라이선스 고지" build --out "$work/x8" --previous - "$(NOTICE_TEXT="" mkdeb buntos-face 1.0+r1.gabc arm64 d)"'
 check "buntos-* 아닌 이름은 받지 않는다" 'fails "buntos-*가 아니다" build --out "$work/x8" --previous - "$(mkdeb libc6 9 arm64 d)"'
 check "다른 아키텍처는 받지 않는다" 'fails "이 저장소에 없다" build --out "$work/x8" --previous - "$(mkdeb buntos-x 1 i386 d)"'
 # 커널: 이름마다 다른 갈래(buntos-tb375fc-kernel-<n>)와 메타 꾸러미

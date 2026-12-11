@@ -2,7 +2,9 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: buntOS
 Comment: Built from the buntOS source tree (tools/package/build.sh). The
  corresponding source of each package version is the commit named in its
- version (+r<count>.g<commit>).
+ version (+r<count>.g<commit>). The Rust programs also include
+ third-party crates; their copyright notices and licenses are in
+ THIRD-PARTY-LICENSES next to this file.
 
 Files: *
 Copyright: 2026 buntOS contributors

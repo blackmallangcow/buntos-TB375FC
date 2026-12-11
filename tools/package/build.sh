@@ -10,6 +10,9 @@
 # - 의존성: ELF마다 <의존성 트리>/<경로>.shlibs(stage.sh가 그 바이너리를 빌드한 환경에서 잰 dpkg-shlibdeps 값)를 합친다.
 #   같은 꾸러미는 가장 높은 판 조건 하나로 줄인다. control의 Depends도 더하고, @VERSION@은 이번 판이다(꾸러미끼리는
 #   같은 판으로 기대어 함께 올라간다)
+# - 외부 크레이트 고지(바뀐 곳, 2026-12-11, 첫 apt 발행 전): ELF마다 <의존성 트리>/<경로>.licenses.json(stage.sh가
+#   cargo-about으로 뽑은 외부 Rust 크레이트와 라이선스 원문)이 있어야 하고, 꾸러미마다 합쳐
+#   /usr/share/doc/<꾸러미>/THIRD-PARTY-LICENSES로 넣는다(같은 원문은 한 번). 외부 크레이트가 없으면(foot) 넣지 않는다
 # - 판: <작업 공간 판>+r<HEAD까지의 커밋 수>.g<커밋>. main에서 커밋 수는 줄지 않으니 apt가 늘 새 판으로 본다. 바뀐
 #   파일이 있으면 +dirty, 얕은 클론(CI)이면 커밋 수를 셀 수 없어 r0에 +shallow를 붙인다. 이 둘은 저장소에 내지 않는다.
 #   BUNTOS_PACKAGE_VERSION으로 바꿀 수 있다(git 정보 없는 트리)
@@ -43,7 +46,7 @@ done
 [[ -d $shlibs ]] || die "--shlibs가 디렉터리가 아니다: '$shlibs'"
 [[ -n $out ]] || die "--out이 없다"
 [[ $arch == arm64 || $arch == amd64 ]] || die "--arch는 arm64나 amd64다: '$arch'"
-for t in dpkg-deb dpkg md5sum; do
+for t in dpkg-deb dpkg md5sum python3; do
 	command -v "$t" >/dev/null || die "$t이 없다"
 done
 
@@ -159,11 +162,16 @@ for pkg in "${packages[@]}"; do
 	meta=$here/$pkg
 	# 라이브러리 의존성
 	deps=$(sed -n 's/^Depends: //p' "$meta/control" | sed "s/@VERSION@/$version/g")
+	licenses=()
 	while IFS= read -r -d '' f; do
 		is_elf "$f" || continue
 		rel=${f#"$root"}
 		[[ -f $shlibs$rel.shlibs ]] || die "$rel의 의존성($shlibs$rel.shlibs)이 없다(stage.sh가 재어 둔다)"
 		deps+=", $(head -n 1 "$shlibs$rel.shlibs")"
+		# 바뀐 곳(2026-12-11): 외부 크레이트 고지의 재료도 ELF마다 있어야 한다
+		[[ -f $shlibs$rel.licenses.json ]] ||
+			die "$rel의 라이선스 고지 재료($shlibs$rel.licenses.json)가 없다(stage.sh가 만들어 둔다)"
+		licenses+=("$shlibs$rel.licenses.json")
 	done < <(find "$root" -type f -print0 | LC_ALL=C sort -z)
 	deps=$(merge_depends <<<"$deps")
 
@@ -171,6 +179,12 @@ for pkg in "${packages[@]}"; do
 	mkdir -p "$pkgdir/DEBIAN"
 	cp -a "$root/." "$pkgdir/"
 	install -D -m 0644 "$meta/copyright" "$pkgdir/usr/share/doc/$pkg/copyright"
+	# 외부 Rust 크레이트의 라이선스 고지(바뀐 곳, 2026-12-11). 담은 외부 크레이트가 없으면 licenses.py가 파일을 만들지 않는다
+	if [[ ${#licenses[@]} -gt 0 ]]; then
+		python3 -I "$here/licenses.py" render --package "$pkg" \
+			--out "$pkgdir/usr/share/doc/$pkg/THIRD-PARTY-LICENSES" "${licenses[@]}" ||
+			die "$pkg의 라이선스 고지를 쓰지 못했다"
+	fi
 	# 권한: 실행 비트가 있던 파일은 0755, 나머지 0644, 폴더 0755. 고리는 그대로
 	find "$pkgdir" -path "$pkgdir/DEBIAN" -prune -o -type d -exec chmod 0755 {} +
 	while IFS= read -r -d '' f; do
