@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# tools/image/stage.sh가 모은 파일을 어느 꾸러미에 넣는지(설치기·복구 설계안 7.1a절, 2026-12-11).
+# 줄마다 "<꾸러미> <이미지 안 경로>". 경로에는 글롭(*, ?)을 쓸 수 있고 *는 /도 넘는다.
+# tools/package/build.sh는 모은 파일이 정확히 한 줄에만 맞아야 하고, 줄마다 맞는 파일이 하나는 있어야 꾸러미를 만든다.
+# 꾸러미 자리의 -는 꾸러미에 넣지 않고 이미지에만 덮는 파일이다. Debian 꾸러미가 같은 경로를 설정 파일(conffile)로 가져
+# 꾸러미로는 덮을 수 없다(dpkg가 두 꾸러미의 같은 파일을 받지 않는다). 그 꾸러미의 판 올리기는 --force-confold가 이것을
+# 남긴다. 이 둘을 일상 업데이트로 바꾸려면 greetd의 --config나 XDG 설정 경로로 옮긴다(설계안 7.1a절)
+
+# 데스크톱: 컴포지터, 셸, 시스템 설정, 패키지 매니저, 로그인·잠금 화면과 그 설정, 테마, 배경화면, 소리, 아이콘
+buntos-desktop /usr/bin/bunt-comp
+buntos-desktop /usr/bin/bunt-shell
+buntos-desktop /usr/bin/bunt-settings
+buntos-desktop /usr/bin/bunt-packages
+buntos-desktop /usr/bin/bunt-greeter
+buntos-desktop /usr/bin/bunt-lock
+buntos-desktop /usr/libexec/buntos/buntd-setup
+buntos-desktop /usr/libexec/buntos/greeter-session
+buntos-desktop /etc/buntos/greeter.toml
+buntos-desktop /usr/lib/systemd/system/buntd-setup.service
+buntos-desktop /usr/lib/systemd/system/buntos-account.service
+buntos-desktop /usr/lib/systemd/system/greetd.service.d/buntos.conf
+buntos-desktop /usr/lib/tmpfiles.d/bunt-greeter.conf
+buntos-desktop /usr/share/dbus-1/system-services/org.buntos.Setup1.service
+buntos-desktop /usr/share/dbus-1/system.d/org.buntos.Setup1.conf
+buntos-desktop /usr/share/applications/org.buntos.Settings.desktop
+buntos-desktop /usr/share/applications/org.buntos.PackageManager.desktop
+buntos-desktop /usr/share/glib-2.0/schemas/org.buntos.shell.gschema.xml
+buntos-desktop /usr/share/buntos/gtk-4.0/buntos.css
+buntos-desktop /usr/share/buntos/gtk-3.0/buntos.css
+buntos-desktop /usr/share/backgrounds/buntos/*.png
+buntos-desktop /usr/share/sounds/buntos/index.theme
+buntos-desktop /usr/share/sounds/buntos/stereo/*.wav
+buntos-desktop /usr/share/icons/hicolor/scalable/apps/*.svg
+- /etc/greetd/config.toml
+
+# AI 에이전트: 데몬, CLI, 사용자 유닛, 접근 정책 도우미와 그 polkit 동작
+buntos-agent /usr/bin/buntd-agent
+buntos-agent /usr/bin/bunt
+buntos-agent /usr/lib/systemd/user/buntd-agent.service
+buntos-agent /usr/lib/systemd/user/buntd-agent.socket
+buntos-agent /usr/libexec/buntos/bunt-access-helper
+buntos-agent /usr/share/polkit-1/actions/org.buntos.agent.access.policy
+
+# 얼굴 확인: 서비스, 엔진, 모델과 그 라이선스, PAM 모듈과 서비스(ADR-016)
+buntos-face /usr/libexec/buntos/buntos-faced
+buntos-face /usr/libexec/buntos/buntos-face-engine
+buntos-face /usr/share/buntos/face/models/*
+buntos-face /usr/lib/*-linux-gnu/security/pam_buntos_face.so
+buntos-face /etc/pam.d/buntos-face
+buntos-face /usr/lib/systemd/system/buntos-faced.service
+buntos-face /usr/share/dbus-1/system-services/org.buntos.Face1.service
+buntos-face /usr/share/dbus-1/system.d/org.buntos.Face1.conf
+
+# 터미널: Ctrl+C·Ctrl+V를 고친 foot(image/foot). Debian foot의 /usr/bin/foot을 돌린다(preinst)
+buntos-foot /usr/bin/foot
+- /etc/xdg/foot/foot.ini

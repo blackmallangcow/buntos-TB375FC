@@ -6,7 +6,7 @@
 # 38 MB라 저장소에 넣지 않는다. 받은 파일의 sha256이 아래 값과 다르면 멈춘다.
 # - face_detection_yunet_2023mar.onnx: YuNet 얼굴 찾기, MIT (LICENSE-yunet)
 # - face_recognition_sface_2021dec.onnx: SFace 얼굴 인식, Apache-2.0 (LICENSE-sface)
-# 이미지에는 tools/image/build.sh가 /usr/share/buntos/face/models에 넣는다.
+# 이미지에는 꾸러미 buntos-face(tools/package)가 /usr/share/buntos/face/models에 넣는다.
 # 사용법: face/engine/models.sh   (빌드 VM이나 CI)
 # 출력: $BUNTOS_BUILD_DIR/face-models. 마지막 줄에 그 경로를 낸다. 이미 받은 파일은 sha256이 맞으면 다시 받지 않는다
 set -euo pipefail

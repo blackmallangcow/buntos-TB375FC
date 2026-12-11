@@ -356,7 +356,7 @@ UI 툴킷을 성급히 확정하지 않는 이유: 접근성 트리 품질이 �
   - 터미널(앱 ID로 안다)에는 터미널의 단축키(⌘C → Ctrl+Shift+C 등)를 보낸다. 터미널은 Ctrl+글자를 제어 문자로 쓰기 때문이다.
     - 터미널의 Ctrl+C와 Ctrl+V는 컴포지터가 아니라 foot이 받는다. 이미지의 foot 설정(`image/foot/foot.ini` → `/etc/xdg/foot/foot.ini`)이 Ctrl+V를 붙여넣기로, Ctrl+C를 `clipboard-copy-or-cancel`로 묶는다. 이 바인딩은 고른 글이 있으면 복사하고(고른 표시는 남긴다), 없으면 키를 먹지 않아 foot이 여느 키처럼 보낸다(^C, kitty 키 프로토콜을 켠 프로그램에는 그 꼴로). 고른 글이 있는지는 터미널만 알므로 컴포지터가 하지 않는다.
     - 고른 표시를 지우지 않는 까닭: 입력기(fcitx5, input-method-v2)를 거치면 키 되풀이가 처음 누른 시각을 단 뗌+누름 쌍으로 와서 foot이 새 누름과 가르지 못한다. 복사한 뒤 지우면 복사하며 누르고 있는 동안 다음 누름이 인터럽트가 된다. 글을 치거나 다른 곳을 누르면 foot이 고른 표시를 지우므로 그 뒤의 Ctrl+C는 인터럽트다.
-    - 이 바인딩은 foot에 없다(foot의 복사 바인딩은 고른 글이 없어도 키를 먹는다). 그래서 패치(`image/foot/0001-*.patch`)를 붙여 이미지 스냅숏의 Debian 소스를 그대로 빌드한다(`image/foot/build.sh`, 컨테이너에서. Debian의 빌드 옵션과 시험이 돈다). `tools/image/build.sh`가 자체 컴포넌트와 함께 `/usr/bin/foot`에 덮고, apt-guard가 그 경로를 돌린다(5.5절). 업스트림에 같은 요청이 열려 있다(https://codeberg.org/dnkl/foot/issues/1333, 기본으로 묶지 않으면 받을 수 있다는 관리자의 답). 들어오면 패치를 지운다.
+    - 이 바인딩은 foot에 없다(foot의 복사 바인딩은 고른 글이 없어도 키를 먹는다). 그래서 패치(`image/foot/0001-*.patch`)를 붙여 이미지 스냅숏의 Debian 소스를 그대로 빌드한다(`image/foot/build.sh`, 컨테이너에서. Debian의 빌드 옵션과 시험이 돈다). `tools/image/build.sh`가 자체 컴포넌트와 함께 꾸러미 `buntos-foot`으로 만들어 깔고, 그 꾸러미가 Debian foot의 `/usr/bin/foot`을 `/usr/bin/foot.dpkg-dist`로 돌린다(`dpkg-divert --package`, 10장의 패키지 형식. 2026-12-11 전에는 이미지가 덮고 apt-guard가 지역 돌리기를 걸었고, 그 돌리기는 꾸러미가 넘겨받는다). 업스트림에 같은 요청이 열려 있다(https://codeberg.org/dnkl/foot/issues/1333, 기본으로 묶지 않으면 받을 수 있다는 관리자의 답). 들어오면 패치를 지운다.
   - 텍스트 편집 키(⌘←, ⌥⌫ 등)는 포커스를 가진 앱이 글 입력(text-input-v3)을 켰을 때만 옮긴다. 켜지 않았으면 앱이 그대로 받는다(⌥←는 뒤로).
   - 앱은 옮긴 키를 한 번 눌렀다 뗀 것으로 받으므로, 누르고 있는 동안의 되풀이는 컴포지터가 키 반복 설정대로 한다.
 - 컴포지터가 직접 하는 단축키: 앱·윈도우 전환(⌘⇥, ⌘\`), 앱 종료(⌘Q: 앱의 창을 모두 닫는다), 최소화와 가리기(⌘M, ⌘H, ⌥⌘H), 전체 화면(⌃⌘F), 스크린샷(⇧⌘3·⇧⌘4, ⌃를 더하면 클립보드), 입력 소스 전환, 화면 잠금(⌃⌘Q), 묻지 않는 로그아웃(⌥⇧⌘Q). 모든 앱 보기(⌘스페이스), Dock 가리기(⌥⌘D), 스크린샷 도구 막대(⇧⌘5), 로그아웃 확인 창(⇧⌘Q), 응용 프로그램 강제 종료 창(⌥⌘⎋)은 신호(`ShortcutActivated`)로 셸에 넘긴다.
@@ -448,18 +448,21 @@ macOS 26의 화면 잠금(⌃⌘Q), 로그아웃(⇧⌘Q), 응용 프로그램 �
 
 #### 5.5.1 apt 보호
 
-자체 컴포넌트는 아직 dpkg가 모르는 파일이다(10장). 그래서 apt는 이들이 쓰는 라이브러리를 모르고, `autoremove`나 `full-upgrade`가 라이브러리를 지우면 다음 로그인에 화면이 뜨지 않는다. 파일 덮어쓰기는 위험이 작다. 이미지에서 dpkg가 모르는 파일 2278개를 forky의 arm64·amd64 전체 파일 목록과 맞대 보니 경로가 겹치는 것은 설치되지 않은 꾸러미 하나(`sxmo-utils`의 `mimeapps.list`)뿐이었다(2026-11-05). 이 위험을 막는 것이 `/usr/libexec/buntos/apt-guard`다(ADR-015). `mkosi.postinst.chroot`가 이미지를 만들 때 `apt-guard install`을 부른다.
+바뀐 곳(2026-12-11): 자체 컴포넌트는 이제 꾸러미 넷(`buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`)으로 깔린다(10장의 패키지 형식). 꾸러미가 라이브러리 의존성을 스스로 가지므로 아래 `buntos-runtime`은 겹치는 안전망으로 남겨 두었고, 꾸러미를 apt 저장소로 내기 시작하면 뺀다. 아래 첫 문단은 그 전의 사정이다.
+
+자체 컴포넌트는 그때까지 dpkg가 모르는 파일이었다(10장). 그래서 apt는 이들이 쓰는 라이브러리를 모르고, `autoremove`나 `full-upgrade`가 라이브러리를 지우면 다음 로그인에 화면이 뜨지 않는다. 파일 덮어쓰기는 위험이 작다. 이미지에서 dpkg가 모르는 파일 2278개를 forky의 arm64·amd64 전체 파일 목록과 맞대 보니 경로가 겹치는 것은 설치되지 않은 꾸러미 하나(`sxmo-utils`의 `mimeapps.list`)뿐이었다(2026-11-05). 이 위험을 막는 것이 `/usr/libexec/buntos/apt-guard`다(ADR-015). `mkosi.postinst.chroot`가 이미지를 만들 때 `apt-guard install`을 부른다.
 
 | 무엇 | 어떻게 | 막는 것 |
 |---|---|---|
 | 꾸러미 `buntos-runtime` | 바이너리의 `DT_NEEDED`를 꾸러미 이름으로 바꾸고, 실행 중에 열거나 부르는 꾸러미(설정의 `GUARD_DEPENDS`)를 더해 의존성으로 잡은 뒤 고정한다. 이미지 목록에 들어가 패키지 매니저에 보이지 않는다 | `autoremove`, `full-upgrade`가 세션의 라이브러리와 서비스를 지우는 것 |
-| `dpkg-divert` | `os-release`(mkosi가 `IMAGE_ID`를 더했다), `mimeapps.list`, 고친 foot(`/usr/bin/foot`, 5.3절) | 같은 경로의 꾸러미 파일은 `<경로>.dpkg-dist`로 받는다 |
+| `dpkg-divert` | `os-release`(mkosi가 `IMAGE_ID`를 더했다), `mimeapps.list`. 고친 foot(`/usr/bin/foot`, 5.3절)은 2026-12-11부터 꾸러미 `buntos-foot`이 스스로 돌린다(`install`은 꾸러미가 돌린 경로를 건드리지 않는다) | 같은 경로의 꾸러미 파일은 `<경로>.dpkg-dist`로 받는다 |
 | `/usr/sbin/policy-rc.d` | 로그인 화면, NetworkManager, `wpa_supplicant`, D-Bus, logind, polkit, UPower, accountsservice의 재시작과 멈춤을 막는다 | 쓰는 중에 화면이나 네트워크가 끊겨 apt까지 함께 죽는 것. 새 판은 다음 부팅부터 돈다 |
 | `Dpkg::Options` | `--force-confold` | 고친 설정 파일을 묻는 창에서 멈추는 것. 꾸러미의 새 판은 `.dpkg-dist`로 남는다 |
 | 훅 `DPkg::Pre-Invoke`, `DPkg::Post-Invoke` (`/etc/apt/apt.conf.d/70-buntos-guard`) | apt가 dpkg를 부르기 전에 우리 파일의 해시를 재고, 끝나면 해시, 라이브러리, 서비스 켜짐 상태, 다시 시작하지 않은 서비스를 비교해 알린다. 기록은 `/var/log/buntos-apt-guard.log`다. 패키지 매니저와 앱 스토어도 libapt를 쓰므로 함께 걸린다 | 그래도 일이 난 것을 모르고 지나가는 것 |
 
 - **공통과 보드.** 도구와 위 표는 모든 이미지에 공통이고 설정은 `/etc/buntos/apt-guard.conf`에 있다. 보드는 `/etc/buntos/apt-guard.conf.d/*.conf`에 `GUARD_HOLD+=(...)`처럼 더한다(`bsp/<보드>/mkosi.extra`). 직접 빌드한 커널과 Mesa를 쓰는 태블릿 포크는 그것과 GPU 펌웨어의 고정, Debian 커널과 부트로더 차단(`preferences.d`)을 보드 쪽에 둔다.
 - **꾸러미가 가진 폴더와 rollback 훅(2026-12-11).** 보드는 `GUARD_MANAGED`(`꾸러미 글롭=폴더 글롭`)로 지켜 보는 경로 안의 꾸러미 폴더를 해시 비교에서 빼고(TB375FC의 커널 꾸러미 모듈 폴더), `GUARD_ROLLBACK_HOOK`으로 `rollback`이 루트를 돌리기 전에 부트 쪽을 그 스냅숏에 맞춘다(TB375FC는 루트 밖의 `boot_b`, `buntos-bootimg fit-root`). 훅이 실패하면 아무것도 바꾸지 않는다. 시험은 `tests/unit/apt-guard-test.sh`(루트 권한, 루프 장치의 btrfs).
+- **자체 컴포넌트 꾸러미가 가진 파일(2026-12-11).** 공통 설정의 `GUARD_OWNED`(꾸러미 글롭)에 든 꾸러미가 가진 파일은 지켜 보는 경로 안에 있어도 해시를 재지 않는다. 우리 저장소의 새 판을 apt가 올리는 것은 알릴 일이 아니다. apt 앞뒤 어느 쪽에서든 꾸러미 것이던 파일은 양쪽에서 빼므로, 꾸러미 이전 이미지에 처음 깔아 손으로 덮은 파일을 넘겨받을 때도 알리지 않는다. 꾸러미에 들지 않는 파일(이미지에만 덮는 `/etc/greetd/config.toml`, `/etc/xdg/foot/foot.ini`, 손으로 덮은 파일)은 그대로 지켜 본다.
 - **데스크톱 이미지는 커널을 막지 않는다.** Debian 커널, Mesa, 펌웨어를 그대로 쓰므로 고정하지 않는다. 그것을 올리는 것이 곧 보안 업데이트다. apt가 넣은 커널은 dracut이 initrd를 만들고 부트 항목(`/boot/loader/entries`)이 더해져 다음 부팅의 기본이 된다. 이미지의 UKI는 그 뒤에도 항목으로 남는다.
 - **스냅숏은 루트가 btrfs 서브볼륨일 때만 쓴다.** 그때는 apt 앞에 읽기 전용 스냅숏을 맨 위 서브볼륨의 `snapshots/`에 3개까지 남기고, 못 만들면 dpkg 앞에서 멈춘다(`restore`, `rollback`). 지금 데스크톱 이미지는 파티션의 맨 위 서브볼륨을 그대로 루트로 쓰므로(`subvolid=5`) 스냅숏을 건너뛰고 apt를 막지 않으며 해시 비교와 알림만 한다. D6의 트랜잭션 스냅숏은 디스크에 설치하는 길(11장 데스크톱 라인의 B)에서 루트를 서브볼륨으로 만들면 켜진다.
 
@@ -1090,11 +1093,12 @@ buntOS/
   tests/unit/             이미지 공통 셸 도구의 단위·통합 시험(apt-guard, 루트 권한)
   ci/                     CI 파이프라인 정의
   tools/devvm/            개발용 빌드 VM 설정(Lima)과 설치 스크립트
+  tools/package/          자체 컴포넌트 꾸러미(나누기 표 files.list, 꾸러미별 control·copyright·스크립트, build.sh, test.sh)
 ```
 
 - 이미지 빌드 도구: mkosi (Debian 지원, 아키텍처별 빌드, UKI 생성)
   - 루트는 내용에 맞춘 작은 btrfs로 만들고(`Minimize=guess`), 처음 켤 때 systemd-repart(`/usr/lib/repart.d/10-root.conf`)가 파티션을, systemd-growfs-root(GPT 속성 59)가 파일 시스템을 디스크 끝까지 늘린다. 16G 디스크에서 5.4G가 15.4G가 되었고 둘을 합쳐 0.1초 남짓 걸렸다. 전에는 루트에 여유가 거의 없어 VM에 앱 하나(Claude 데스크톱 앱)를 설치하자 디스크가 찼다
-- 패키지 형식: 자체 컴포넌트도 .deb로 패키징하여 일반 Debian 패키지와 같은 경로로 배포/업데이트. 아직 하지 않았다. 지금은 파일로 넣고 apt 보호(5.5절)로 지킨다. 패키징하면 꾸러미 `buntos-runtime`은 필요 없어진다
+- 패키지 형식: 자체 컴포넌트도 .deb로 패키징하여 일반 Debian 패키지와 같은 경로로 배포/업데이트. 바뀐 곳(2026-12-11): 꾸러미로 만들어 이미지가 dpkg로 깐다. `tools/image/stage.sh`가 이미지 안 경로 그대로 모으고, `tools/package/build.sh`가 `tools/package/files.list`대로 `buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`으로 나눈다. 판은 `<작업 공간 판>+r<커밋 수>.g<커밋>`이고 넷은 같은 판으로 서로 기대어(`= 판`) 함께 올라간다. 라이브러리 의존성은 바이너리를 링크한 환경에서 `dpkg-shlibdeps`로 잰다(빌드 VM은 그 컴퓨터, CI는 `cargo-debian.sh --exec`, 얼굴 엔진과 foot은 그 빌드 컨테이너). 같은 입력이면 같은 .deb가 나온다(파일 시각은 커밋 시각, 권한은 0755/0644). Debian 꾸러미의 설정 파일과 같은 경로인 둘(`/etc/greetd/config.toml`, `/etc/xdg/foot/foot.ini`)은 두 꾸러미가 한 파일을 가질 수 없어 이미지에만 덮는다. 저장소로 내는 것(서명, GitHub Pages)은 설치기·복구 설계안 7.1a절의 다음 단계다. 시험은 `tools/package/test.sh`(빌드 없이 대역 ELF로 진짜 stage·build를 돌리고 `dpkg --root`로 깔기·올리기·지우기)
 - 패키지 미러: snapshot.debian.org의 특정 시점으로 고정하고, 주 1회 갱신 PR(e2e 통과 시 병합)로 올린다. forky 정식 릴리스 전의 공개 빌드에는 "보안 지원 없음"을 표시한다(ADR-004)
 - Rust 툴체인: `rust-toolchain.toml`로 고정하고 Debian rustc에 의존하지 않는다(ADR-004)
 - 라이선스 표기: 파일마다 SPDX 헤더를 달고, 헤더를 달 수 없는 파일은 `REUSE.toml`로 표기한다(D10)

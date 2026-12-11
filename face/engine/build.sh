@@ -5,10 +5,11 @@
 # 얼굴 인식 엔진 buntos-face-engine을 빌드한다(ADR-016 2단계). 얼굴 확인 서비스(face/faced)가 자식 프로세스로 띄운다.
 # 이미지와 같은 Debian 스냅숏(image/mkosi.conf의 Snapshot=)의 컨테이너에서 Debian의 libcamera-dev와 OpenCV의 모듈별 개발
 # 꾸러미(core, imgproc, dnn, objdetect)로 빌드한다. OpenCV의 파이썬 바인딩(python3-opencv)은 모든 모듈을 끌어와서(TB375FC에서
-# 꾸러미 121개, 764 MB) 쓰지 않는다. 이미지에는 tools/image/build.sh가 /usr/libexec/buntos/buntos-face-engine으로 넣는다.
+# 꾸러미 121개, 764 MB) 쓰지 않는다. 이미지에는 꾸러미 buntos-face(tools/package)가 /usr/libexec/buntos/buntos-face-engine으로 넣는다.
 # 사용법: face/engine/build.sh   (빌드 VM이나 CI. docker나 nerdctl이 있어야 한다)
 # 출력: $BUNTOS_BUILD_DIR/face-engine/<아키텍처>/buntos-face-engine. 마지막 줄에 그 경로를 낸다. 소스와 이 파일, 스냅숏이
-#       그대로면 다시 빌드하지 않는다
+#       그대로면 다시 빌드하지 않는다. 바뀐 곳(2026-12-11): 옆의 buntos-face-engine.shlibs에 라이브러리 꾸러미 의존성
+#       (tools/package/shlibdeps.sh)을 같은 컨테이너에서 재어 둔다. 꾸러미 buntos-face가 쓴다(tools/package)
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -31,9 +32,9 @@ base=$(sed -n 's/^base=//p' "$repo/tools/image/cargo-debian.sh")
 build_deps="build-essential meson ninja-build pkg-config libcamera-dev libopencv-core-dev libopencv-imgproc-dev libopencv-dnn-dev libopencv-objdetect-dev"
 stamp=$({
 	printf '%s\n' "$base" "$release" "$snapshot" "$build_deps"
-	cat "$here/build.sh" "$here/meson.build" "$here/face-engine.cpp"
+	cat "$here/build.sh" "$here/meson.build" "$here/face-engine.cpp" "$repo/tools/package/shlibdeps.sh"
 } | sha256sum | cut -c1-16)
-if [[ -x "$out/buntos-face-engine" && "$(cat "$out/.stamp" 2>/dev/null)" == "$stamp" ]]; then
+if [[ -x "$out/buntos-face-engine" && -s "$out/buntos-face-engine.shlibs" && "$(cat "$out/.stamp" 2>/dev/null)" == "$stamp" ]]; then
 	echo "$out/buntos-face-engine"
 	exit 0
 fi
@@ -85,7 +86,8 @@ fi
 work=$(mktemp -d "$build_root/work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 # shellcheck disable=SC2016 # 컨테이너 안의 bash가 펼친다
-docker run --rm "${user[@]}" --volume "$here:/src:ro" --volume "$work:/out" --env HOME=/tmp "$image" bash -euo pipefail -c '
+docker run --rm "${user[@]}" --volume "$here:/src:ro" --volume "$repo/tools/package:/pkgtools:ro" --volume "$work:/out" \
+	--env HOME=/tmp "$image" bash -euo pipefail -c '
 meson setup /tmp/build /src --buildtype=release >/tmp/meson.log || { cat /tmp/meson.log; exit 1; }
 ninja -C /tmp/build >/tmp/ninja.log 2>&1 || { cat /tmp/ninja.log; exit 1; }
 grep -i -E "warning" /tmp/ninja.log || true
@@ -93,7 +95,9 @@ install -m 0755 /tmp/build/buntos-face-engine /out/buntos-face-engine
 if ldd /out/buntos-face-engine | grep "not found"; then
 	exit 1
 fi
+/pkgtools/shlibdeps.sh /out/buntos-face-engine | cut -f2 >/out/buntos-face-engine.shlibs
 ' >&2
 install -m 0755 "$work/buntos-face-engine" "$out/buntos-face-engine"
+install -m 0644 "$work/buntos-face-engine.shlibs" "$out/buntos-face-engine.shlibs"
 echo "$stamp" >"$out/.stamp"
 echo "$out/buntos-face-engine"

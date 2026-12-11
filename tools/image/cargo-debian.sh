@@ -9,6 +9,8 @@
 # tools/devvm/setup.sh)이 아닌 곳, 곧 CI의 Ubuntu 러너(.github/workflows/x86-64.yml)가 tools/image/build.sh의
 # BUNTOS_CARGO로 쓴다.
 # 사용법: tools/image/cargo-debian.sh <cargo 인자...>   (예: build --release --locked --workspace)
+#        tools/image/cargo-debian.sh --exec <명령...>   같은 컨테이너에서 cargo 대신 그 명령을 돌린다(바뀐 곳, 2026-12-11:
+#        tools/image/stage.sh가 바이너리의 라이브러리 꾸러미 의존성을 빌드한 환경에서 잰다)
 # 저장소 루트에서 돌고, 산출물은 CARGO_TARGET_DIR(없으면 저장소의 target)에 이 컴퓨터의 사용자 소유로 생긴다.
 # 컨테이너는 docker로 띄우고, 호스트와 같은 아키텍처의 바이너리를 만든다.
 # 환경 변수: BUNTOS_CARGO_CACHE  컨테이너가 쓰는 캐시(내려받은 apt 꾸러미, cargo 레지스트리, rustup 툴체인).
@@ -49,14 +51,20 @@ mkdir -p "$target" "$cache/cargo" "$cache/rustup"
 
 # 개발 꾸러미를 깐 컨테이너 이미지 (처음 한 번 만든다). 이미지의 판(Release=)의 스냅숏만 쓴다
 image=$(debian_snapshot_image "$base" "$release" "$cache/apt/archives" "debian $release" "${packages[@]}")
+# 바뀐 곳(2026-12-11): 표준 오류로 낸다. --exec의 표준 출력은 부른 쪽이 읽는다
 # shellcheck disable=SC2016 # dpkg-query의 형식이다
-echo "빌드 환경: Debian $release, $(docker run --rm "$image" dpkg-query -W -f='libgtk-4-dev ${Version}' libgtk-4-dev)"
+echo "빌드 환경: Debian $release, $(docker run --rm "$image" dpkg-query -W -f='libgtk-4-dev ${Version}' libgtk-4-dev)" >&2
 
 # cargo는 이 컴퓨터의 사용자로 돌려 산출물과 캐시의 소유자를 맞춘다
+run=(docker run --rm --init --user "$(id -u):$(id -g)"
+	--volume "$repo:$repo" --volume "$target:$target" --volume "$cache:$cache"
+	--workdir "$repo"
+	--env HOME=/tmp --env CHANNEL="$channel"
+	--env CARGO_TARGET_DIR="$target" --env CARGO_HOME="$cache/cargo" --env RUSTUP_HOME="$cache/rustup"
+	"$image")
+if [[ ${1:-} == --exec ]]; then
+	shift
+	exec "${run[@]}" "$@"
+fi
 # shellcheck disable=SC2016 # 컨테이너 안의 bash가 펼친다
-docker run --rm --init --user "$(id -u):$(id -g)" \
-	--volume "$repo:$repo" --volume "$target:$target" --volume "$cache:$cache" \
-	--workdir "$repo" \
-	--env HOME=/tmp --env CHANNEL="$channel" \
-	--env CARGO_TARGET_DIR="$target" --env CARGO_HOME="$cache/cargo" --env RUSTUP_HOME="$cache/rustup" \
-	"$image" bash -c 'rustup toolchain install "$CHANNEL" --profile minimal && exec rustup run "$CHANNEL" cargo "$@"' bash "$@"
+exec "${run[@]}" bash -c 'rustup toolchain install "$CHANNEL" --profile minimal && exec rustup run "$CHANNEL" cargo "$@"' bash "$@"

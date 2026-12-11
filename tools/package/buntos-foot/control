@@ -1,0 +1,7 @@
+Section: x11
+Priority: optional
+Depends: foot
+Description: foot terminal with buntOS copy and paste keys
+ Debian's foot built with a clipboard-copy-or-cancel key binding, so that
+ Ctrl+C copies the selection when there is one. It diverts Debian's
+ /usr/bin/foot to /usr/bin/foot.dpkg-dist.

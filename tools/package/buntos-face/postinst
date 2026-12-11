@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# buntos-face postinst: 얼굴 확인 서비스는 D-Bus 요청으로 뜬다(org.buntos.Face1). 판을 올리면 바뀐 유닛만 읽히고, 떠 있는
+# 서비스는 다음에 뜰 때 새 판이 된다
+set -e
+
+if [ "$1" = configure ] && [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+	systemctl daemon-reload || true
+fi
+exit 0

@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# buntos-foot preinst: Debian foot의 /usr/bin/foot을 /usr/bin/foot.dpkg-dist로 돌리고 이 꾸러미의 것을 그 자리에 둔다.
+# 꾸러미 이전의 이미지와 기기는 apt-guard install이 같은 돌리기를 로컬(LOCAL)로 걸어 두었다. 로컬 돌리기는 모든 꾸러미에
+# 걸리므로 이 꾸러미의 파일까지 .dpkg-dist로 가 버린다. 그래서 이 꾸러미의 돌리기로 바꾼다(Debian 것은 이미 .dpkg-dist에
+# 있으니 파일은 옮기지 않는다)
+set -e
+
+file=/usr/bin/foot
+dist=/usr/bin/foot.dpkg-dist
+
+case "$1" in
+install | upgrade)
+	owner=$(dpkg-divert --listpackage "$file")
+	case "$owner" in
+	buntos-foot) ;;
+	LOCAL)
+		dpkg-divert --quiet --local --no-rename --remove "$file"
+		dpkg-divert --quiet --package buntos-foot --no-rename --divert "$dist" --add "$file"
+		;;
+	"")
+		dpkg-divert --quiet --package buntos-foot --rename --divert "$dist" --add "$file"
+		;;
+	*)
+		echo "buntos-foot: $file 은 이미 $owner 꾸러미가 돌리고 있다" >&2
+		exit 1
+		;;
+	esac
+	;;
+esac
+exit 0

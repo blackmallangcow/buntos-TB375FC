@@ -1,0 +1,23 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: buntOS
+Comment: Built from the buntOS source tree (tools/package/build.sh). The
+ corresponding source of each package version is the commit named in its
+ version (+r<count>.g<commit>).
+
+Files: *
+Copyright: 2026 buntOS contributors
+License: GPL-3.0-or-later
+ On Debian systems, the complete text of the GNU General Public License
+ version 3 can be found in /usr/share/common-licenses/GPL-3.
+
+Files: usr/share/buntos/face/models/face_detection_yunet_*.onnx
+Copyright: OpenCV Zoo contributors (YuNet)
+License: MIT
+ The full license text is in /usr/share/buntos/face/models/LICENSE-yunet.
+
+Files: usr/share/buntos/face/models/face_recognition_sface_*.onnx
+Copyright: OpenCV Zoo contributors (SFace)
+License: Apache-2.0
+ The full license text is in /usr/share/buntos/face/models/LICENSE-sface.
+ On Debian systems, the Apache License 2.0 can also be found in
+ /usr/share/common-licenses/Apache-2.0.

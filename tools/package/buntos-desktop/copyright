@@ -1,0 +1,11 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: buntOS
+Comment: Built from the buntOS source tree (tools/package/build.sh). The
+ corresponding source of each package version is the commit named in its
+ version (+r<count>.g<commit>).
+
+Files: *
+Copyright: 2026 buntOS contributors
+License: GPL-3.0-or-later
+ On Debian systems, the complete text of the GNU General Public License
+ version 3 can be found in /usr/share/common-licenses/GPL-3.
