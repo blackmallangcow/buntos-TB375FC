@@ -8,9 +8,12 @@
 # 바뀐 곳(2026-12-11, 꾸러미): 예전에는 tools/image/build.sh 안의 stage_components였고, mkosi가 이 트리를 루트에 그대로
 # 덮었다(dpkg가 모르는 파일). 시험(tools/package/test.sh)이 빌드 없이 돌리도록 따로 떼었다. 하는 일은 같고, 바이너리마다
 # 라이브러리 꾸러미 의존성(dpkg-shlibdeps)을 그 바이너리를 빌드한 환경에서 재어 <의존성 트리>에 둔다.
+# 바뀐 곳(2026-12-11, 첫 apt 발행 전): 바이너리마다 담은 외부 Rust 크레이트의 라이선스 고지 재료(.licenses.json)도
+# <의존성 트리>에 둔다(cargo-about, tools/package/licenses.py). 꾸러미가 그것을 합쳐 고지로 넣는다.
 # 사용법: tools/image/stage.sh <트리> <의존성 트리>
 #   <트리>        이미지 안 경로 그대로의 파일. 먼저 지운다
-#   <의존성 트리>  ELF마다 <트리 안 경로>.shlibs(Depends 값 한 줄). 먼저 지운다
+#   <의존성 트리>  ELF마다 <트리 안 경로>.shlibs(Depends 값 한 줄)와 <트리 안 경로>.licenses.json(담은 외부 Rust
+#                  크레이트와 라이선스 원문). 먼저 지운다
 # 빌드 VM과 같은 아키텍처의 이미지만 만든다(호출하는 쪽이 본다).
 # 환경 변수:
 #   BUNTOS_BUILD_DIR       산출물의 바탕(기본 ~/buntos-build). 배경화면·소리 캐시와 cargo 대상의 기본 자리
@@ -19,6 +22,8 @@
 #                          컨테이너에서 잰다(cargo-debian.sh --exec)
 #   BUNTOS_SHLIBDEPS_EXEC  의존성을 재는 명령 앞에 붙일 것(빈칸으로 나눈다). 주면 위의 판단 대신 쓴다
 #   BUNTOS_COMMIT          bunt --version이 알릴 커밋(아래)
+#   BUNTOS_CARGO_ABOUT     cargo-about 실행 파일(판은 아래 about_version이어야 한다). 없으면 $BUNTOS_BUILD_DIR/tools에
+#                          한 번 깐다(cargo install, 몇 분). 외부 크레이트 고지는 이 컴퓨터의 cargo로 뽑는다(CI도)
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -92,6 +97,28 @@ for ((i = 0; i < ${#rust[@]}; i += 2)); do
 	printf '%s\n' "$line" >"$shlibs${rust[i + 1]}.shlibs"
 done
 
+# 외부 크레이트 라이선스 고지의 재료(바뀐 곳, 2026-12-11, 첫 apt 발행 전). Rust 바이너리는 외부 크레이트를 안에 담으니
+# MIT·Apache-2.0 같은 라이선스가 요구하는 저작권 표시와 원문을 꾸러미에 함께 내야 한다. 산출물마다 그 크레이트가 담는
+# 외부 크레이트와 원문을 cargo-about으로 뽑아 <의존성 트리>/<경로>.licenses.json에 두고, tools/package/build.sh가
+# 꾸러미마다 합쳐 /usr/share/doc/<꾸러미>/THIRD-PARTY-LICENSES로 넣는다(tools/package/licenses.py 머리말). 받을 라이선스
+# 목록은 tools/package/about.toml이고, 그 밖이면 멈춘다. cargo-about은 판을 고정한다(같은 Cargo.lock이면 같은 고지)
+about_version=0.9.2
+host_cargo=$(command -v cargo || echo "$HOME/.cargo/bin/cargo")
+cargo_about=${BUNTOS_CARGO_ABOUT:-$build_root/tools/cargo-about-$about_version/bin/cargo-about}
+if [[ -z ${BUNTOS_CARGO_ABOUT:-} && ! -x $cargo_about ]]; then
+	# 저장소 안에서 깔아 rust-toolchain.toml의 툴체인을 쓴다(빌드 VM에 이미 있다). 위에서 내보낸 CARGO_TARGET_DIR은
+	# 뺀다: 있으면 cargo install이 그 폴더(자체 컴포넌트의 cargo 대상)에 cargo-about을 빌드해 남기고, 없으면 임시
+	# 폴더에 빌드한 뒤 지운다
+	(cd "$repo" && env -u CARGO_TARGET_DIR "$host_cargo" install --locked --features cli --version "$about_version" \
+		--root "$build_root/tools/cargo-about-$about_version" cargo-about)
+fi
+if [[ $("$cargo_about" --version 2>/dev/null) != "cargo-about $about_version" ]]; then
+	echo "stage.sh: cargo-about $about_version이 아니다: $cargo_about" >&2
+	exit 1
+fi
+python3 -I "$repo/tools/package/licenses.py" collect --repo "$repo" --cargo "$host_cargo" --cargo-about "$cargo_about" \
+	--config "$repo/tools/package/about.toml" --out "$shlibs" "${rust[@]}"
+
 # 다른 컨테이너에서 빌드한 ELF는 그 빌드가 옆에 둔 <파일>.shlibs를 함께 옮긴다
 add_built() {
 	local src=$1 dst=$2
@@ -101,6 +128,9 @@ add_built() {
 		exit 1
 	}
 	install -D -m 0644 "$src.shlibs" "$shlibs$dst.shlibs"
+	# 바뀐 곳(2026-12-11): 여기서 옮기는 C·C++ 프로그램(foot, 얼굴 엔진)은 외부 Rust 크레이트를 담지 않는다. 담은 코드의
+	# 라이선스(foot의 MIT)는 꾸러미 copyright가 적는다
+	printf '{"licenses": []}\n' >"$shlibs$dst.licenses.json"
 }
 
 # 얼굴 인식 엔진(face/engine): 서비스가 자식 프로세스로 띄워 libcamera의 카메라로 얼굴을 찾고 특징을 뽑는다. 이미지와
