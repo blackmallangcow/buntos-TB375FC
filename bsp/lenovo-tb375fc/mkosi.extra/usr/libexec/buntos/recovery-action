@@ -68,6 +68,16 @@ arg() {
 	echo "${v:-$2}"
 }
 
+# 지금 커널의 부트 프로필(buntos-bootimg의 running_profile과 같다). 명령줄의 buntos.profile=, 그 낱말이 없던 빌드는
+# 개발용 문 buntos.usbdebug=1이면 dev
+running_profile() {
+	case $(arg buntos.profile '') in
+	release) echo release ;;
+	dev) echo dev ;;
+	*) if [ "$(arg buntos.usbdebug 0)" = 1 ]; then echo dev; else echo release; fi ;;
+	esac
+}
+
 # uevent의 값으로 블록 장치를 찾는다(init의 part_by와 같다)
 part() {
 	local u
@@ -304,10 +314,12 @@ do_prev_kernel() {
 		die "boot_$slot did not read back as prev.img"
 	fi
 	rel=$(info "$d/prev.info" release)
+	# 바뀐 곳(2026-12-11): 프로필도 적는다(buntos-bootimg가 cur.info·prev.info에 적는 것과 같다)
 	{
 		echo "build=$(build_of "$RELEASE")"
 		echo "release=$RELEASE"
 		echo "sha256=$cur"
+		echo "profile=$(running_profile)"
 	} >"$d/prev.info.new"
 	sync
 	mv -f "$d/cur.img.new" "$d/prev.img"

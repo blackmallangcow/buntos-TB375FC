@@ -258,12 +258,26 @@ for run in "${runs[@]}"; do
 		'on_top "cmp -s buntos-full/var/lib/buntos/boot/prev.img $work/boot_b.before"'
 	check "prev-kernel: prev.info는 지금 커널(375)" \
 		'on_top "grep -qx build=375 buntos-full/var/lib/buntos/boot/prev.info && grep -qx release=7.2.12-tb375fc-375 buntos-full/var/lib/buntos/boot/prev.info"'
+	check "prev-kernel: prev.info에 지금 커널의 프로필(명령줄에 개발용 문이 없어 release)" \
+		'on_top "grep -qx profile=release buntos-full/var/lib/buntos/boot/prev.info"'
 	check "prev-kernel: 임시 파일을 남기지 않는다" 'on_top "! ls buntos-full/var/lib/buntos/boot/*.new 2>/dev/null"'
 	# 다시 하면 돌아온다(맞바꾸기). 375의 모듈이 있어야 보인다
 	act probe
 	check "맞바꾼 뒤 이전 커널은 375" 'printf "%s\n" "$out" | grep -qx prev_kernel=375'
 	act prev-kernel
 	check "두 번 하면 처음 boot_b로 돌아온다" '[ $rc = 0 ] && cmp -s "$work/boot_b" "$work/boot_b.before"'
+
+	# 바뀐 곳(2026-12-11): prev.info의 프로필. 명령줄의 buntos.profile=이 이기고, 그 낱말이 없던 빌드는 buntos.usbdebug=1이면 dev
+	cp "$work/cmdline" "$work/cmdline.orig"
+	for c in 'buntos.usbdebug=1|dev' 'buntos.usbdebug=1 buntos.profile=release|release' 'buntos.profile=dev|dev' \
+		'buntos.profile=x buntos.usbdebug=1|dev'; do
+		fresh
+		echo "$(cat "$work/cmdline.orig") ${c%|*}" >"$work/cmdline"
+		act prev-kernel
+		check "prev-kernel: 명령줄 '${c%|*}'이면 prev.info의 프로필은 ${c#*|}" \
+			'[ $rc = 0 ] && on_top "grep -qx profile=${c#*|} buntos-full/var/lib/buntos/boot/prev.info"'
+	done
+	cp "$work/cmdline.orig" "$work/cmdline"
 
 	# 바뀐 곳(2026-12-11): 루트에서 buntos-bootimg install로 구운 뒤 복구 메뉴의 prev-kernel로 되돌리는 길(통합).
 	# 켜져 있는 커널은 375. 376을 굽고, 다시 켰다고 치고(복구의 커널 376) 이전 커널로 바꾸면 처음 boot_b로 돌아와야 한다
@@ -283,7 +297,8 @@ for run in "${runs[@]}"; do
 	bootimg 7.2.12-tb375fc-375 status
 	check "되돌린 뒤 bootimg status: boot_b는 켜져 있는 375로 보고, 이전 커널 376을 쓸 수 있다" \
 		'[ $rc = 0 ] && printf "%s\n" "$out" | grep -q "^boot_b의 커널: 모름.*(7.2.12-tb375fc-375)" &&
-		 printf "%s\n" "$out" | grep -q "^이전 커널: 7.2.12-tb375fc-376 (복구 메뉴"'
+		 printf "%s\n" "$out" | grep -q "^이전 커널: 7.2.12-tb375fc-376 (복구 메뉴" &&
+		 printf "%s\n" "$out" | grep -qx "이전 커널의 프로필: release"'
 	bootimg 7.2.12-tb375fc-375 install "$work/k376.img" "$work/k376.info"
 	check "다시 376을 구우면 이전 커널은 375(복구에서 맞바꾼 뒤에도 판을 맞게 안다)" \
 		'[ $rc = 0 ] && cmp -s -n 204096 "$work/boot_b" "$work/k376.img" &&

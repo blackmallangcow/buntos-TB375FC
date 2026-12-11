@@ -10,7 +10,7 @@
 |---|---|
 | `mt6897-lenovo-tb375fc-test.dts` | 커널에 넣는 트리. 보드 dts와 `test-stage.dtsi`를 포함하고 UART를 끈다. 명령줄은 2026-12-09부터 부트 프로필에서 온다. 2026-12-10까지 `gen_dts.py`가 적던 기준 기기 값(메모리, 예약 영역, 펌웨어 주소, 저장소 밖 `lk-private.dtsi`의 퓨즈 사본)은 2026-12-11에 뺐고 `gen_dts.py`도 없앴다 |
 | `build-checks.sh` | `build-test.sh`의 검사(2026-12-11, 옛 이름 `device-values.sh`). 만든 트리에 기기 값이 남았거나(퓨즈 사본, `mblock-*`, 0이 아닌 `emi-addr`, wifi `memory-region`, `gpueb_mem_*`) 합치기가 값을 넣을 노드가 없으면 멈춘다. 오래 걸리는 단계는 `run_logged`로 돌려 실패를 덮지 않고, `image_has_build`로 Image에 이번 내장 트리·합치기 코드·판 이름이 있는지 본다 |
-| `profiles/dev.cmdline`, `profiles/release.cmdline` | 부트 프로필(내장 명령줄). 개발용은 그 전까지 dts에 박혀 있던 명령줄에 `buntos.usbshell=1`(initramfs의 USB 직렬 셸)만 더했고, 출시용은 개발용 문(`buntos.usbdebug`, `buntos.usbshell`, `buntos.telnet`, `buntos.autoreboot`, `buntos.dump`, `ignore_loglevel`)을 뺐다 |
+| `profiles/dev.cmdline`, `profiles/release.cmdline` | 부트 프로필(내장 명령줄). 개발용은 그 전까지 dts에 박혀 있던 명령줄에 `buntos.usbshell=1`(initramfs의 USB 직렬 셸)만 더했고, 출시용은 개발용 문(`buntos.usbdebug`, `buntos.usbshell`, `buntos.telnet`, `buntos.autoreboot`, `buntos.dump`, `ignore_loglevel`)을 뺐다. 바뀐 곳(2026-12-11): 두 프로필에 프로필 이름 낱말 `buntos.profile=<이름>`을 넣었다. 커널 꾸러미(`../package.sh`)가 이 낱말로 켜진 기기의 프로필을 안다. `profile.sh`는 이 낱말이 꼭 하나이고 파일 이름과 같은지도 본다 |
 | `profile.sh` | 프로필을 한 줄로 낸다. 출시용에 개발용 낱말이 있거나, `root=PARTLABEL=buntos`가 없거나, 너무 길면 멈춘다 |
 | `tests/run.sh` | 단위 시험: 프로필, `builtin-dtb.py`가 넣는 C 코드를 커널 함수 흉내(`tests/kshim.h`)와 함께 사용자 공간에서 돌린다. 빌드 번호(`../buildno.sh`)와, 가짜 make로 `build.sh`가 넘기는 판 이름도 본다. 합치기(`tests/lk-merge-test.c`), 굽기 전 확인 `tests/merge-check.sh`를 견본 트리로 끝까지 돌리는 통합 시험, `build-checks.sh`도 본다. 흉내가 대신 정의하는 커널 이름은 헤더가 빠져도 컴파일되므로, 넣은 코드가 쓰는 이름마다 그 헤더를 `setup.c`에 넣었는지 따로 본다 |
 | `test-stage.dtsi` | 시험하는 단계까지 켤 노드(지금 핀, 클럭, SPMI, USB, UFS, 입력, connsys, RTC, 열, 게이지, GPU, 충전, 화면). 보드 dts는 그대로 두고 여기서만 `okay`로 바꾼다 |
@@ -57,7 +57,7 @@ fastboot --set-active=b && fastboot reboot
 ssh root@172.16.42.1
 ```
 
-커널을 바꿀 때는 fastboot가 없어도 된다. 모듈은 `~/buntos-build/tb375fc/modules/lib/modules/7.2.12-tb375fc-<번호>`를 기기의 `/usr/lib/modules/`에 그대로 넣고 `depmod -a 7.2.12-tb375fc-<번호>`를 돌린다. 그다음 `boot.img`와 `boot.info`를 기기로 보내 `buntos-bootimg install boot.img boot.info`로 굽고 재부팅한다(바뀐 곳, 2026-12-11: 예전에는 `boot_b`에 `dd`로 썼다. 도구는 굽기 전의 커널을 `/var/lib/buntos/boot/prev.img`로 떠 두어 복구 메뉴의 "이전 커널로 켜기"가 쓰게 하고, 쓴 뒤 다시 읽어 해시를 맞댄다. `bsp/lenovo-tb375fc/README.md`의 "루트에서 부트 이미지 굽기"). 빌드마다 판 이름이 달라(2026-12-09부터) 폴더 이름을 바꾸지 않고, 이전 판 폴더는 되돌릴 때를 위해 남겨 둔다. `_a`로 넘어간 뒤 돌아오려면 전원 + 볼륨 올림으로 fastboot에 들어가 `fastboot --set-active=b`를 한다. 그때 재시도도 새로 채워진다.
+커널을 바꿀 때는 fastboot가 없어도 된다. 모듈은 `~/buntos-build/tb375fc/modules/lib/modules/7.2.12-tb375fc-<번호>`를 기기의 `/usr/lib/modules/`에 그대로 넣고 `depmod -a 7.2.12-tb375fc-<번호>`를 돌린다. 그다음 `boot.img`와 `boot.info`를 기기로 보내 `buntos-bootimg install boot.img boot.info`로 굽고 재부팅한다(바뀐 곳, 2026-12-11: 예전에는 `boot_b`에 `dd`로 썼다. 도구는 굽기 전의 커널을 `/var/lib/buntos/boot/prev.img`로 떠 두어 복구 메뉴의 "이전 커널로 켜기"가 쓰게 하고, 쓴 뒤 다시 읽어 해시를 맞댄다. `bsp/lenovo-tb375fc/README.md`의 "루트에서 부트 이미지 굽기"). 빌드마다 판 이름이 달라(2026-12-09부터) 폴더 이름을 바꾸지 않고, 이전 판 폴더는 되돌릴 때를 위해 남겨 둔다. 모듈과 두 프로필의 부트 이미지를 한 꾸러미로 묶어 `apt install ./buntos-tb375fc-kernel-<번호>_….deb` 하나로 넣을 수도 있다(바뀐 곳, 2026-12-11: `kernel/tb375fc/README.md`의 "커널 꾸러미". 꾸러미가 depmod와 굽기를 대신한다). `_a`로 넘어간 뒤 돌아오려면 전원 + 볼륨 올림으로 fastboot에 들어가 `fastboot --set-active=b`를 한다. 그때 재시도도 새로 채워진다.
 
 ## LK 트리 보기
 

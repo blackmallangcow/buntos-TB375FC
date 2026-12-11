@@ -7,6 +7,8 @@
 # - 출시용(release)에 개발용 문(USB 셸, 암호 없는 telnet, 자동 재부팅, 상태 덤프, set -x, 모든 기록 내기)이 있으면
 # - 루트를 가리키는 root=PARTLABEL=buntos가 없으면 (initramfs가 넘어가지 못하고 셸에 머문다)
 # - 명령줄이 커널 한도(arm64 COMMAND_LINE_SIZE 2048바이트)를 넘으면. LK 값과 커널이 덧붙이는 낱말의 자리를 남긴다
+# - 바뀐 곳(2026-12-11): 프로필 이름 낱말 buntos.profile=<이름>이 꼭 하나 없거나 파일 이름과 다르면. 커널 꾸러미와
+#   buntos-bootimg가 이 낱말로 켜진 기기의 프로필을 안다(설치기·복구 설계안 7.2a절)
 # 사용법: profile.sh <dev|release>
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -39,8 +41,10 @@ line=$({ grep -v '^[[:space:]]*#' "$file" || true; } | tr -s ' \t\n' ' ' | sed '
 
 read -r -a words <<<"$line"
 has_root=0
+profiles=()
 for w in "${words[@]}"; do
 	[[ $w == root=PARTLABEL=buntos ]] && has_root=1
+	[[ $w == buntos.profile=* ]] && profiles+=("${w#buntos.profile=}")
 	if [[ $name == release ]]; then
 		for bad in "${DEV_ONLY[@]}"; do
 			[[ ${w%%=*} == "$bad" ]] && die "release: 개발용 낱말 '$w'이 있다"
@@ -48,4 +52,6 @@ for w in "${words[@]}"; do
 	fi
 done
 (( has_root )) || die "$name: root=PARTLABEL=buntos가 없다"
+[[ ${#profiles[@]} -eq 1 ]] || die "$name: buntos.profile= 낱말이 하나여야 한다(${#profiles[@]}개)"
+[[ ${profiles[0]} == "$name" ]] || die "$name: buntos.profile=${profiles[0]}이 프로필 이름과 다르다"
 printf '%s\n' "$line"

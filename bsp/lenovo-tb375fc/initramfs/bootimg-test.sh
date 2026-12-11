@@ -33,6 +33,16 @@ check() {
 }
 
 real_dd=$(command -v dd)
+# 장치 흉내 파일($1)의 4100번째 바이트를 지금과 다른 값으로 바꾼다. $2는 진짜 dd(대역 dd가 부르므로 PATH의 dd를 쓰면
+# 자기를 다시 부른다). 바뀐 곳(2026-12-11): 처음에는 늘 'Z'를 써서, 무작위 이미지의 그 바이트가 원래 'Z'면(1/256)
+# 아무것도 바뀌지 않아 다시 읽기 시험 셋이 가끔 실패했다
+flip=$work/flip
+cat >"$flip" <<'EOF'
+#!/bin/sh
+b=$(od -An -tu1 -j4100 -N1 "$1" | tr -d ' ')
+printf "\\$(printf %o $(((b + 1) % 256)))" | "$2" of="$1" bs=1 seek=4100 conv=notrunc 2>/dev/null
+EOF
+chmod +x "$flip"
 d=$work/dir
 mods=$work/modules
 boot=$work/boot_b
@@ -139,11 +149,30 @@ for shell in "${shells[@]}"; do
 	check "같은 이미지를 다시 쓰면 바꾸지 않는다" \
 		'[[ $rc == 0 ]] && grep -q "이미 이 이미지" <<<"$out" && unchanged && cmp -s "$d/prev.img" "$work/prev.keep"'
 
-	# 다시 켜지 않고 한 번 더(켜져 있는 커널은 아직 382): 이전 커널은 cur.info로 안 384여야 한다
+	# 다시 켜지 않고 한 번 더(켜져 있는 커널은 아직 382)
+	# 바뀐 곳(2026-12-11, 커널 꾸러미): 처음에는 이전 커널이 cur.info의 384(켜 본 적 없는 커널)가 되는 것을 기대했다.
+	# 이제는 켜져 있는 382가 이전 커널로 남아야 한다
 	run install "$work/k385.img" "$work/k385.img.info"
-	check "켜기 전에 또 구우면 이전 커널은 cur.info의 384(켜져 있는 382가 아니다)" \
-		'[[ $rc == 0 ]] && grep -qx release=7.2.12-tb375fc-384 "$d/prev.info" && cmp -s -n 304096 "$d/prev.img" "$work/k384.img"'
-	check "그때는 켜져 있는 커널로 적었다고 말하지 않는다" '! grep -q "켜져 있는 커널로 적었다" <<<"$out"'
+	check "켜기 전에 또 구우면 켜 보지 않은 384는 이전 커널이 되지 않고 켜져 있는 382가 남는다" \
+		'[[ $rc == 0 ]] && cmp -s -n 204096 "$boot" "$work/k385.img" && grep -qx release=7.2.12-tb375fc-382 "$d/prev.info" &&
+		 cmp -s "$d/prev.img" "$work/prev.keep" && grep -qx release=7.2.12-tb375fc-385 "$d/cur.info" && no_new'
+	check "그때는 384를 켜 보지 않아 이전 커널로 두지 않는다고 말한다" \
+		'grep -q "384은 아직 켜 보지 않아" <<<"$out" && grep -q "이전 커널(7.2.12-tb375fc-382)" <<<"$out" &&
+		 ! grep -q "켜져 있는 커널로 적었다" <<<"$out"'
+	run kernel-removable 7.2.12-tb375fc-384
+	check "그 뒤 켜 보지 않은 384는 어디에도 쓰이지 않아 지울 수 있다" '[[ $rc == 0 ]]'
+
+	# 이전 커널이 켜져 있는 커널이 아니거나 쓸 수 없으면 예전처럼 boot_b(cur.info의 커널)를 떠 둔다
+	for spoil in 'rm "$d/prev.img"' 'echo sha256=0000 >>"$d/prev.info"' 'rm -r "$mods/7.2.12-tb375fc-382"' \
+		'sed -i s/release=7.2.12-tb375fc-382/release=7.2.12-tb375fc-380/ "$d/prev.info"'; do
+		fresh
+		run install "$work/k384.img" "$work/k384.img.info"
+		eval "$spoil"
+		cp "$boot" "$work/boot_b.384"
+		run install "$work/k385.img" "$work/k385.img.info"
+		check "이전 커널을 쓸 수 없으면($spoil) 켜기 전에 또 구울 때 boot_b의 384를 떠 둔다" \
+			'[[ $rc == 0 ]] && grep -qx release=7.2.12-tb375fc-384 "$d/prev.info" && cmp -s "$d/prev.img" "$work/boot_b.384" && no_new'
+	done
 
 	# 복구 메뉴에서 맞바꾼 뒤처럼 boot_b가 cur.info와 다르면 켜져 있는 커널로 안다
 	fresh
@@ -231,6 +260,128 @@ for shell in "${shells[@]}"; do
 	kill "$holder" 2>/dev/null || true
 	wait "$holder" 2>/dev/null || true
 	holder=''
+
+	# 바뀐 곳(2026-12-11): 프로필(설계안 7.2a절). cur.info·prev.info에 적고, 같은 판의 다른 프로필로 바꾸기를 받는다
+	fresh
+	echo 'console=tty0 root=PARTLABEL=buntos buntos.usbdebug=1' >"$work/cmdline"
+	run install "$work/k384.img" "$work/k384.img.info"
+	check "install: cur.info에 boot.info의 프로필(dev)" '[[ $rc == 0 ]] && grep -qx profile=dev "$d/cur.info"'
+	check "install: prev.info에 켜진 커널의 프로필(usbdebug=1이라 dev)" 'grep -qx profile=dev "$d/prev.info"'
+	mkimg "$work/k384r.img" 250000
+	mkinfo "$work/k384r.img" 7.2.12-tb375fc-384 profile=release
+	cp "$boot" "$work/boot_b.384dev"
+	# 384 개발용으로 다시 켰다(기기 시험과 같다). 켜지 않았으면 켜 보지 않은 384 dev는 이전 커널이 되지 않는다(위)
+	running=7.2.12-tb375fc-384
+	run install "$work/k384r.img" "$work/k384r.img.info"
+	check "같은 판(384)의 다른 프로필(release)로 바꿀 수 있다" \
+		'[[ $rc == 0 ]] && cmp -s -n 254096 "$boot" "$work/k384r.img" && grep -qx profile=release "$d/cur.info"'
+	check "그때 이전 커널은 같은 판의 dev(바꾸기 전 boot_b)" \
+		'grep -qx release=7.2.12-tb375fc-384 "$d/prev.info" && grep -qx profile=dev "$d/prev.info" && cmp -s "$d/prev.img" "$work/boot_b.384dev"'
+	run status
+	check "status: boot_b·이전 커널의 프로필과 꾸러미가 구울 프로필을 보인다" \
+		'grep -qx "boot_b의 프로필: release" <<<"$out" && grep -qx "이전 커널의 프로필: dev" <<<"$out" &&
+		 grep -qx "꾸러미가 구울 프로필: dev" <<<"$out"'
+	# 같은 판, 같은 프로필의 다른 이미지는 지금처럼 막는다
+	mkimg "$work/k384r2.img" 1000
+	mkinfo "$work/k384r2.img" 7.2.12-tb375fc-384 profile=release
+	refuse "같은 판, 같은 프로필의 다른 이미지" "판 이름이 같은 다른 이미지" "$work/k384r2.img" "$work/k384r2.img.info"
+	# 프로필을 모르면(옛 cur.info) 같은 판은 막는다
+	sed -i '/^profile=/d' "$d/cur.info"
+	mkinfo "$work/k384b.img" 7.2.12-tb375fc-384 profile=dev
+	refuse "boot_b의 프로필을 모르면 같은 판은 막는다(옛 cur.info)" "판 이름이 같은 다른 이미지" "$work/k384b.img" "$work/k384b.img.info"
+	mkinfo "$work/k384b.img" 7.2.12-tb375fc-384 profile=beta
+	refuse "boot.info의 프로필 값이 틀렸다" "프로필('beta')" "$work/k384b.img" "$work/k384b.img.info"
+	mkinfo "$work/k384b.img" 7.2.12-tb375fc-384
+
+	# 개발용 384에서 출시용 384로 바꾸고 다시 켠 뒤(boot_b = 켜진 출시용 384, 이전 커널 = 개발용 384) 385를 구우면 이전
+	# 커널은 켜져 있는 출시용 384(boot_b)여야 한다. prev.info의 판이 켜진 커널과 같아도 켜진 것은 boot_b다
+	fresh
+	echo 'console=tty0 root=PARTLABEL=buntos buntos.profile=release' >"$work/cmdline"
+	run install "$work/k384.img" "$work/k384.img.info"
+	running=7.2.12-tb375fc-384
+	run install "$work/k384r.img" "$work/k384r.img.info"
+	cp "$boot" "$work/boot_b.384rel"
+	run install "$work/k385.img" "$work/k385.img.info"
+	check "프로필을 바꿔 켠 뒤 또 구우면 이전 커널은 켜져 있는 출시용 384(boot_b)" \
+		'[[ $rc == 0 ]] && grep -qx profile=release "$d/prev.info" && cmp -s "$d/prev.img" "$work/boot_b.384rel"'
+	running=7.2.12-tb375fc-382
+
+	# kernel-installed(꾸러미 postinst가 부른다). 꾸러미 자리에 385의 두 프로필
+	kd=$work/kernels/7.2.12-tb375fc-385
+	rm -rf "$work/kernels"
+	mkdir -p "$kd"
+	for p in dev release; do
+		mkimg "$kd/boot-$p.img" 150000
+		mkinfo "$kd/boot-$p.img" 7.2.12-tb375fc-385 profile=$p
+		mv "$kd/boot-$p.img.info" "$kd/boot-$p.info"
+	done
+	kinst() { # kinst <명령줄 덧붙임> <프로필 파일 내용|-> <하위 명령과 인자...>
+		echo "console=tty0 root=PARTLABEL=buntos $1" >"$work/cmdline"
+		if [[ $2 == - ]]; then rm -f "$work/boot-profile"; else printf '%s\n' "$2" >"$work/boot-profile"; fi
+		shift 2
+		BUNTOS_BOOTIMG_KERNELS=$work/kernels BUNTOS_BOOTIMG_PROFILE=$work/boot-profile run "$@"
+	}
+	fresh
+	kinst buntos.profile=release - kernel-installed 7.2.12-tb375fc-385
+	check "kernel-installed: 새 판(385 > 382)이면 켜진 프로필(release)의 이미지를 굽는다" \
+		'[[ $rc == 0 ]] && cmp -s -n 154096 "$boot" "$kd/boot-release.img" && grep -qx profile=release "$d/cur.info"'
+	cp "$boot" "$work/boot_b.before"
+	kinst buntos.profile=release - kernel-installed 7.2.12-tb375fc-385
+	check "kernel-installed: 이미 그 이미지면 그대로" '[[ $rc == 0 && $out == *"이미"* ]] && unchanged'
+	kinst buntos.profile=release dev kernel-installed 7.2.12-tb375fc-385
+	check "kernel-installed: 같은 판이면 프로필 설정이 달라도 굽지 않고 명령을 알린다" \
+		'[[ $rc == 0 && $out == *"buntos-bootimg install $kd/boot-dev.img"* ]] && unchanged'
+	fresh
+	kinst 'buntos.usbdebug=1' - kernel-installed 7.2.12-tb375fc-385
+	check "kernel-installed: 프로필 낱말이 없으면 usbdebug=1로 dev" '[[ $rc == 0 ]] && cmp -s -n 154096 "$boot" "$kd/boot-dev.img"'
+	fresh
+	kinst 'buntos.profile=dev' '  # 설명
+release' kernel-installed 7.2.12-tb375fc-385
+	check "kernel-installed: 설정 파일(설명 줄 다음 낱말)이 켜진 프로필보다 앞선다" \
+		'[[ $rc == 0 ]] && cmp -s -n 154096 "$boot" "$kd/boot-release.img"'
+	for bad in 'releas' 'dev release' ''; do
+		fresh
+		kinst 'buntos.profile=dev' "$bad" kernel-installed 7.2.12-tb375fc-385
+		check "kernel-installed: 설정 값 '$bad'이면 실패하고 굽지 않는다" '[[ $rc != 0 && $err == *"release나 dev"* ]] && unchanged'
+	done
+	fresh
+	running=7.2.12-tb375fc-386
+	mkdir -p "$mods/7.2.12-tb375fc-386" && echo x >"$mods/7.2.12-tb375fc-386/modules.dep"
+	kinst '' - kernel-installed 7.2.12-tb375fc-385
+	check "kernel-installed: boot_b(켜진 386)보다 옛 판은 굽지 않는다" '[[ $rc == 0 && $out == *"새것이거나 같아"* ]] && unchanged'
+	fresh
+	running=6.12.0-generic
+	kinst '' - kernel-installed 7.2.12-tb375fc-385
+	check "kernel-installed: 우리 커널로 켜지지 않은 기계에서는 굽지 않고 0" '[[ $rc == 0 && $out == *"켜진 buntOS가 아니라"* ]] && unchanged'
+	fresh
+	kinst '' - kernel-installed 7.2.12-tb375fc-399
+	check "kernel-installed: 꾸러미 자리가 없으면 실패" '[[ $rc != 0 && $err == *"꾸러미가 깨졌다"* ]] && unchanged'
+	rm "$kd/boot-release.img"
+	kinst '' - kernel-installed 7.2.12-tb375fc-385
+	check "kernel-installed: 그 프로필의 이미지가 없으면 실패" '[[ $rc != 0 && $err == *"release 프로필 부트 이미지가 없다"* ]] && unchanged'
+	kinst '' - kernel-installed '../../etc'
+	check "kernel-installed: 판 이름이 틀리면 실패" '[[ $rc != 0 && $err == *"우리 커널 것이 아니다"* ]]'
+
+	# kernel-removable(꾸러미 prerm이 부른다)
+	fresh
+	run install "$work/k384.img" "$work/k384.img.info"
+	run kernel-removable 7.2.12-tb375fc-382
+	check "kernel-removable: 켜져 있는 커널(382)은 막는다" '[[ $rc != 0 && $err == *"켜져 있는 커널"* ]]'
+	running=7.2.12-tb375fc-385
+	run kernel-removable 7.2.12-tb375fc-384
+	check "kernel-removable: boot_b에 구운 커널(384)은 막는다" '[[ $rc != 0 && $err == *"boot_b에 구운 커널"* ]]'
+	run kernel-removable 7.2.12-tb375fc-382
+	check "kernel-removable: 이전 커널(382, prev.info)은 막는다" '[[ $rc != 0 && $err == *"이전 커널로 켜기"* ]]'
+	run kernel-removable 7.2.12-tb375fc-380
+	check "kernel-removable: 쓰지 않는 판은 0" '[[ $rc == 0 ]]'
+	rm "$d/prev.img"
+	run kernel-removable 7.2.12-tb375fc-382
+	check "kernel-removable: prev.img가 없으면 prev.info의 판도 지울 수 있다" '[[ $rc == 0 ]]'
+	running=7.2.12-generic
+	run kernel-removable 7.2.12-tb375fc-384
+	check "kernel-removable: 우리 커널로 켜지지 않은 기계(이미지 빌드)에서는 막지 않는다" '[[ $rc == 0 ]]'
+	running=7.2.12-tb375fc-382
+
 	run
 	check "인자가 없으면 사용법(2)" '[[ $rc == 2 && $err == 사용법:* ]]'
 	run install "$work/k384.img"
@@ -253,7 +404,7 @@ for shell in "${shells[@]}"; do
 #!/bin/sh
 "$real_dd" "\$@" || exit \$?
 case " \$* " in
-*" if=$work/k384.img of=$boot "*) printf 'Z' | "$real_dd" of="$boot" bs=1 seek=4100 conv=notrunc 2>/dev/null ;;
+*" if=$work/k384.img of=$boot "*) "$flip" "$boot" "$real_dd" ;;
 esac
 EOF
 	chmod +x "$work/fake/dd"
@@ -266,7 +417,7 @@ EOF
 #!/bin/sh
 "$real_dd" "\$@" || exit \$?
 case " \$* " in
-*" of=$boot "*) printf 'Z' | "$real_dd" of="$boot" bs=1 seek=4100 conv=notrunc 2>/dev/null ;;
+*" of=$boot "*) "$flip" "$boot" "$real_dd" ;;
 esac
 EOF
 	chmod +x "$work/fake/dd"
