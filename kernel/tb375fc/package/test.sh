@@ -10,7 +10,8 @@
 #    스크립트가 굽지 않아야 하고(이미지 빌드와 같은 길), depmod는 그 루트에만 돌고, 지우면 색인과 폴더까지 치운다
 # 3) 기기 길(통합): 꾸러미에서 꺼낸 스크립트를 진짜 buntos-bootimg(../../../bsp/.../usr/sbin)와 이어 돌린다. boot_b는
 #    보통 파일, 모듈과 명령줄은 임시 디렉터리다. 프로필 고르기, 새 판만 굽기, 지우기 막기를 본다
-# dpkg --root는 root로 돈다(클라우드와 빌드 VM의 sudo). depmod는 PATH 앞의 대역이 부른 인자를 적는다.
+# root가 아니어도 돈다. 바뀐 곳(2026-12-11, 맥 빌드 VM): 처음에는 dpkg가 root를 요구해 sudo 없이 돌리면 2)의 여섯이
+# 실패했다. 다른 루트에 까는 시험이라 --force-not-root를 준다. depmod는 PATH 앞의 대역이 부른 인자를 적는다.
 # 사용법: package/test.sh
 # shellcheck disable=SC2016,SC2034 # check의 조건은 작은따옴표 글을 eval로 풀고, 그 안에서 읽는 값은 안 쓰는 것처럼 보인다
 set -euo pipefail
@@ -180,7 +181,7 @@ printf '#!/bin/sh\necho "$*" >>%s\n' "$work/bootimg.calls" >"$work/fakebin/bunto
 chmod +x "$work/fakebin/depmod" "$work/fakebin/buntos-bootimg"
 rm -f "$work/depmod.calls" "$work/bootimg.calls"
 # 클라우드(amd64)에서도 돌게 아키텍처는 보지 않는다(빌드 VM은 arm64라 같다)
-dpkgr() { PATH="$work/fakebin:$PATH" dpkg --root="$r" --force-script-chrootless --force-architecture --log=/dev/null "$@"; }
+dpkgr() { PATH="$work/fakebin:$PATH" dpkg --root="$r" --force-script-chrootless --force-architecture --force-not-root --log=/dev/null "$@"; }
 set +e
 dpkgr -i "$deb" >"$work/dpkg.out" 2>&1
 rc=$?
