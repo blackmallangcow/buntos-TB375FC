@@ -8,8 +8,8 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `boot/test.sh` | 넷을 만들어 다시 풀고 넣은 것과 바이트를 견준다. 원래 이미지가 있으면 머리 필드도 견준다(`check_images.py`) |
 | `initramfs/` | busybox initramfs. 화면·UART에 셸을 띄우고, 직전 부팅의 pstore 기록을 떠 둔다. 명령줄에 `root=`가 있으면 그 파티션으로 넘어간다(`switch_root`). 못 넘어가면 까닭을 남기고 복구 메뉴(아래 절)를 띄운다. 메뉴가 뜨지 못하면 셸과 USB 가젯(ACM + NCM, 기기 172.16.42.1)으로 남아 nvdata·nvcfg·persist를 읽기 전용으로 붙인다 |
 | `initramfs/test.sh` | 루트 전환을 QEMU virt에서 시험한다. 쪽 4096바이트 GPT 디스크, 넘어가지 못하는 경우 열아홉 가지, boot.conf, 복구 메뉴(화면을 `buntos-recovery preview`와 픽셀까지 맞대고 키를 넣는다), `--root`를 주면 systemd·가젯·SSH까지 본다. 시험 이미지 설정은 `initramfs/test-image/` |
-| `initramfs/recovery-action-test.sh` | 복구 메뉴의 디스크 일(`recovery-action`)과 `buntos-recovery`의 도구(스냅숏, 슬롯, 파일 꺼내기 서버)를 루프 장치의 진짜 btrfs에서 시험한다. 기기와 QEMU 없이 루트 권한만 있으면 busybox sh와 dash로 돈다. 2026-12-11부터 `buntos-bootimg install`로 구운 뒤 "이전 커널로 켜기"로 되돌리는 길도 본다 |
-| `initramfs/bootimg-test.sh` | 루트에서 부트 이미지를 굽는 `buntos-bootimg`의 단위 시험(2026-12-11). boot_b를 보통 파일로 두고 root 없이 dash와 busybox sh로 돈다. 다시 읽기가 틀리는 장치와 자리 모자람은 대역(`dd`, `df`)으로 흉내 낸다. 프로필, 꾸러미가 부르는 `kernel-installed`·`kernel-removable`도 본다 |
+| `initramfs/recovery-action-test.sh` | 복구 메뉴의 디스크 일(`recovery-action`)과 `buntos-recovery`의 도구(스냅숏, 슬롯, 파일 꺼내기 서버)를 루프 장치의 진짜 btrfs에서 시험한다. 기기와 QEMU 없이 루트 권한만 있으면 busybox sh와 dash로 돈다. 2026-12-11부터 `buntos-bootimg install`로 구운 뒤 "이전 커널로 켜기"로 되돌리는 길과, "이전 시스템으로 켜기"가 커널도 그 스냅숏에 맞추는 길(맞는 이전 커널이 없으면 멈추는지, 루트를 돌리지 못하면 커널도 되돌리는지)을 본다 |
+| `initramfs/bootimg-test.sh` | 루트에서 부트 이미지를 굽는 `buntos-bootimg`의 단위 시험(2026-12-11). boot_b를 보통 파일로 두고 root 없이 dash와 busybox sh로 돈다. 다시 읽기가 틀리는 장치와 자리 모자람은 대역(`dd`, `df`)으로 흉내 낸다. 프로필, 꾸러미가 부르는 `kernel-installed`·`kernel-removable`, `apt-guard rollback`이 부르는 `fit-root`도 본다 |
 | `mkosi.extra/` | 진짜 루트에 넣는 것: 개발용 USB 길(가젯 스크립트, 서비스 셋), 프리셋, apt 보호(아래 절), 파일 시스템 늘리기 설정, UFS를 데스크톱에서 가리는 udev 규칙(`usr/lib/udev/rules.d/90-buntos-tb375fc-hide-ufs.rules`), UFS 부트 LU(프리로더)를 떼어 내는 udev 규칙(`usr/lib/udev/rules.d/60-buntos-tb375fc-ufs-boot-lu.rules`), 부팅 때 드라이버를 올리는 서비스(`buntos-display`, `buntos-gpu`, `buntos-wifi`, `buntos-charge`) |
 | `video/test.sh` | `video-up`을 가짜 sysfs·modprobe·systemctl과 가짜 시계로 시험한다. 덮개를 닫고 켠 깜빡임, 3초 경계, 올리는 도중 꺼짐, 바깥 화면만 켜짐, `--late`에서 화면이 켜진 뒤 올리는지, 모듈이 실패할 때를 본다. 기기와 루트 권한이 필요 없다 |
 | `wifi/test.sh` | `wifi-boot-kick`을 가짜 busybox·modprobe·systemctl·sleep으로 시험한다. 주소가 있을 때 손대지 않는지, 없을 때 내리고 올리는 차례, Bluetooth 서비스의 상태(돌았음·실패·돌지 않음)마다 주소를 넣는 길, 실패를 실패로 끝내는지 본다. 기기와 루트 권한이 필요 없다 |
@@ -210,7 +210,7 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initra
 | 줄 | 하는 일 |
 |---|---|
 | 다시 시도하기 | boot.conf의 실패 횟수를 0으로 하고 다시 켠다 |
-| 이전 시스템으로 켜기 | 지금 루트를 `<이름>.before-rollback-<시각>`으로 남기고 가장 새 apt-guard 스냅숏을 쓰기 가능한 루트로 만든다(`apt-guard rollback`과 같다). 지금은 `/home`이 루트 안에 있어 홈도 그날로 돌아간다. 홈이 `@home`으로 떨어져 있으면 그대로 둔다 |
+| 이전 시스템으로 켜기 | 지금 루트를 `<이름>.before-rollback-<시각>`으로 남기고 가장 새 apt-guard 스냅숏을 쓰기 가능한 루트로 만든다(`apt-guard rollback`과 같다). 지금은 `/home`이 루트 안에 있어 홈도 그날로 돌아간다. 홈이 `@home`으로 떨어져 있으면 그대로 둔다. 바뀐 곳(2026-12-11): 그 스냅숏에 켜져 있는 커널의 모듈이 없으면(커널 꾸러미를 깔기 전의 스냅숏) 먼저 "이전 커널로 켜기"처럼 `boot_b`를 `prev.img`로 바꾼다. 이전 커널의 모듈이 스냅숏에도 지금 루트에도 있어야 하고, 아니면 아무것도 바꾸지 않고 멈춘다. 루트를 돌리지 못하면 커널도 되돌린다. 처음에는 루트만 돌려 지금 커널이 모듈 없는 루트로 켜졌다 |
 | 이전 커널로 켜기 | 루트의 `/var/lib/buntos/boot/prev.img`(이전 부트 이미지)를 지금 슬롯의 boot에 쓰고, 다시 읽어 해시를 맞댄다. 다르면 원래 것을 되써 둔다. `prev.img`는 루트에서 `buntos-bootimg install`로 구울 때 생긴다(아래) |
 | 파일 꺼내기 | 루트를 읽기 전용으로 붙이고 USB 네트워크에 홈 폴더를 보인다. 맥 브라우저로 `http://172.16.42.1`을 연다. 폴더는 tar로 받는다 |
 | 안드로이드로 돌아가기 | misc에서 슬롯 a를 활성으로 하고 다시 켠다(fastboot `--set-active=a`와 같은 값) |
@@ -248,6 +248,7 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initra
     - 켜져 있는 커널
     - `boot_b`에 구운 커널
     - 복구 메뉴의 이전 커널(`prev.info`)
+- `fit-root <루트>`(바뀐 곳, 2026-12-11): `apt-guard rollback`이 루트를 돌리기 전에 부른다(`apt-guard.conf.d/50-tb375fc.conf`의 `GUARD_ROLLBACK_HOOK`). 그 루트(스냅숏)에 `boot_b` 커널의 모듈이 있으면 아무것도 하지 않는다. 없으면 `prev.img`를 `install`과 같은 차례로 구워 이전 커널로 바꾼다. 이전 커널의 모듈이 그 루트와 지금 루트 모두에 있어야 하고, 아니면 1로 끝나 `rollback`이 아무것도 바꾸지 않는다. 지금 루트에도 모듈이 있어야 하는 것은, 그 뒤 루트 이름 바꾸기가 실패해도 지금 루트로 켜지게 하려는 것이다.
 
 ```bash
 bsp/lenovo-tb375fc/initramfs/bootimg-test.sh
@@ -289,5 +290,12 @@ apt-guard rollback <스냅숏>      # 다음 부팅부터 루트 전체를 그�
 ```
 
 `apt-guard`는 `/usr/libexec/buntos/`에 있다. `BUNTOS_APT_NO_SNAPSHOT=1`을 붙이면 스냅숏을 건너뛴다.
+
+커널 꾸러미와 함께 쓰는 것(바뀐 곳, 2026-12-11, 설치기·복구 설계안 7.2a절):
+
+- `GUARD_MANAGED+=('buntos-tb375fc-kernel-*=/usr/lib/modules/*')`: 커널 꾸러미가 가진 모듈 폴더(`/usr/lib/modules/<판>`)는 해시를 재지 않는다. 손으로 넣은 모듈 폴더(꾸러미 이전의 개발 커널)는 그대로 지켜 보아, Debian 커널 꾸러미가 덮으면 알린다. apt 앞뒤 어느 쪽에서든 꾸러미 것이던 폴더는 양쪽 목록에서 빼므로, 꾸러미를 지우거나 손으로 넣은 폴더를 꾸러미가 넘겨받아도 알리지 않는다. 처음에는 꾸러미를 깔면 "더한 파일", 지우면 "바꾼 파일"로 알렸고, 그 뒤 `restore`가 지운 꾸러미의 모듈을 주인 없는 파일로 되살렸다.
+- `GUARD_ROLLBACK_HOOK=(/usr/sbin/buntos-bootimg fit-root)`: `rollback`이 루트를 돌리기 전에 `boot_b`를 그 스냅숏에 맞춘다(위 `buntos-bootimg` 절). 맞추지 못하면 루트도 그대로 둔다. 커널은 루트 밖의 `boot_b`에 있어서, 처음에는 루트만 돌려 커널 꾸러미를 깔기 전의 스냅숏으로 돌리면 지금 커널이 모듈 없는 루트로 켜졌다.
+- `rollback`은 `apt-guard`가 만든 이름(`apt-YYYYMMDD-HHMMSS`)만 받는다. 이름이 경로에 들어가므로 다른 서브볼륨을 고르지 못하게 한다.
+- 시험: `sudo tests/unit/apt-guard-test.sh`. 가짜 dpkg 상태(`DPKG_ADMINDIR`)로 꾸러미 폴더 빼기를 보고, 루프 장치의 btrfs에서 진짜 `buntos-bootimg fit-root`를 훅으로 걸어 `rollback`을 끝까지 돌린다. 이 시험이 기존 비교 함수의 버그 둘도 찾았다. 앞 목록이 비면 비교하지 않았고(`[ -s ]`), awk가 빈 첫 파일을 가리지 못해(`NR == FNR`) 지켜 보는 파일이 모두 지워져도 알리지 않았다.
 
 **기기에서 본 것(2026-11-05):** `apt-get upgrade`로 39개를 실제로 올렸다. 지켜 보는 파일 1718개의 해시가 그대로이고, `wpa_supplicant` 재시작이 막혀 Wi-Fi와 세션이 끊기지 않았고, 스냅숏이 올리기 전 판을 담고 있다. Debian 커널 설치와 `libseat1` 제거, 커널 제거는 거부되고 `autoremove`는 지우는 것이 없다. 일부러 우리 파일을 덮어쓰는 꾸러미를 넣으면 `post`가 알리고 `restore`가 되돌린다. 올린 뒤 재부팅하면 실패한 서비스 없이 로그인 화면까지 뜨고 새 `wpa_supplicant`가 돈다. **못 본 것:** `rollback` 뒤의 부팅(이름 바꾸기와 스냅숏 풀기까지만 봤다), mkosi 이미지 안에서 `apt-guard install`.

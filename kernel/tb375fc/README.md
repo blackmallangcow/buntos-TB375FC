@@ -64,6 +64,8 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'kernel/tb375fc/debian-con
 
 깔면 postinst가 `depmod` 뒤 기기의 `buntos-bootimg kernel-installed`를 부른다. 그 판이 `boot_b`의 것보다 새것이면 이 기기 프로필의 이미지를 굽고, 굽기 전 커널은 복구 메뉴의 이전 커널로 남긴다. 기기 프로필은 `/etc/buntos/boot-profile`이 있으면 그것이고, 없으면 켜진 커널의 것이다. 이미지 빌드나 다른 루트(`DPKG_ROOT`)에서는 굽지 않는다. 켜져 있는 커널, `boot_b`의 커널, 이전 커널의 꾸러미는 prerm이 지우지 못하게 막는다.
 
+바뀐 곳(2026-12-11): apt 보호(`apt-guard`)는 꾸러미의 모듈 폴더를 지켜 보는 파일에서 빼고(`GUARD_MANAGED`), 스냅숏으로 되돌릴 때(`apt-guard rollback`, 복구 메뉴의 "이전 시스템으로 켜기")는 그 스냅숏에 모듈이 없는 커널이면 `boot_b`를 이전 커널로 바꾼다. 처음 판은 꾸러미를 깔고 지울 때마다 우리 파일이 바뀌었다고 알렸고, 꾸러미를 깔기 전의 스냅숏으로 돌리면 모듈 없는 커널로 켜졌다. 자세한 것은 [BSP README](../../bsp/lenovo-tb375fc/README.md)의 apt 절과 `buntos-bootimg` 절이다.
+
 같은 빌드로 두 프로필을 만든 뒤 묶는다. 두 이미지의 판이 다르거나, 해시·크기·머리가 `boot.info`와 맞지 않거나, 모듈이 없으면 멈춘다. 같은 입력이면 바이트까지 같은 .deb가 나온다. 이미 낸 이름의 다른 꾸러미는 만들지 않는다.
 
 ```bash

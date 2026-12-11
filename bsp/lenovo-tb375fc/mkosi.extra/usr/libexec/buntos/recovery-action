@@ -246,7 +246,7 @@ do_retry() {
 }
 
 do_prev_system() {
-	local sub snap old parent
+	local sub snap old parent d='' prel='' pprof='' back=''
 	top_mount rw || die "cannot mount the top of ${root_dev:-the root} read-write"
 	sub=$(root_sub) || {
 		top_umount
@@ -256,48 +256,91 @@ do_prev_system() {
 		top_umount
 		die "no apt-guard snapshot in /snapshots"
 	}
+	# 바뀐 곳(2026-12-11, 커널 꾸러미): 처음에는 루트만 돌렸다. 커널 꾸러미를 깐 뒤 되돌리면 스냅숏(꾸러미 앞)에는 지금
+	# 커널의 모듈이 없어, boot_<슬롯>의 커널이 모듈 없는 루트로 켜졌다(Wi-Fi, GPU 같은 모듈이 모두 없다). 이제 스냅숏에
+	# 지금 커널의 모듈이 없으면 이전 커널(꾸러미 앞의 커널)로 함께 바꾼다. 이전 커널은 지금 루트에도 모듈이 있어야 하므로
+	# (prev_kernel_dir), 루트를 돌리다 실패해도 켜지는 짝이다. 맞는 것이 없으면 아무것도 바꾸지 않는다
+	if [ ! -d "$TOP/snapshots/$snap/usr/lib/modules/$RELEASE" ]; then
+		# 판 이름은 경로에 들어가므로 /가 없어야 한다
+		if d=$(prev_kernel_dir "$sub") && prel=$(info "$d/prev.info" release) &&
+			[ -n "$prel" ] && [ "${prel#*/}" = "$prel" ] && [ -d "$TOP/snapshots/$snap/usr/lib/modules/$prel" ]; then
+			pprof=$(info "$d/prev.info" profile)
+		else
+			top_umount
+			die "$snap has no modules for kernel $RELEASE and no previous kernel fits it"
+		fi
+		if ! swap_prev_kernel "$d" "$RELEASE" "$(running_profile)"; then
+			top_umount
+			exit 1
+		fi
+	fi
 	old=$sub.before-rollback-$(date +%Y%m%d-%H%M%S)
 	parent=$(dirname "$TOP/$sub")
 	if is_subvol "$TOP/$sub"; then
-		mv "$TOP/$sub" "$TOP/$old" || {
+		if ! mv "$TOP/$sub" "$TOP/$old"; then
+			if [ -z "$d" ] || undo_kernel_swap "$d" "$prel" "$pprof"; then
+				echo changed=0
+			fi
 			top_umount
 			die "cannot rename $sub"
-		}
+		fi
 		echo changed=1
 	fi
 	if ! "$TOOL" snapshot "$TOP/snapshots/$snap" "$parent" "${sub##*/}" --rw >&2; then
-		# 이름을 되돌리면 바꾼 것이 없다. 되돌리지 못하면 changed=1이 이미 나갔다
-		[ -d "$TOP/$old" ] && mv "$TOP/$old" "$TOP/$sub" && echo changed=0
+		# 이름을 되돌리면 루트는 바꾼 것이 없다. 커널도 되돌리면 아무것도 바꾸지 않은 것이다
+		[ -d "$TOP/$old" ] && mv "$TOP/$old" "$TOP/$sub" && back=1
+		if [ -n "$back" ] && { [ -z "$d" ] || undo_kernel_swap "$d" "$prel" "$pprof"; }; then
+			echo changed=0
+		fi
 		top_umount
 		die "cannot restore $snap as $sub"
 	fi
 	echo changed=1
 	reset_pending
 	top_umount
-	say "root: $sub is now $snap; the old one is kept as $old"
+	if [ -n "$d" ]; then
+		say "root: $sub is now $snap with kernel $prel; the old one is kept as $old"
+	else
+		say "root: $sub is now $snap; the old one is kept as $old"
+	fi
 	leave_recovery_mode
 	echo next=reboot
 }
 
-do_prev_kernel() {
-	local sub d size want got cur new rel
-	top_mount rw || die "cannot mount the top of ${root_dev:-the root} read-write"
-	if ! sub=$(root_sub) || ! d=$(prev_kernel_dir "$sub"); then
-		top_umount
-		die "no previous kernel (prev.img, prev.info, modules)"
-	fi
+# 앞에서 맞바꾼 커널을 되돌린다(지금 boot_<슬롯>에는 이전 커널 $2가 들어 있다). 되돌리지 못하면 changed=1을 다시 내
+# 화면이 "바꾸지 않았다"고 말하지 않게 한다. 그때도 boot_<슬롯>의 커널은 지금 루트에 모듈이 있다
+undo_kernel_swap() {
+	swap_prev_kernel "$@" && return 0
+	echo changed=1
+	return 1
+}
+
+# 실패의 까닭을 기록과 표준 에러에 내고 1로 돌아간다(die와 같지만 끝내지 않는다)
+fail() {
+	say "$*"
+	echo "$*" >&2
+	return 1
+}
+
+# 이전 커널(<d>/prev.img)을 boot_<슬롯>에 쓰고 다시 읽어 맞대고, 지금 boot_<슬롯>의 것을 prev.img로 남긴다(맞바꾸기).
+# $2·$3은 지금 boot_<슬롯>에 든 커널의 판과 프로필이다(새 prev.info에 적는다). 쓰기 시작하면 changed=1을, 원래 것을 되써
+# 두었으면 changed=0을 낸다. 맨 위는 부르는 쪽이 붙이고 푼다.
+# 바뀐 곳(2026-12-11): do_prev_kernel에서 떼어 냈다. "이전 시스템으로 켜기"도 커널을 그 시스템에 맞출 때 쓰고, 루트를 돌리지
+# 못하면 같은 것으로 되돌린다(그때 boot_<슬롯>에 든 것은 켜져 있는 커널이 아니라 이전 커널이라 판을 받는다)
+swap_prev_kernel() {
+	local d="$1" now_rel="$2" now_profile="$3" size want got cur new rel
 	size=$(stat -c %s "$d/prev.img")
 	want=$(sha256sum <"$d/prev.img" | cut -d' ' -f1)
 	got=$(info "$d/prev.info" sha256)
 	if [ -n "$got" ] && [ "$got" != "$want" ]; then
-		top_umount
-		die "prev.img does not match the sha256 in prev.info"
+		fail "prev.img does not match the sha256 in prev.info"
+		return 1
 	fi
 	# 지금 것을 먼저 루트에 떠 둔다. 이것이 다음의 이전 커널이다
 	if ! dd if="$boot" of="$d/cur.img.new" bs=1M 2>/dev/null || ! sync; then
 		rm -f "$d/cur.img.new"
-		top_umount
-		die "cannot save the current boot image"
+		fail "cannot save the current boot image"
+		return 1
 	fi
 	cur=$(sha256sum <"$d/cur.img.new" | cut -d' ' -f1)
 	echo changed=1
@@ -310,22 +353,36 @@ do_prev_kernel() {
 			echo changed=0
 			rm -f "$d/cur.img.new"
 		fi
-		top_umount
-		die "boot_$slot did not read back as prev.img"
+		fail "boot_$slot did not read back as prev.img"
+		return 1
 	fi
 	rel=$(info "$d/prev.info" release)
 	# 바뀐 곳(2026-12-11): 프로필도 적는다(buntos-bootimg가 cur.info·prev.info에 적는 것과 같다)
 	{
-		echo "build=$(build_of "$RELEASE")"
-		echo "release=$RELEASE"
+		echo "build=$(build_of "$now_rel")"
+		echo "release=$now_rel"
 		echo "sha256=$cur"
-		echo "profile=$(running_profile)"
+		[ -z "$now_profile" ] || echo "profile=$now_profile"
 	} >"$d/prev.info.new"
 	sync
 	mv -f "$d/cur.img.new" "$d/prev.img"
 	mv -f "$d/prev.info.new" "$d/prev.info"
+	sync
+	say "boot_$slot: wrote the previous kernel ($rel); the current one ($now_rel) is now prev.img"
+}
+
+do_prev_kernel() {
+	local sub d
+	top_mount rw || die "cannot mount the top of ${root_dev:-the root} read-write"
+	if ! sub=$(root_sub) || ! d=$(prev_kernel_dir "$sub"); then
+		top_umount
+		die "no previous kernel (prev.img, prev.info, modules)"
+	fi
+	if ! swap_prev_kernel "$d" "$RELEASE" "$(running_profile)"; then
+		top_umount
+		exit 1
+	fi
 	top_umount
-	say "boot_$slot: wrote the previous kernel ($rel); the current one is now prev.img"
 	leave_recovery_mode
 	echo next=reboot
 }

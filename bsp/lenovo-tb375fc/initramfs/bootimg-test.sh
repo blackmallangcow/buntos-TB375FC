@@ -99,7 +99,7 @@ fresh() {
 run() {
 	set +e
 	# shellcheck disable=SC2086 # $shell은 "busybox sh"처럼 낱말 둘일 수 있다
-	out=$(env BUNTOS_BOOTIMG_CMDLINE="$work/cmdline" BUNTOS_BOOTIMG_DIR="$d" BUNTOS_BOOTIMG_MODULES="$mods" \
+	out=$(env TMPDIR="$work" BUNTOS_BOOTIMG_CMDLINE="$work/cmdline" BUNTOS_BOOTIMG_DIR="$d" BUNTOS_BOOTIMG_MODULES="$mods" \
 		BUNTOS_BOOTIMG_BOOT="$boot" BUNTOS_BOOTIMG_RELEASE="$running" PATH="${fakepath:+$fakepath:}$PATH" \
 		$shell "$tool" "$@" 2>"$work/err")
 	rc=$?
@@ -381,6 +381,43 @@ release' kernel-installed 7.2.12-tb375fc-385
 	run kernel-removable 7.2.12-tb375fc-384
 	check "kernel-removable: 우리 커널로 켜지지 않은 기계(이미지 빌드)에서는 막지 않는다" '[[ $rc == 0 ]]'
 	running=7.2.12-tb375fc-382
+
+	# fit-root(apt-guard rollback의 훅, 2026-12-11). 스냅숏 흉내: 모듈 폴더만 있는 디렉터리
+	sroot=$work/snaproot
+	snap_mods() { rm -rf "$sroot"; mkdir -p "$sroot/usr/lib/modules"; local v; for v in "$@"; do
+		mkdir -p "$sroot/usr/lib/modules/$v" && echo x >"$sroot/usr/lib/modules/$v/modules.dep"; done; }
+	# boot_b 앞에 382의 부트 이미지 머리를 둔다(fit-root는 install처럼 이전 커널이 부트 이미지인지 본다)
+	kfresh() {
+		fresh
+		"$real_dd" if="$work/k382.img" of="$boot" conv=notrunc 2>/dev/null
+		cp "$boot" "$work/boot_b.before"
+	}
+	mkimg "$work/k382.img" 100000
+	kfresh
+	run install "$work/k384.img" "$work/k384.img.info"
+	cp "$boot" "$work/boot_b.384"
+	snap_mods 7.2.12-tb375fc-382 7.2.12-tb375fc-384
+	run fit-root "$sroot"
+	check "fit-root: 그 루트에 boot_b 커널(384)의 모듈이 있으면 그대로" '[[ $rc == 0 && $out == *"그대로 둔다"* ]] && cmp -s "$boot" "$work/boot_b.384"'
+	snap_mods 7.2.12-tb375fc-382
+	run fit-root "$sroot"
+	check "fit-root: 없으면 이전 커널(382, 그 루트에 모듈이 있다)을 굽는다" \
+		'[[ $rc == 0 && $out == *"이전 커널(7.2.12-tb375fc-382)로 바꾼다"* ]] && cmp -s "$boot" "$work/boot_b.before"'
+	check "fit-root: 켜 보지 않은 384는 이전 커널이 되지 않고 382가 남는다" \
+		'grep -qx release=7.2.12-tb375fc-382 "$d/prev.info" && grep -qx release=7.2.12-tb375fc-382 "$d/cur.info" && no_new'
+	for spoil in 'snap_mods 7.2.12-tb375fc-380' 'rm -r "$mods/7.2.12-tb375fc-382"' 'rm "$d/prev.img"' \
+		'echo sha256=0000000000000000000000000000000000000000000000000000000000000000 >>"$d/prev.info"' 'rm -r "$sroot/usr"'; do
+		kfresh
+		run install "$work/k384.img" "$work/k384.img.info"
+		snap_mods 7.2.12-tb375fc-382
+		eval "$spoil"
+		cp "$boot" "$work/boot_b.384"
+		run fit-root "$sroot"
+		check "fit-root: 맞출 수 없으면($spoil) 실패하고 boot_b를 건드리지 않는다" \
+			'[[ $rc != 0 ]] && cmp -s "$boot" "$work/boot_b.384" && no_new && ! ls "$work"/buntos-bootimg-fit.* >/dev/null 2>&1'
+	done
+	run fit-root
+	check "fit-root 인자가 없으면 사용법(2)" '[[ $rc == 2 ]]'
 
 	run
 	check "인자가 없으면 사용법(2)" '[[ $rc == 2 && $err == 사용법:* ]]'

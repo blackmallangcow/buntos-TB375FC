@@ -22,20 +22,25 @@
 #   restore   post가 알린 파일을 가장 새 스냅숏에서 되돌린다 (스냅숏을 쓰는 루트에서만)
 #   rollback <스냅숏>  다음 부팅부터 루트 전체를 그 스냅숏으로 돌린다 (스냅숏을 쓰는 루트에서만)
 #
+# 꾸러미가 가진 폴더(GUARD_MANAGED)는 지켜 보는 경로 안에 있어도 해시를 재지 않는다. 그 안은 dpkg가 깔고 지운다.
+# 부트 이미지를 루트 밖에 두는 보드는 GUARD_ROLLBACK_HOOK으로 rollback 앞에서 부트 쪽을 그 스냅숏에 맞춘다.
+#
 # 곧바로 하고 싶으면 BUNTOS_APT_NO_SNAPSHOT=1 apt-get ...으로 스냅숏을 건너뛴다.
 set -uo pipefail
 
 # 패키지 매니저의 packagekitd에서도 불린다. PATH가 다를 수 있다
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
-CONF=/etc/buntos/apt-guard.conf
-CONF_D=/etc/buntos/apt-guard.conf.d
-RUN=/run/buntos-apt-guard
-STATE=/var/lib/buntos/apt-guard
-LOG=/var/log/buntos-apt-guard.log
+# 바뀐 곳(2026-12-11): 시험(tests/unit/apt-guard-test.sh)이 설정과 상태 자리를 바꿀 수 있게 했다. 기기에서는 쓰지 않는다
+CONF=${BUNTOS_APT_GUARD_CONF:-/etc/buntos/apt-guard.conf}
+CONF_D=${BUNTOS_APT_GUARD_CONF_D:-/etc/buntos/apt-guard.conf.d}
+RUN=${BUNTOS_APT_GUARD_RUN:-/run/buntos-apt-guard}
+STATE=${BUNTOS_APT_GUARD_STATE:-/var/lib/buntos/apt-guard}
+LOG=${BUNTOS_APT_GUARD_LOG:-/var/log/buntos-apt-guard.log}
 META=buntos-runtime
 
 GUARD_PATHS=() GUARD_ELF=() GUARD_LIBS=() GUARD_DEPENDS=() GUARD_HOLD=() GUARD_DIVERT=() GUARD_UNITS=()
+GUARD_MANAGED=() GUARD_ROLLBACK_HOOK=()
 GUARD_KEEP=3 GUARD_MIN_FREE_GB=3
 # 공통 설정에 보드 설정을 얹는다
 for conf in "$CONF" "$CONF_D"/*.conf; do
@@ -64,9 +69,10 @@ in_chroot() {
 in_chroot && LOG=/dev/null
 
 # 루트가 btrfs 서브볼륨이면 dev와 sub를 채운다. 예: /dev/sdc83[/buntos-full] btrfs
+# 바뀐 곳(2026-12-11): 시험은 루프 장치의 서브볼륨을 붙인 곳을 루트로 준다(BUNTOS_APT_GUARD_ROOT)
 root_parse() {
 	local src fstype
-	read -r src fstype < <(findmnt -nro SOURCE,FSTYPE /)
+	read -r src fstype < <(findmnt -nro SOURCE,FSTYPE "${BUNTOS_APT_GUARD_ROOT:-/}")
 	[ "${fstype:-}" = btrfs ] || return 1
 	case "$src" in
 	*\[/*\]) ;;
@@ -135,15 +141,58 @@ snapshot() {
 	return $rc
 }
 
+# 바뀐 곳(2026-12-11, 커널 꾸러미): GUARD_MANAGED(꾸러미 글롭=폴더 글롭)의 꾸러미가 가진 폴더를 낸다. 그 아래는 dpkg가
+# 깔고 지우는 곳이라 해시를 재지 않는다. 처음에는 지켜 보는 /usr/lib/modules에 커널 꾸러미를 깔면 "더한 파일",
+# 지우면 "바꾼 파일"로 알렸고, 그 뒤 restore가 지운 꾸러미의 모듈을 주인 없는 파일로 되살렸다.
+# 폴더 글롭의 * 하나는 한 단계만 받는다(/usr/lib/modules/*는 /usr/lib/modules/<판>이지 그 아래가 아니다)
+managed_dirs() {
+	local entry pkgs pkg dirs line
+	for entry in "${GUARD_MANAGED[@]}"; do
+		dirs=${entry#*=}
+		# 파일이 남아 있을 수 있는 상태만(설치됨, 풀림, 반쯤 설정됨 따위). 지워졌거나(n) 설정 파일만 남은(c) 것은 뺀다
+		pkgs=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' "${entry%%=*}" 2>/dev/null |
+			awk 'substr($1, 2, 1) !~ /[nc]/ { print $2 }')
+		for pkg in $pkgs; do
+			dpkg-query -L "$pkg" 2>/dev/null | while IFS= read -r line; do
+				# shellcheck disable=SC2053 # 오른쪽은 글롭이다
+				if [[ $line == $dirs && $line != $dirs/* && -d $line ]]; then
+					echo "$line"
+				fi
+			done
+		done
+	done | sort -u
+}
+
+# find -path의 글롭 글자를 글자 그대로 받게 한다
+glob_quote() {
+	# shellcheck disable=SC2001 # 글자 묶음의 글자마다 \를 붙이는 것은 ${//}보다 sed가 bash 판(patsub_replacement)에 덜 기댄다
+	sed 's/[][*?\\]/\\&/g' <<<"$1"
+}
+
+# 지켜 보는 파일. $1은 빼고 볼 폴더 목록 파일(없으면 지금의 managed_dirs)
 guard_files() {
-	local p
+	local p d skip=()
+	while IFS= read -r d; do
+		[ -n "$d" ] && skip+=(-o -path "$(glob_quote "$d")")
+	done < <(if [ -n "${1:-}" ]; then cat "$1" 2>/dev/null; else managed_dirs; fi)
 	for p in "${GUARD_PATHS[@]}"; do
-		[ -e "$p" ] && find "$p" -xdev -type f 2>/dev/null
+		[ -e "$p" ] || continue
+		if [ ${#skip[@]} -gt 0 ]; then
+			find "$p" -xdev \( "${skip[@]:1}" \) -prune -o -type f -print 2>/dev/null
+		else
+			find "$p" -xdev -type f 2>/dev/null
+		fi
 	done | sort -u
 }
 
 sums() {
-	guard_files | xargs -r -d '\n' sha256sum 2>/dev/null
+	guard_files "${1:-}" | xargs -r -d '\n' sha256sum 2>/dev/null
+}
+
+# sha256sum 줄 가운데 $1(폴더 목록 파일)의 폴더 아래 것을 뺀다
+drop_under() {
+	awk 'FILENAME == ARGV[1] { if ($0 != "") dir[n++] = $0; next }
+	     { p = substr($0, 67); for (i = 0; i < n; i++) if (p == dir[i] || index(p, dir[i] "/") == 1) next; print }' "$1" -
 }
 
 unit_states() {
@@ -156,13 +205,15 @@ is_elf() {
 }
 
 # 앞에 있고 뒤에는 없거나 해시가 달라진 경로. sha256sum 줄은 해시 64자, 공백 둘, 경로다
+# 바뀐 곳(2026-12-11): 첫 파일을 NR == FNR로 가렸더니 첫 파일이 비면 둘째 파일까지 첫 파일로 읽어 아무것도 내지 않았다
+# (apt가 지켜 보는 파일을 모두 지우면 알리지 않았다). 파일 이름(ARGV[1])으로 가린다
 sums_gone_or_changed() {
-	awk 'NR == FNR { after[substr($0, 67)] = substr($0, 1, 64); next }
+	awk 'FILENAME == ARGV[1] { after[substr($0, 67)] = substr($0, 1, 64); next }
 	     after[substr($0, 67)] != substr($0, 1, 64) { print substr($0, 67) }' "$2" "$1"
 }
 
 sums_new() {
-	awk 'NR == FNR { before[substr($0, 67)] = 1; next }
+	awk 'FILENAME == ARGV[1] { before[substr($0, 67)] = 1; next }
 	     !(substr($0, 67) in before) { print substr($0, 67) }' "$1" "$2"
 }
 
@@ -203,7 +254,8 @@ cmd_pre() {
 	in_chroot && return 0
 	mkdir -p "$RUN" "$STATE"
 	: >"$RUN/not-restarted"
-	sums >"$RUN/before.sha256"
+	managed_dirs >"$RUN/before.managed"
+	sums "$RUN/before.managed" >"$RUN/before.sha256"
 	unit_states >"$RUN/before.units"
 	[ "${BUNTOS_APT_NO_SNAPSHOT:-}" = 1 ] && return 0
 	snapshot
@@ -219,11 +271,20 @@ cmd_pre() {
 cmd_post() {
 	local changed added units late
 	in_chroot && return 0
-	[ -s "$RUN/before.sha256" ] || return 0
+	# 바뀐 곳(2026-12-11): pre가 돌았는지는 파일이 있는지로 본다. 지켜 보는 파일이 모두 꾸러미 것이면 앞 목록이 비어도
+	# 그 뒤에 더해진 파일은 알려야 한다(처음에는 빈 목록이면 비교하지 않았다)
+	[ -f "$RUN/before.sha256" ] || return 0
 	mkdir -p "$STATE"
-	sums >"$RUN/after.sha256"
-	changed=$(sums_gone_or_changed "$RUN/before.sha256" "$RUN/after.sha256")
-	added=$(sums_new "$RUN/before.sha256" "$RUN/after.sha256")
+	# 바뀐 곳(2026-12-11): 앞뒤 어느 쪽에서든 꾸러미가 가진 폴더는 양쪽에서 뺀다. 손으로 넣은 폴더를 꾸러미가 넘겨받거나
+	# 꾸러미를 지워도 우리 파일이 바뀐 것으로 보지 않는다
+	{
+		cat "$RUN/before.managed" 2>/dev/null
+		managed_dirs
+	} | sort -u >"$RUN/managed"
+	sums "$RUN/managed" >"$RUN/after.sha256"
+	drop_under "$RUN/managed" <"$RUN/before.sha256" >"$RUN/before.kept"
+	changed=$(sums_gone_or_changed "$RUN/before.kept" "$RUN/after.sha256")
+	added=$(sums_new "$RUN/before.kept" "$RUN/after.sha256")
 	if [ -n "$changed" ]; then
 		printf '%s\n' "$changed" >"$STATE/changed"
 		if uses_snapshots; then
@@ -247,7 +308,7 @@ cmd_post() {
 	check_runtime
 	late=$(sort -u "$RUN/not-restarted" 2>/dev/null | tr '\n' ' ')
 	[ -z "$late" ] || say "다시 시작하지 않은 서비스(새 판은 다음 부팅부터): $late"
-	rm -f "$RUN/before.sha256" "$RUN/after.sha256" "$RUN/before.units"
+	rm -f "$RUN/before.sha256" "$RUN/after.sha256" "$RUN/before.units" "$RUN/before.managed" "$RUN/managed" "$RUN/before.kept"
 	return 0
 }
 
@@ -447,24 +508,42 @@ cmd_restore() {
 	return "$bad"
 }
 
+# 훅이 부트 쪽을 바꾼 뒤 루트를 돌리지 못했을 때. 훅은 지금 루트에도 모듈이 있는 커널로만 바꾸므로 켜지는 데는 문제가
+# 없다. 무엇이 바뀌었는지는 훅이 이미 알렸다
+rollback_hook_note() {
+	[ ${#GUARD_ROLLBACK_HOOK[@]} -gt 0 ] || return 0
+	say "부트 쪽은 훅(${GUARD_ROLLBACK_HOOK[*]})이 이미 맞췄을 수 있다. 그 커널의 모듈은 지금 루트에도 있다"
+}
+
 cmd_rollback() {
 	local dev sub name=${1:-} old
 	[ -n "$name" ] || die "어느 스냅숏인지 준다. apt-guard list"
+	# 바뀐 곳(2026-12-11): 이름은 경로에 들어가므로 apt-guard가 만든 이름 꼴만 받는다(../ 따위로 다른 서브볼륨을 고르지 못하게)
+	[[ $name =~ ^apt-[0-9]{8}-[0-9]{6}$ ]] || die "스냅숏 이름은 apt-YYYYMMDD-HHMMSS 꼴이다: $name"
 	root_parse || die "스냅숏을 쓰는 루트가 아니다"
 	top_mount || die "맨 위 서브볼륨을 붙이지 못했다"
 	if [ ! -d "$RUN/top/snapshots/$name" ]; then
 		top_umount
 		die "스냅숏 $name 이 없다"
 	fi
+	# 바뀐 곳(2026-12-11, 커널 꾸러미): 부트 이미지가 루트 밖에 있는 보드(TB375FC의 boot_b)는 루트만 돌리면 지금 커널이
+	# 모듈 없는 루트로 켜진다. 보드 훅이 부트 쪽을 그 스냅숏에 맞추고(이전 커널로 바꿀 수 있다), 맞추지 못하면 아무것도
+	# 바꾸지 않고 멈춘다
+	if [ ${#GUARD_ROLLBACK_HOOK[@]} -gt 0 ] && ! "${GUARD_ROLLBACK_HOOK[@]}" "$RUN/top/snapshots/$name"; then
+		top_umount
+		die "부트 쪽을 스냅숏 $name 에 맞추지 못해 되돌리지 않았다"
+	fi
 	old=$sub.before-rollback-$(date +%Y%m%d-%H%M%S)
 	if ! mv "$RUN/top/$sub" "$RUN/top/$old"; then
 		top_umount
+		rollback_hook_note
 		die "지금 루트의 이름을 바꾸지 못했다"
 	fi
 	if ! btrfs subvolume snapshot "$RUN/top/snapshots/$name" "$RUN/top/$sub" >/dev/null; then
 		mv "$RUN/top/$old" "$RUN/top/$sub"
 		top_umount
-		die "스냅숏을 풀지 못해 그대로 두었다"
+		rollback_hook_note
+		die "스냅숏을 풀지 못해 루트는 그대로 두었다"
 	fi
 	sync
 	top_umount
