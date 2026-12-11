@@ -66,6 +66,7 @@ gpg --list-secret-keys "$FPR"   # sec#이면 주 키가 맥에 없다. ssb는 �
 공개 키는 기기가 믿는 사본으로 저장소에 넣는다. 지문이 `$FPR`인지 보고 커밋한다.
 
 ```bash
+mkdir -p bsp/lenovo-tb375fc/mkosi.extra/usr/share/keyrings
 gpg --export --export-options export-minimal "$FPR" \
   > bsp/lenovo-tb375fc/mkosi.extra/usr/share/keyrings/buntos-archive-keyring.pgp
 gpg --show-keys bsp/lenovo-tb375fc/mkosi.extra/usr/share/keyrings/buntos-archive-keyring.pgp
