@@ -11,7 +11,8 @@
 # 2) 같은 입력이면 같은 .deb(파일 시각과 권한, umask가 달라도)
 # 3) 판: git 커밋 수, 바뀐 파일(+dirty), 얕은 클론(+shallow), BUNTOS_PACKAGE_VERSION, 잘못된 판, git 없는 트리
 # 4) 막기: 어느 줄에도 맞지 않는 파일, 두 줄에 맞는 파일, 맞는 파일 없는 줄, 의존성 없는 ELF, --image-only 없음, 빈 트리,
-#    고지 재료가 없거나 꼴이 다른 ELF, cargo-about이 라이선스를 정하지 못함, 다른 판의 cargo-about, 크레이트를 못 찾는 산출물
+#    고지 재료가 없거나 꼴이 다른 ELF, cargo-about이 라이선스를 정하지 못함, 다른 판의 cargo-about, 크레이트를 못 찾는 산출물,
+#    cargo-about 깔기(작업 공간에서 한 번, 공유 cargo 대상 폴더 없이)와 그 실패
 # 5) dpkg로 깔기·올리기·지우기(통합, dpkg --root … --force-script-chrootless): Debian foot 돌리기(새로 깔 때, 꾸러미 이전의
 #    로컬 돌리기를 넘겨받을 때, Debian foot을 올릴 때, 지울 때, 처음 깔다 멈출 때, 다른 꾸러미가 돌리고 있을 때)
 # 6) 설정 맞대기: apt-guard의 GUARD_OWNED가 꾸러미 목록과 같고, 이미지에만 덮는 파일은 apt-guard가 지켜 본다
@@ -60,13 +61,25 @@ mkelf() { { cat "$true_elf"; printf '\n%s\n' "$2"; } >"$1" && chmod 0755 "$1"; }
 mapfile -t bins < <(sed -n '/^rust=(/,/^)/p' "$fake/tools/image/stage.sh" | awk '$1 !~ /^(#|rust=|\))/ { print $1 }')
 mkdir -p "$work/bin"
 # 바뀐 곳(2026-12-11): 외부 크레이트 고지(licenses.py collect)가 부르는 metadata는 $work/metadata.json(FAKE_METADATA로
-# 바꾼다)을 내고, fetch는 받은 표시($work/fetched)만 남긴다
+# 바꾼다)을 내고, fetch는 받은 표시($work/fetched)만 남긴다. 둘 다 작업 공간에서 불려야 한다(rustup이 rust-toolchain.toml을
+# 그 폴더에서 찾는다). install(cargo-about 깔기)은 부른 폴더·CARGO_TARGET_DIR·인자를 install.log에 남기고 --root 아래에
+# cargo-about 대역을 둔다. FAKE_INSTALL_FAIL이 있으면 실패한다
 cat >"$work/bin/cargo" <<EOF
 #!/bin/bash
 set -e
 case \${1:-} in
+metadata | fetch)
+	[[ \$PWD == "$fake" ]] || { echo "cargo 대역: 작업 공간 밖(\$PWD)에서 불렸다" >&2; exit 4; } ;;&
 metadata) cat "\${FAKE_METADATA:-$work/metadata.json}"; exit ;;
 fetch) touch "$work/fetched"; exit ;;
+install)
+	echo "cwd=\$PWD target=\${CARGO_TARGET_DIR-없음} \$*" >>"$work/install.log"
+	[[ -z \${FAKE_INSTALL_FAIL:-} ]] || { echo "error: failed to compile cargo-about" >&2; exit 101; }
+	root=" \$* "
+	root=\${root##* --root }
+	root=\${root%% *}
+	install -D -m 0755 "$work/bin/cargo-about" "\$root/bin/cargo-about"
+	exit ;;
 esac
 mkdir -p "\$CARGO_TARGET_DIR/release"
 for n in ${bins[*]}; do
@@ -150,6 +163,7 @@ for want in " generate " " --format json " " --frozen " " --fail " " -c $fake/to
 	[[ \$args == *"\$want"* ]] || { echo "cargo-about 대역: '\$want'이 없다" >&2; exit 2; }
 done
 [[ -e $work/fetched ]] || { echo "cargo-about 대역: 크레이트를 받지 않았다(cargo fetch)" >&2; exit 3; }
+[[ \$PWD == "$fake" ]] || { echo "cargo-about 대역: 작업 공간 밖(\$PWD)에서 불렸다" >&2; exit 4; }
 [[ -z \${ABOUT_FAIL:-} ]] || { echo "error: failed to satisfy license requirements" >&2; exit 1; }
 m=\${args##* -m }
 m=\${m%% *}
@@ -162,13 +176,14 @@ EOF
 chmod +x "$work/bin/cargo-about"
 
 # stage [<트리> <의존성 트리>]: 대역 빌드로 진짜 stage.sh를 돌린다. 고지는 PATH의 cargo(대역)와 cargo-about 대역으로
-# 뽑는다(바뀐 곳, 2026-12-11)
+# 뽑는다(바뀐 곳, 2026-12-11). 저장소 사본 밖($work)에서 부른다. ABOUT_BIN=''이면 BUNTOS_CARGO_ABOUT을 비워 stage.sh가
+# 빌드 폴더에 깐 것을 쓰게 한다
 stage() {
 	local st=${1:-$work/stage} sh=${2:-$work/shlibs}
 	rm -f "$work/fetched" "$work/about.log"
-	PATH=$work/bin:$PATH BUNTOS_CARGO_ABOUT=$work/bin/cargo-about \
+	(cd "$work" && PATH=$work/bin:$PATH BUNTOS_CARGO_ABOUT=${ABOUT_BIN-$work/bin/cargo-about} \
 		BUNTOS_BUILD_DIR=$work/build CARGO_TARGET_DIR=$work/target BUNTOS_CARGO=$work/bin/cargo BUNTOS_COMMIT=test \
-		BUNTOS_SHLIBDEPS_EXEC='' "$fake/tools/image/stage.sh" "$st" "$sh" >"$work/stage.out" 2>&1 ||
+		BUNTOS_SHLIBDEPS_EXEC='' "$fake/tools/image/stage.sh" "$st" "$sh") >"$work/stage.out" 2>&1 ||
 		{ cat "$work/stage.out"; return 1; }
 }
 pkgbuild() { "$fake/tools/package/build.sh" --stage "$work/stage" --shlibs "$work/shlibs" --arch "$arch" "$@"; }
@@ -381,8 +396,20 @@ check "cargo-about이 라이선스를 정하지 못하면(accepted 밖) stage.sh
 	'! ABOUT_FAIL=1 stage "$work/stage.f" "$work/shlibs.f" >/dev/null && grep -q "failed to satisfy license requirements" "$work/stage.out"'
 check "고정한 판이 아닌 cargo-about은 쓰지 않는다" \
 	'! FAKE_ABOUT_VERSION=0.0.1 stage "$work/stage.f" "$work/shlibs.f" >/dev/null && grep -q "cargo-about $about_version이 아니다" "$work/stage.out"'
-lic() { python3 -I "$fake/tools/package/licenses.py" collect --repo "$fake" --cargo "$work/bin/cargo" --cargo-about "$work/bin/cargo-about" \
-	--config "$fake/tools/package/about.toml" --out "$work/lx" "$@"; }
+# cargo-about을 주지 않으면 stage.sh가 빌드 폴더에 고정한 판을 한 번 깐다. 깔기가 실패하면 고지 재료 없이 멈추고, 다음에
+# 다시 깔며, 깔린 뒤에는 다시 깔지 않는다
+installed=$work/build/tools/cargo-about-$about_version
+check "cargo-about 깔기가 실패하면 stage.sh가 멈춘다" \
+	'! ABOUT_BIN="" FAKE_INSTALL_FAIL=1 stage "$work/stage.f" "$work/shlibs.f" >/dev/null && grep -q "failed to compile cargo-about" "$work/stage.out" &&
+	 [[ ! -e $installed/bin/cargo-about && -z $(find "$work/shlibs.f" -name "*.licenses.json") ]]'
+check "cargo-about이 없으면 고정한 판을 작업 공간에서, 공유 cargo 대상 폴더 없이 빌드 폴더에 깐다" \
+	'ABOUT_BIN="" stage "$work/stage.f" "$work/shlibs.f" && [[ $(wc -l <"$work/install.log") == 2 ]] &&
+	 [[ $(tail -n 1 "$work/install.log") == "cwd=$fake target=없음 install --locked --features cli --version $about_version --root $installed cargo-about" ]] &&
+	 cmp -s "$work/shlibs.f/usr/bin/bunt.licenses.json" "$work/shlibs/usr/bin/bunt.licenses.json"'
+check "깔린 cargo-about은 다시 깔지 않는다" \
+	'ABOUT_BIN="" stage "$work/stage.f" "$work/shlibs.f" && [[ $(wc -l <"$work/install.log") == 2 ]]'
+lic() { (cd "$work" && python3 -I "$fake/tools/package/licenses.py" collect --repo "$fake" --cargo "$work/bin/cargo" \
+	--cargo-about "$work/bin/cargo-about" --config "$fake/tools/package/about.toml" --out "$work/lx" "$@"); }
 check "어느 크레이트도 만들지 않는 산출물은 멈춘다" 'fails "하나로 정하지 못했다" lic bunt-nothere /usr/bin/bunt-nothere'
 python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); m["packages"].append({"name": "twin", "manifest_path": "/x/twin/Cargo.toml", "targets": [{"name": "bunt", "kind": ["bin"]}]}); json.dump(m, open(sys.argv[2], "w"))' \
 	"$work/metadata.json" "$work/metadata.twin.json"

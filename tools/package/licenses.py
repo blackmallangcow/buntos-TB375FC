@@ -12,7 +12,9 @@ collect (tools/image/stage.sh, 바이너리를 빌드한 컴퓨터에서)
     (github.com/EmbarkStudios/cargo-about, MIT OR Apache-2.0)으로 그 크레이트가 담는 외부 크레이트와 라이선스 원문을
     뽑아, 산출물마다 <의존성 트리>/<이미지 안 경로>.licenses.json에 둔다. 크레이트 소스는 cargo fetch --locked로 먼저
     받고 cargo-about은 --frozen으로 돌린다. 원문은 받은 크레이트 소스에서만 읽으니(크레이트의 git 저장소를 뒤지지 않는다)
-    같은 Cargo.lock이면 같은 고지가 나온다. 라이선스를 정하지 못하거나 about.toml의 accepted 밖이면 멈춘다(--fail)
+    같은 Cargo.lock이면 같은 고지가 나온다. 라이선스를 정하지 못하거나 about.toml의 accepted 밖이면 멈춘다(--fail).
+    원문은 크레이트가 낸 파일 그대로라, 크레이트가 저작권 줄 없는 원문만 담았거나 원문 파일이 없으면(그때 cargo-about은
+    SPDX 표준 원문을 쓴다) 고지에도 저작권 줄이 없다(2026-12-11 bunt-comp: 크레이트 154개 중 각각 53개, 9개)
 render (tools/package/build.sh)
     한 꾸러미에 든 ELF들의 .licenses.json을 합쳐 고지를 쓴다. 같은 원문은 한 번만 적고, 그 원문을 쓰는 크레이트를 앞에
     적는다. 외부 크레이트가 하나도 없으면 파일을 만들지 않는다
@@ -35,9 +37,9 @@ def die(msg):
     sys.exit(1)
 
 
-def run(cmd, env=None):
+def run(cmd, env, cwd):
     """명령의 표준 출력. 실패하면 명령과 표준 오류의 끝을 알리고 멈춘다."""
-    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=cwd)
     if r.returncode != 0:
         tail = "\n".join(r.stderr.strip().splitlines()[-15:])
         die(f"{' '.join(cmd)} 실패(끝 코드 {r.returncode}):\n{tail}")
@@ -89,17 +91,22 @@ def collect(a):
     if not pairs or len(pairs) % 2:
         die("<산출물> <이미지 안 경로> 짝이 필요하다")
     manifest = os.path.join(a.repo, "Cargo.toml")
-    # cargo-about도 안에서 cargo를 부른다. 같은 cargo를 쓰게 한다
+    # cargo-about도 안에서 cargo를 부른다. 같은 cargo를 쓰게 한다. 모두 작업 공간에서 돌려야 rustup이 부른 쪽의 폴더와
+    # 상관없이 rust-toolchain.toml의 툴체인을 고른다(빌드와 같은 툴체인)
     env = dict(os.environ, CARGO=a.cargo)
     meta = json.loads(
-        run([a.cargo, "metadata", "--no-deps", "--format-version", "1", "--locked", "--manifest-path", manifest], env)
+        run(
+            [a.cargo, "metadata", "--no-deps", "--format-version", "1", "--locked", "--manifest-path", manifest],
+            env,
+            a.repo,
+        )
     )
     makers = {}
     for pkg in meta["packages"]:
         for target in pkg["targets"]:
             for name in artifact_names(target):
                 makers.setdefault(name, set()).add(pkg["manifest_path"])
-    run([a.cargo, "fetch", "--locked", "--manifest-path", manifest], env)
+    run([a.cargo, "fetch", "--locked", "--manifest-path", manifest], env, a.repo)
     done = {}
     for artifact, path in zip(pairs[0::2], pairs[1::2]):
         if not path.startswith("/") or ".." in path.split("/"):
@@ -110,7 +117,9 @@ def collect(a):
         crate = found[0]
         if crate not in done:
             out = run(
-                [a.cargo_about, "generate", "--format", "json", "--frozen", "--fail", "-c", a.config, "-m", crate], env
+                [a.cargo_about, "generate", "--format", "json", "--frozen", "--fail", "-c", a.config, "-m", crate],
+                env,
+                a.repo,
             )
             try:
                 about = json.loads(out)

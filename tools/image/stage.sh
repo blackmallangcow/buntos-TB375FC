@@ -106,8 +106,10 @@ about_version=0.9.2
 host_cargo=$(command -v cargo || echo "$HOME/.cargo/bin/cargo")
 cargo_about=${BUNTOS_CARGO_ABOUT:-$build_root/tools/cargo-about-$about_version/bin/cargo-about}
 if [[ -z ${BUNTOS_CARGO_ABOUT:-} && ! -x $cargo_about ]]; then
-	# 저장소 안에서 깔아 rust-toolchain.toml의 툴체인을 쓴다(빌드 VM에 이미 있다)
-	(cd "$repo" && "$host_cargo" install --locked --features cli --version "$about_version" \
+	# 저장소 안에서 깔아 rust-toolchain.toml의 툴체인을 쓴다(빌드 VM에 이미 있다). 위에서 내보낸 CARGO_TARGET_DIR은
+	# 뺀다: 있으면 cargo install이 그 폴더(자체 컴포넌트의 cargo 대상)에 cargo-about을 빌드해 남기고, 없으면 임시
+	# 폴더에 빌드한 뒤 지운다
+	(cd "$repo" && env -u CARGO_TARGET_DIR "$host_cargo" install --locked --features cli --version "$about_version" \
 		--root "$build_root/tools/cargo-about-$about_version" cargo-about)
 fi
 if [[ $("$cargo_about" --version 2>/dev/null) != "cargo-about $about_version" ]]; then
