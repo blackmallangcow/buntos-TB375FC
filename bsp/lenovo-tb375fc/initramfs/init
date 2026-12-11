@@ -43,6 +43,10 @@
 # boot-ok가 잘 켜졌다고 적게 한다. 같은 루트가 세 번 이어서 잘 켜지지 않았거나 LK가 복구로 켰으면 복구로 간다.
 # boot.conf가 없으면 이전과 같다
 #
+# 바뀐 곳(2026-12-12, 설계안 4.1a절): 루트의 맨 위에 서브볼륨 @home이 있으면 루트로 넘어가기 전에 /home으로 붙인다(옵션은
+# 루트와 같고 subvol만 @home). 어느 루트로 켜도(되돌린 옛 스냅숏 포함) 같은 홈이 붙는다. 있는데 붙지 않으면 빈 홈으로 켜지
+# 않고 복구로 간다. 본 결과는 /run/buntos/boot-choice의 home=@home|none에 남는다(buntos-home이 읽는다)
+#
 # 바뀐 곳(2026-12-09, 설계안 5절): 복구 메뉴. 넘어가지 못하면(boot.conf의 복구, LK 복구 모드, 루트 실패) 셸 대신 메뉴를
 # 띄우고, 켤 때 음량 아래 키를 누르고 있었으면 넘어가기 전에 띄운다. ttyGS0 셸은 buntos.usbshell=1일 때만 연다(출시용
 # 프로필에서 USB에 꽂기만 해서 열리던 셸을 닫는다)
@@ -363,6 +367,7 @@ move_mounts() {
 
 # btrfs 루트의 맨 위를 잠깐 붙여 boot.conf로 켤 서브볼륨을 고르고 횟수를 적는다. flags(rootflags)를 고치고,
 # 고른 것을 /run/buntos/boot-choice에 남긴다. 복구로 가야 하면 1. boot.conf가 없거나 믿을 수 없으면 명령줄 그대로 켠다.
+# 맨 위에 서브볼륨 @home이 있는지도 보아 home_sub(@home|none)에 둔다. 맨 위를 보지 못했으면 빈 값이다.
 # 맨 위는 루트로 넘어가기 전에 반드시 뗀다(/run과 함께 옮겨지면 새 루트에서 모든 서브볼륨이 보인다)
 boot_choice() {
 	local dev="$1" top=/run/buntos/top err mode note rc=0
@@ -380,6 +385,9 @@ boot_choice() {
 		say "boot.conf: could not mount the top of $dev ($err), using the command line"
 		return 0
 	fi
+	# 바뀐 곳(2026-12-12, 설계안 4.1a절): /home으로 붙일 서브볼륨. 맨 위를 붙인 김에 본다(try_root가 붙인다)
+	home_sub=none
+	bootconf_is_subvol "$top" @home && home_sub=@home
 	if ! bootconf_read "$top/boot.conf"; then
 		say "boot.conf: none, using the command line"
 	else
@@ -462,15 +470,42 @@ recovery() {
 	return 1
 }
 
-# 넘어가지 못하고 돌아올 때 붙인 루트를 뗀다
+# 넘어가지 못하고 돌아올 때 붙인 루트를 뗀다.
+# 바뀐 곳(2026-12-12): 붙인 /home(@home)이 있으면 먼저 뗀다. 그래야 루트도 떼어진다
 leave_root() {
+	if grep -q ' /sysroot/home ' /proc/mounts; then
+		umount /sysroot/home || say "home: could not unmount /sysroot/home"
+	fi
 	umount /sysroot || say "root: could not unmount /sysroot"
+}
+
+# 맨 위의 @home을 새 루트의 /home에 붙인다(설계안 4.1a절, 2026-12-12). 루트와 같은 장치·모드·옵션에서 subvol만 바꾼다.
+# home_sub가 none이거나 비었으면(맨 위를 보지 못했다) 하지 않는다. 붙이지 못하면 1이고 boot-choice에 까닭을 남긴다.
+# 고른 루트가 @home 자신이면 붙이지 않는다(그런 boot.conf는 쓰는 이가 없지만 홈 위에 홈을 겹치지 않게)
+mount_home() {
+	local dev="$1" err
+	[ -n "$home_sub" ] || return 0
+	echo "home=$home_sub" >>/run/buntos/boot-choice
+	[ "$home_sub" != none ] || return 0
+	case ",$flags," in
+	*",subvol=$home_sub,"* | *",subvol=/$home_sub,"*)
+		say "home: the root is $home_sub itself; not mounting it on /home"
+		return 0
+		;;
+	esac
+	# shellcheck disable=SC2154 # mode는 try_root의 지역 값이다(busybox sh의 local은 부른 함수에도 보인다)
+	if ! err=$(mount -t btrfs -o "$mode,$(bootconf_flags "$flags" "$home_sub")" "$dev" /sysroot/home 2>&1); then
+		fail "home: could not mount $home_sub on /home: $err"
+		echo "why=home" >>/run/buntos/boot-choice
+		return 1
+	fi
+	say "home: $home_sub on /home"
 }
 
 # root=의 파티션으로 넘어간다. 넘어가면 돌아오지 않는다. 돌아오면 까닭을 남긴 뒤이고, 아무것도 고치지 않았다.
 # 이때 도는 프로세스는 이 셸뿐이다(가젯, udhcpd, nvdata는 --late의 일이라 실패 길에서만 돈다)
 try_root() {
-	local dev='' fstype flags mode=ro init v i=0 wait_s err
+	local dev='' fstype flags mode=ro init v i=0 wait_s err home_sub=''
 	pick_root
 	if [ -z "$root_spec" ]; then
 		fail "root: no usable root= on the command line"
@@ -522,6 +557,11 @@ try_root() {
 	fi
 	[ -d "/sysroot/usr/lib/modules/$ver" ] || [ -d "/sysroot/lib/modules/$ver" ] ||
 		fail "root: warning: the new root has no modules for $ver"
+	# 바뀐 곳(2026-12-12, 설계안 4.1a절): @home이 있는데 붙지 않으면 빈 홈으로 켜지 않고 복구로 간다
+	if ! mount_home "$dev"; then
+		leave_root
+		return 1
+	fi
 	guard_disks
 	say "root: switching to $dev, init $init"
 	if ! move_mounts; then

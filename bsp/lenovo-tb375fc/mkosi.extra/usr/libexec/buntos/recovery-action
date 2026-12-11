@@ -13,7 +13,8 @@
 # 사용법: recovery-action <일>
 #   probe          메뉴에 보일 사실(key=value)을 낸다. 아무것도 바꾸지 않는다
 #   retry          boot.conf의 실패 횟수를 0으로 되돌리고 다시 켠다
-#   prev-system    지금 루트를 <이름>.before-rollback-<시각>으로 남기고 가장 새 apt-guard 스냅숏으로 바꾼다(apt-guard rollback과 같다)
+#   prev-system    지금 루트를 <이름>.before-rollback-<시각>으로 남기고 가장 새 apt-guard 스냅숏으로 바꾼다(apt-guard rollback과 같다).
+#                  @home이 있으면 계정 파일도 지금 것을 옮긴다(설계안 4.1a절)
 #   prev-kernel    boot_<슬롯>과 루트의 /var/lib/buntos/boot/prev.img를 맞바꾼다(쓰고 읽어 해시를 맞댄다)
 #   export         루트를 읽기 전용으로 붙이고 USB 네트워크(http://172.16.42.1)에 홈 폴더를 보인다
 #   export-stop    그것을 끈다
@@ -34,6 +35,9 @@ TOOL=${BUNTOS_RECOVERY_BIN:-buntos-recovery}
 GADGET=${BUNTOS_RECOVERY_GADGET:-/usr/libexec/buntos/usb-gadget}
 CMDLINE=${BUNTOS_RECOVERY_CMDLINE:-/proc/cmdline}
 BOOTCONF_LIB=${BUNTOS_RECOVERY_BOOTCONF:-/usr/lib/buntos/bootconf.sh}
+# 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1a절): prev-system이 @home 배치에서 계정 파일을 옮기는 라이브러리(이미지의 것과
+# 같은 파일을 mkinitramfs.sh가 넣는다)
+ACCOUNTS_LIB=${BUNTOS_RECOVERY_ACCOUNTS:-/usr/lib/buntos/accounts.sh}
 LISTEN=${BUNTOS_RECOVERY_LISTEN:-172.16.42.1:80}
 KMSG=${BUNTOS_RECOVERY_KMSG:-/dev/kmsg}
 # 지금 커널의 판(시험은 기기의 판 이름을 준다)
@@ -296,6 +300,11 @@ do_prev_system() {
 		die "cannot restore $snap as $sub"
 	fi
 	echo changed=1
+	# 바뀐 곳(2026-12-12, 설계안 4.1a절): @home이 있으면 사용자 파일은 남는다(화면의 "내 파일과 계정은 그대로입니다").
+	# 루트의 /etc에 있는 계정과 암호도 지금 것을 옮긴다. 옮기지 못하면 되돌린 시스템의 계정으로 켜진다고 기록에 남긴다
+	if is_subvol "$TOP/@home" && [ -d "$TOP/$old" ]; then
+		carry_accounts "$TOP/$old" "$TOP/$sub"
+	fi
 	reset_pending
 	top_umount
 	if [ -n "$d" ]; then
@@ -305,6 +314,24 @@ do_prev_system() {
 	fi
 	leave_recovery_mode
 	echo next=reboot
+}
+
+# 지금 루트($1)의 계정 파일을 되돌린 루트($2)로 옮긴다(/usr/lib/buntos/accounts.sh). 결과는 기록에만 남는다.
+# 못 옮겨도 되돌리기는 이어 간다: 켜지는 시스템이 먼저고, 그때 계정은 그날 것이다
+carry_accounts() {
+	local err
+	if [ ! -f "$ACCOUNTS_LIB" ]; then
+		say "accounts: no $ACCOUNTS_LIB; the restored system keeps its own accounts"
+		return 1
+	fi
+	# shellcheck source-path=SCRIPTDIR source=../../../../../../image/mkosi.extra/usr/lib/buntos/accounts.sh
+	. "$ACCOUNTS_LIB"
+	if err=$(accounts_carry "$1" "$2" 2>&1); then
+		say "accounts: carried the current accounts to ${2#"$TOP"/}"
+		return 0
+	fi
+	say "$err; the restored system keeps its own accounts"
+	return 1
 }
 
 # 앞에서 맞바꾼 커널을 되돌린다(지금 boot_<슬롯>에는 이전 커널 $2가 들어 있다). 되돌리지 못하면 changed=1을 다시 내

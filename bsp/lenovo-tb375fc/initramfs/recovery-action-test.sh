@@ -6,8 +6,8 @@
 # 진짜 btrfs(루프 장치) 위에서 시험한다. 2026-12-11부터 루트에서 굽는 buntos-bootimg와 "이전 커널로 켜기"를 이어 본다. 기기도 QEMU도 없이 루트 권한만 있으면 돈다(설치기·복구 설계안 5절, 2026-12-09).
 # - initramfs와 같은 busybox 애플릿으로 한 번(busybox의 애플릿을 PATH 맨 앞에 둔다), dash와 coreutils로 한 번 돈다
 # - misc와 boot_a·boot_b는 보통 파일로, USB 가젯은 아무것도 하지 않는 대역으로 바꾼다. 파일 서버는 127.0.0.1에서 듣는다
-# - 경우마다 디스크를 새로 만든다: 루트 서브볼륨 buntos-full(dpkg 상태, /home, 모듈 둘, 이전 커널), apt-guard 스냅숏 둘,
-#   pending=3인 boot.conf
+# - 경우마다 디스크를 새로 만든다: 루트 서브볼륨 buntos-full(dpkg 상태, /home, 모듈 둘, 이전 커널, 계정 파일), apt-guard 스냅숏 둘,
+#   pending=3인 boot.conf. 계정 파일은 스냅숏 뒤에 암호를 바꾸고 계정 new를 더한 꼴이다(2026-12-12, 설계안 4.1a절의 계정 옮기기)
 # 화면과 키, initramfs의 /init과의 연결은 test.sh(QEMU)가 본다.
 # 사용법: recovery-action-test.sh [--bin buntos-recovery 경로]   (기본: 저장소의 target/debug/buntos-recovery)
 # shellcheck disable=SC2016,SC2034 # check의 조건은 작은따옴표 글을 eval로 풀고, out·err·file·page는 그 안에서 읽는다
@@ -16,6 +16,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 action=$here/../mkosi.extra/usr/libexec/buntos/recovery-action
 lib=$here/../mkosi.extra/usr/lib/buntos/bootconf.sh
+accounts_lib=$repo/image/mkosi.extra/usr/lib/buntos/accounts.sh
 bin=$repo/target/debug/buntos-recovery
 while [[ $# -gt 0 ]]; do
 	case $1 in
@@ -93,6 +94,23 @@ b_tries() {
 	python3 -I -c 'import sys; print((open(sys.argv[1], "rb").read()[0x80e] >> 4) & 7)' "$1"
 }
 
+# 계정 파일 넷: acc_root <루트> <암호 표시> [더할 계정]
+acc_root() {
+	local e=$1/etc
+	mkdir -p "$e"
+	printf 'root:x:0:0:root:/root:/bin/bash\nuser:x:1000:1000::/home/user:/bin/bash\n' >"$e/passwd"
+	printf 'root:x:0:\nuser:x:1000:\n' >"$e/group"
+	printf 'root:*::0:99999:7:::\nuser:$y$%s:20000:0:99999:7:::\n' "$2" >"$e/shadow"
+	printf 'root:*::\nuser:!::\n' >"$e/gshadow"
+	if [ -n "${3:-}" ]; then
+		printf '%s:x:1001:1001::/home/%s:/bin/bash\n' "$3" "$3" >>"$e/passwd"
+		printf '%s:x:1001:\n' "$3" >>"$e/group"
+		printf '%s:$y$N:20400:0:99999:7:::\n' "$3" >>"$e/shadow"
+		printf '%s:!::\n' "$3" >>"$e/gshadow"
+	fi
+	chmod 640 "$e/shadow" "$e/gshadow"
+}
+
 # 경우마다 새 디스크
 fresh() {
 	local t=$work/top r
@@ -112,11 +130,13 @@ fresh() {
 	printf 'build=371\nrelease=7.2.12-tb375fc-371\nsha256=%s\n' \
 		"$(sha256sum <"$r/var/lib/buntos/boot/prev.img" | cut -d' ' -f1)" >"$r/var/lib/buntos/boot/prev.info"
 	mkdir -p "$t/snapshots"
+	acc_root "$r" OLD
 	echo v0 >"$r/marker"
 	btrfs -q subvolume snapshot -r "$r" "$t/snapshots/apt-20261130-010000"
 	echo v1 >"$r/marker"
 	btrfs -q subvolume snapshot -r "$r" "$t/snapshots/apt-20261201-031500"
 	echo v2 >"$r/marker"
+	acc_root "$r" NEW new
 	printf 'default=buntos-full\npending=3\n' >"$t/boot.conf"
 	umount "$t"
 	make_misc "$work/misc"
@@ -145,6 +165,7 @@ act() {
 	# shellcheck disable=SC2086 # $shell은 "busybox sh"처럼 낱말 둘일 수 있다
 	out=$(env BUNTOS_RECOVERY_RUN="$work/run" BUNTOS_RECOVERY_BIN="$bin" BUNTOS_RECOVERY_GADGET="$work/gadget" \
 		BUNTOS_RECOVERY_CMDLINE="$work/cmdline" BUNTOS_RECOVERY_BOOTCONF="$lib" BUNTOS_RECOVERY_KMSG=/dev/null \
+		BUNTOS_RECOVERY_ACCOUNTS="$accounts_lib" \
 		BUNTOS_RECOVERY_MISC="$work/misc" BUNTOS_RECOVERY_BOOT="$work/boot_b" BUNTOS_RECOVERY_BOOT_A="$work/boot_a" \
 		BUNTOS_RECOVERY_LISTEN="127.0.0.1:$port" BUNTOS_RECOVERY_RELEASE="$act_release" \
 		BUNTOS_RECOVERY_PATH="$path" $shell "$action" "$@" 2>"$work/err")
@@ -442,6 +463,28 @@ time.sleep(30)' "$work/run/share.pid" </dev/null >/dev/null 2>&1 &
 	page=$(curl -fsS -H "Host: 127.0.0.1:$port" "http://127.0.0.1:$port/" || true)
 	check "@home이 있으면 그것을 보인다" '[ $rc = 0 ] && printf "%s" "$page" | grep -q "새사람"'
 	act export-stop
+
+	# 바뀐 곳(2026-12-12, 설계안 4.1a절): @home 배치에서 "이전 시스템으로 켜기"는 계정 파일도 지금 것을 옮긴다
+	fresh
+	act prev-system
+	check "@home이 없으면 계정 파일은 스냅숏의 것이다" \
+		'[ $rc = 0 ] && on_top "grep -q OLD buntos-full/etc/shadow && ! grep -q ^new: buntos-full/etc/passwd"'
+	check "그때 계정 기록이 없다" '! grep -q "accounts:" "$work/run/boot.log"'
+	fresh
+	on_top 'btrfs -q subvolume create @home'
+	act prev-system
+	check "@home이 있어도 이전 시스템으로 바꾼다" '[ $rc = 0 ] && printf "%s\n" "$out" | grep -qx next=reboot && on_top "grep -qx v1 buntos-full/marker"'
+	check "@home이 있으면 계정 파일은 지금 것이다(바꾼 암호, 새 계정)" \
+		'on_top "grep -q NEW buntos-full/etc/shadow && grep -q ^new: buntos-full/etc/passwd && grep -q ^new: buntos-full/etc/group"'
+	check "옮긴 shadow의 권한은 640" 'on_top "[ \$(stat -c %a buntos-full/etc/shadow) = 640 ]"'
+	check "옮겼다고 기록한다" 'grep -q "recovery: accounts: carried the current accounts to buntos-full" "$work/run/boot.log"'
+	check "임시 파일을 남기지 않는다" 'on_top "! ls -A buntos-full/etc | grep -q buntos-carry"'
+	fresh
+	on_top 'btrfs -q subvolume create @home && printf "root:x:0:\n" >buntos-full/etc/shadow'
+	act prev-system
+	check "지금 계정 파일이 이상해도 이전 시스템으로 바꾼다" '[ $rc = 0 ] && on_top "grep -qx v1 buntos-full/marker"'
+	check "그때 계정은 스냅숏의 것이고 그렇게 기록한다" \
+		'on_top "grep -q OLD buntos-full/etc/shadow" && grep -q "shadow in .* is missing or malformed; the restored system keeps its own accounts" "$work/run/boot.log"'
 
 	fresh
 	act terminal
