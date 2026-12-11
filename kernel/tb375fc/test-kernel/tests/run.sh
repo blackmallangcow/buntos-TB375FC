@@ -30,10 +30,13 @@ old='console=tty0 ignore_loglevel log_buf_len=1M root=PARTLABEL=buntos rootflags
 dev=$("$tk/profile.sh" dev)
 rel=$("$tk/profile.sh" release)
 # 바뀐 곳(2026-12-09): initramfs의 USB 셸이 buntos.usbshell=1일 때만 열리게 되어 개발용에 그 낱말 하나를 더했다
-[[ $dev == "${old/buntos.usbdebug=1 /buntos.usbdebug=1 buntos.usbshell=1 }" ]] && ok "개발용 = 옛 내장 명령줄 + buntos.usbshell=1" || bad "개발용이 옛 명령줄과 다르다"
-# 출시용 = 개발용 - 개발용 낱말 (낱말 차례까지)
-want=$(tr ' ' '\n' <<<"$dev" | grep -Ev '^(buntos\.usbdebug|buntos\.usbshell|buntos\.telnet|buntos\.autoreboot|buntos\.dump|ignore_loglevel)(=|$)' | paste -sd' ')
-[[ $rel == "$want" ]] && ok "출시용 = 개발용에서 개발용 낱말만 뺀 것" || bad "출시용이 개발용과 개발용 낱말 말고도 다르다: $rel"
+# 바뀐 곳(2026-12-11): 프로필 이름 낱말 buntos.profile=dev를 더했다(커널 꾸러미가 켜진 기기의 프로필을 안다)
+[[ $dev == "${old/buntos.usbdebug=1 /buntos.profile=dev buntos.usbdebug=1 buntos.usbshell=1 }" ]] &&
+	ok "개발용 = 옛 내장 명령줄 + buntos.profile=dev, buntos.usbshell=1" || bad "개발용이 옛 명령줄과 다르다"
+# 출시용 = 개발용 - 개발용 낱말, 프로필 이름만 release (낱말 차례까지)
+want=$(tr ' ' '\n' <<<"$dev" | grep -Ev '^(buntos\.usbdebug|buntos\.usbshell|buntos\.telnet|buntos\.autoreboot|buntos\.dump|ignore_loglevel)(=|$)' |
+	sed 's/^buntos\.profile=dev$/buntos.profile=release/' | paste -sd' ')
+[[ $rel == "$want" ]] && ok "출시용 = 개발용에서 개발용 낱말을 빼고 프로필 이름만 바꾼 것" || bad "출시용이 개발용과 개발용 낱말 말고도 다르다: $rel"
 
 mkdir -p "$work/p/profiles"
 cp "$tk/profile.sh" "$work/p/"
@@ -57,9 +60,12 @@ expect_fail "비슷한 root=" dev "root=PARTLABEL=buntos2"
 expect_fail "따옴표" dev 'root=PARTLABEL=buntos foo="a b"'
 expect_fail "빈 프로필" dev "# 설명만"
 expect_fail "너무 긴 줄" dev "root=PARTLABEL=buntos $(printf 'x%.0s' $(seq 1 1900))"
+expect_fail "프로필 이름 낱말 없음" dev "root=PARTLABEL=buntos rw"
+expect_fail "프로필 이름이 파일과 다르다" release "root=PARTLABEL=buntos buntos.profile=dev"
+expect_fail "프로필 이름 낱말이 둘" dev "root=PARTLABEL=buntos buntos.profile=dev buntos.profile=dev"
 if "$work/p/profile.sh" ../dev >/dev/null 2>&1; then bad "모르는 이름을 받았다"; else ok "모르는 이름을 막는다"; fi
-printf 'console=tty0\n\n  root=PARTLABEL=buntos\t rw  \n' >"$work/p/profiles/dev.cmdline"
-[[ $("$work/p/profile.sh" dev) == "console=tty0 root=PARTLABEL=buntos rw" ]] && ok "빈 줄·탭·끝 공백을 정리한다" || bad "공백 정리"
+printf 'console=tty0\n\n  root=PARTLABEL=buntos\t rw  buntos.profile=dev\n' >"$work/p/profiles/dev.cmdline"
+[[ $("$work/p/profile.sh" dev) == "console=tty0 root=PARTLABEL=buntos rw buntos.profile=dev" ]] && ok "빈 줄·탭·끝 공백을 정리한다" || bad "공백 정리"
 
 if command -v dtc >/dev/null && command -v fdtput >/dev/null; then
 	printf '/dts-v1/;\n/ { chosen { stdout-path = "serial0"; }; };\n' | dtc -q -I dts -O dtb -o "$work/t.dtb" -

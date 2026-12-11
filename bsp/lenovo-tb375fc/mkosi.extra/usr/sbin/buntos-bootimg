@@ -4,15 +4,26 @@
 #
 # 부트 이미지를 지금 슬롯(boot_b)에 굽고, 굽기 전의 것을 이전 커널로 떠 둔다(설치기·복구 설계안 5.2절 "이전 부트
 # 이미지로"와 7.2절, 2026-12-11). root로 돈다. 복구 메뉴의 "이전 커널로 켜기"(recovery-action prev-kernel)는 여기서 떠 둔
-# /var/lib/buntos/boot/prev.img와 prev.info를 쓴다. 4단계의 커널 꾸러미도 postinst에서 이것을 부르게 한다.
-#   buntos-bootimg status                          지금 슬롯과 그 안의 커널, 이전 커널을 복구 메뉴가 쓸 수 있는지
+# /var/lib/buntos/boot/prev.img와 prev.info를 쓴다. 4단계의 커널 꾸러미(kernel/tb375fc/package.sh)는 꾸러미 스크립트에서
+# kernel-installed·kernel-removable을 부른다(설계안 7.2a절).
+#   buntos-bootimg status                          지금 슬롯과 그 안의 커널·프로필, 이전 커널을 복구 메뉴가 쓸 수 있는지
 #   buntos-bootimg install <boot.img> <boot.info>  새 부트 이미지를 굽는다. boot.info는 build-test.sh가 boot.img 옆에
-#                                                  낸다(release=, build=, sha256=, size=). 그 판의 모듈이
+#                                                  낸다(release=, build=, sha256=, size=, profile=). 그 판의 모듈이
 #                                                  /usr/lib/modules/<판>에 먼저 있어야 한다(depmod 뒤)
+#   buntos-bootimg kernel-installed <판>           커널 꾸러미의 postinst가 부른다. 이 기기에서 켜진 buntOS이고 그 판이
+#                                                  boot_b의 것보다 새것이면, 꾸러미의 /usr/lib/buntos/boot/<판>/에서
+#                                                  이 기기 프로필의 이미지를 골라 install한다
+#   buntos-bootimg kernel-removable <판>           커널 꾸러미의 prerm이 부른다. 켜져 있는 커널, boot_b의 커널, 이전
+#                                                  커널이면 1로 끝나 지우기를 막는다
+# 프로필(설계안 3.3절): 같은 빌드의 출시용(release)·개발용(dev) 이미지는 커널과 모듈이 같고 명령줄만 다르다. 꾸러미는
+# /etc/buntos/boot-profile(한 낱말)이 있으면 그것을, 없으면 켜진 커널의 프로필(명령줄의 buntos.profile=, 그 낱말이 없던
+# 빌드는 buntos.usbdebug=1이면 dev)을 굽는다. cur.info·prev.info에 profile=을 적고, 같은 판의 다른 프로필로 바꾸는 것은
+# 받는다.
 # install 차례:
 #   1) 지금 boot_b를 통째로 prev.img.new에 뜬다(그 안 커널의 판은 cur.info로, 없거나 맞지 않으면 켜져 있는 커널로 안다)
 #   2) 새 이미지를 쓰고 캐시를 비운 뒤 다시 읽어 해시를 맞댄다. 다르면 떠 둔 것을 되써 원래대로 두고 실패한다
-#   3) prev.img, prev.info를 바꾸고 cur.info(지금 슬롯에 쓴 것)를 적는다
+#   3) prev.img, prev.info를 바꾸고 cur.info(지금 슬롯에 쓴 것)를 적는다. 다시 켜지 않고 또 구운 것이라 boot_b의 커널을
+#      켜 본 적이 없고 이전 커널이 켜져 있는 커널이면, 이전 커널은 그대로 두고 cur.info만 적는다
 # 2) 도중에 전원이 나가면 boot_b가 깨질 수 있다. 그러면 LK가 일곱 번 뒤 안드로이드로 가고, 호스트에서 fastboot로 굽는다
 # (복구 메뉴도 boot_b의 initramfs에 있어 쓸 수 없다). 그때까지 prev.img·prev.info는 그 전 것 그대로다.
 # 안드로이드의 boot_a는 쓰지 않는다. 명령줄에 슬롯(androidboot.slot_suffix)이 있는데 b가 아니면 멈춘다.
@@ -23,9 +34,12 @@ CMDLINE=${BUNTOS_BOOTIMG_CMDLINE:-/proc/cmdline}
 DIR=${BUNTOS_BOOTIMG_DIR:-/var/lib/buntos/boot}
 MODULES=${BUNTOS_BOOTIMG_MODULES:-/usr/lib/modules}
 RUNNING=${BUNTOS_BOOTIMG_RELEASE:-$(uname -r)}
+# 커널 꾸러미가 부트 이미지를 두는 곳(<판>/boot-<프로필>.img·.info)과 이 기기의 프로필 설정
+KERNELS=${BUNTOS_BOOTIMG_KERNELS:-/usr/lib/buntos/boot}
+PROFILE_FILE=${BUNTOS_BOOTIMG_PROFILE:-/etc/buntos/boot-profile}
 
 usage() {
-	echo "사용법: buntos-bootimg status | install <boot.img> <boot.info>" >&2
+	echo "사용법: buntos-bootimg status | install <boot.img> <boot.info> | kernel-installed <판> | kernel-removable <판>" >&2
 	exit 2
 }
 
@@ -67,9 +81,49 @@ release_ok() {
 	case ${1##*-} in *[!0-9]*) return 1 ;; esac
 }
 
+# 부트 프로필 이름(kernel/tb375fc/test-kernel/profiles/)
+profile_ok() {
+	case $1 in release | dev) return 0 ;; esac
+	return 1
+}
+
+# 켜진 커널의 프로필. 명령줄의 buntos.profile=, 그 낱말이 없던 빌드(#385까지)는 개발용 문 buntos.usbdebug=1로 안다
+running_profile() {
+	local p
+	p=$(arg buntos.profile '')
+	if profile_ok "$p"; then
+		echo "$p"
+	elif [ "$(arg buntos.usbdebug 0)" = 1 ]; then
+		echo dev
+	else
+		echo release
+	fi
+}
+
+# 꾸러미가 구울 프로필. 설정 파일의 첫 낱말('#' 줄은 설명), 없으면 켜진 커널의 프로필이라 개발 기기는 개발용으로,
+# 출시 기기는 출시용으로 남는다. 파일이 있는데 값이 틀리면 짐작하지 않고 멈춘다(부르는 쪽이 || exit 1로 받는다)
+wanted_profile() {
+	local p
+	if [ ! -e "$PROFILE_FILE" ]; then
+		running_profile
+		return 0
+	fi
+	p=$(sed -n '/^[[:space:]]*#/d; s/[[:space:]]//g; /./{p;q;}' "$PROFILE_FILE")
+	profile_ok "$p" || die "$PROFILE_FILE의 값('$p')은 release나 dev여야 한다"
+	echo "$p"
+}
+
 # 그 판의 모듈을 쓸 수 있는지(depmod를 돌렸는지까지)
 modules_ok() {
 	[ -s "$MODULES/$1/modules.dep" ]
+}
+
+# 떠 둔 이전 커널이 지금 켜져 있는 커널이고 복구 메뉴가 쓸 수 있는지(판, 모듈, prev.img 전체의 해시)
+prev_is_running() {
+	[ -s "$DIR/prev.img" ] && [ -f "$DIR/prev.info" ] || return 1
+	[ "$(info "$DIR/prev.info" release)" = "$RUNNING" ] || return 1
+	modules_ok "$RUNNING" || return 1
+	[ "$(sha_of "$DIR/prev.img")" = "$(info "$DIR/prev.info" sha256)" ]
 }
 
 sha_of() {
@@ -90,12 +144,14 @@ flush() {
 	if [ -b "$1" ]; then blockdev --flushbufs "$1"; fi
 }
 
-# 지금 슬롯의 boot에 든 커널의 판을 cur에, 어떻게 알았는지를 how에 둔다. cur.info가 있고 그 크기만큼의 앞이
-# cur.info의 해시와 같으면 그 판이고(how=cur.info), 아니면(처음 쓰는 기기, 복구 메뉴에서 맞바꾼 뒤) 켜져 있는
-# 커널이다(how=running). 값을 전역에 두므로 $(…) 안에서 부르지 않는다
+# 지금 슬롯의 boot에 든 커널의 판을 cur에, 프로필을 cur_profile에, 어떻게 알았는지를 how에 둔다. cur.info가 있고
+# 그 크기만큼의 앞이 cur.info의 해시와 같으면 그 판이고(how=cur.info), 아니면(처음 쓰는 기기, 복구 메뉴에서 맞바꾼 뒤)
+# 켜져 있는 커널이다(how=running). 값을 전역에 두므로 $(…) 안에서 부르지 않는다
+# 바뀐 곳(2026-12-11): 프로필도 안다. profile=이 없는 옛 cur.info면 cur_profile은 비어 있다(모름)
 find_cur() {
 	local f="$DIR/cur.info" size sha
 	cur=$RUNNING
+	cur_profile=$(running_profile)
 	how=running
 	[ -f "$f" ] || return 0
 	size=$(info "$f" size)
@@ -103,6 +159,8 @@ find_cur() {
 	case $size in '' | *[!0-9]*) return 0 ;; esac
 	[ -n "$sha" ] && [ "$(head_sha "$boot" "$size")" = "$sha" ] || return 0
 	cur=$(info "$f" release)
+	cur_profile=$(info "$f" profile)
+	profile_ok "$cur_profile" || cur_profile=
 	how=cur.info
 }
 
@@ -130,21 +188,29 @@ find_boot() {
 }
 
 do_status() {
-	local prev psha
+	local prev psha pprof p
 	find_boot
 	echo "슬롯: b ($boot, $(($(size_of "$boot") / 1048576)) MiB)"
 	echo "켜져 있는 커널: $RUNNING"
 	find_cur
 	if [ "$how" = cur.info ]; then
 		echo "boot_b의 커널: $cur (cur.info와 같다)"
+		echo "boot_b의 프로필: ${cur_profile:-모름(옛 cur.info)}"
 	else
 		echo "boot_b의 커널: 모름(cur.info가 없거나 맞지 않다). install은 켜져 있는 커널($cur)로 적는다"
+		echo "boot_b의 프로필: $cur_profile (켜져 있는 커널의 명령줄로 안다)"
+	fi
+	if p=$(wanted_profile 2>/dev/null); then
+		echo "꾸러미가 구울 프로필: $p$([ -e "$PROFILE_FILE" ] && echo " ($PROFILE_FILE)")"
+	else
+		echo "꾸러미가 구울 프로필: 모름($PROFILE_FILE의 값이 release나 dev가 아니다)"
 	fi
 	if [ ! -s "$DIR/prev.img" ] || [ ! -f "$DIR/prev.info" ]; then
 		echo "이전 커널: 없음(복구 메뉴에 \"이전 커널로 켜기\"가 보이지 않는다)"
 		return 0
 	fi
 	prev=$(info "$DIR/prev.info" release)
+	pprof=$(info "$DIR/prev.info" profile)
 	psha=$(info "$DIR/prev.info" sha256)
 	if [ "$(sha_of "$DIR/prev.img")" != "$psha" ]; then
 		echo "이전 커널: $prev, 그러나 prev.img의 해시가 prev.info와 다르다(복구 메뉴가 쓰지 않는다)"
@@ -153,10 +219,11 @@ do_status() {
 	else
 		echo "이전 커널: $prev (복구 메뉴 \"이전 커널로 켜기\"로 돌아갈 수 있다)"
 	fi
+	echo "이전 커널의 프로필: ${pprof:-모름(옛 prev.info)}"
 }
 
 do_install() {
-	local img="$1" meta="$2" rel build sha size bsize free_k got
+	local img="$1" meta="$2" rel build sha size profile bsize free_k got keep_prev=
 	[ -n "${BUNTOS_BOOTIMG_BOOT-}" ] || [ "$(id -u)" = 0 ] || die "root로 돌린다"
 	[ -s "$img" ] || die "$img가 없거나 비었다"
 	[ -f "$meta" ] || die "$meta가 없다(build-test.sh가 boot.img 옆에 내는 boot.info)"
@@ -164,7 +231,9 @@ do_install() {
 	build=$(info "$meta" build)
 	sha=$(info "$meta" sha256)
 	size=$(info "$meta" size)
+	profile=$(info "$meta" profile)
 	release_ok "$rel" || die "boot.info의 판 이름이 우리 커널 것이 아니다: '$rel'"
+	[ -z "$profile" ] || profile_ok "$profile" || die "boot.info의 프로필('$profile')은 release나 dev여야 한다"
 	[ "$build" = "${rel##*-}" ] || die "boot.info의 빌드 번호($build)가 판 이름($rel)과 다르다"
 	sha_ok "$sha" || die "boot.info의 sha256이 잘못됐다"
 	[ "$size" = "$(stat -c %s "$img")" ] || die "$img의 크기가 boot.info($size)와 다르다"
@@ -186,10 +255,24 @@ do_install() {
 		echo "boot_b에 이미 이 이미지($rel)가 있다. 바꾸지 않는다"
 		return 0
 	fi
-	[ "$cur" != "$rel" ] || die "boot_b의 커널($cur)과 판 이름이 같은 다른 이미지다. 빌드 번호가 다른 이미지를 쓴다"
-	release_ok "$cur" || die "boot_b의 커널 판($cur)을 알 수 없어 이전 커널로 떠 둘 수 없다"
-	# 모듈 없는 이전 커널은 복구 메뉴가 숨긴다. 그것으로 지금의 prev.img를 덮지 않는다
-	modules_ok "$cur" || die "boot_b의 커널($cur)의 모듈이 없다. 이전 커널로 떠 두어도 쓸 수 없어 멈춘다"
+	# 바뀐 곳(2026-12-11): 같은 판의 다른 프로필(출시용↔개발용)은 커널과 모듈이 같고 명령줄만 달라 바꿔도 된다(출시용
+	# 기기 시험에서 같은 번호의 두 프로필이 서로 막혔다). 두 프로필을 모두 알 때만 받는다
+	if [ "$cur" = "$rel" ]; then
+		[ -n "$profile" ] && [ -n "$cur_profile" ] && [ "$profile" != "$cur_profile" ] ||
+			die "boot_b의 커널($cur)과 판 이름이 같은 다른 이미지다. 빌드 번호가 다른 이미지를 쓴다"
+	fi
+	# 바뀐 곳(2026-12-11, 커널 꾸러미): 다시 켜지 않고 두 번 구우면 boot_b의 커널은 아직 한 번도 켜 보지 않은 것이다.
+	# 처음에는 그것을 이전 커널로 떠 두어, 새 커널이 켜지지 않을 때 복구 메뉴가 검증되지 않은 커널로 돌아갔다(켜져 있던
+	# 좋은 커널은 어디에도 남지 않았다). 이전 커널이 이미 켜져 있는 커널이면 그대로 두고, 떠 둔 boot_b는 쓰기가 틀렸을 때
+	# 되쓰는 데에만 쓴다. boot_b가 켜져 있는 커널과 다른 것은 켠 뒤 boot_b를 다시 쓴 때뿐이다(복구 메뉴에서 맞바꾸면
+	# cur.info와 맞지 않아 how=running이 된다)
+	if [ "$how" = cur.info ] && [ "$cur" != "$RUNNING" ] && prev_is_running; then
+		keep_prev=1
+	else
+		release_ok "$cur" || die "boot_b의 커널 판($cur)을 알 수 없어 이전 커널로 떠 둘 수 없다"
+		# 모듈 없는 이전 커널은 복구 메뉴가 숨긴다. 그것으로 지금의 prev.img를 덮지 않는다
+		modules_ok "$cur" || die "boot_b의 커널($cur)의 모듈이 없다. 이전 커널로 떠 두어도 쓸 수 없어 멈춘다"
+	fi
 	free_k=$(df -Pk "$DIR" | awk 'NR == 2 { print $4 }')
 	[ "${free_k:-0}" -ge $((bsize / 1024 + 65536)) ] || die "$DIR에 boot_b를 떠 둘 자리(boot_b + 64 MiB)가 없다"
 	rm -f "$DIR/prev.img.new" "$DIR/prev.info.new" "$DIR/cur.info.new"
@@ -203,6 +286,7 @@ do_install() {
 		echo "build=${cur##*-}"
 		echo "release=$cur"
 		echo "sha256=$(sha_of "$DIR/prev.img.new")"
+		[ -z "$cur_profile" ] || echo "profile=$cur_profile"
 	} >"$DIR/prev.info.new" || die "prev.info.new를 쓰지 못했다(아무것도 바꾸지 않았다)"
 	# 떠 둔 것이 boot_b와 같은지(읽는 도중 바뀌지 않았는지) 본다. 되쓰기에 쓸 것이라 먼저 확인한다
 	[ "$(info "$DIR/prev.info.new" sha256)" = "$(head_sha "$boot" "$bsize")" ] || {
@@ -211,10 +295,12 @@ do_install() {
 	}
 
 	# 2) 쓰고 다시 읽는다
-	if [ "$how" = cur.info ]; then
-		echo "boot_b에 $rel을 쓴다($size바이트). 이전 커널로 $cur을 떠 두었다"
+	if [ -n "$keep_prev" ]; then
+		echo "boot_b에 $rel(${profile:-프로필 모름})을 쓴다($size바이트). boot_b에 있던 $cur은 아직 켜 보지 않아 이전 커널로 두지 않는다"
+	elif [ "$how" = cur.info ]; then
+		echo "boot_b에 $rel(${profile:-프로필 모름})을 쓴다($size바이트). 이전 커널로 $cur을 떠 두었다"
 	else
-		echo "boot_b에 $rel을 쓴다($size바이트). 이전 커널로 $cur을 떠 두었다(cur.info가 없거나 맞지 않아 켜져 있는 커널로 적었다)"
+		echo "boot_b에 $rel(${profile:-프로필 모름})을 쓴다($size바이트). 이전 커널로 $cur을 떠 두었다(cur.info가 없거나 맞지 않아 켜져 있는 커널로 적었다)"
 	fi
 	dd if="$img" of="$boot" bs=1M conv=notrunc,fsync 2>/dev/null
 	flush "$boot"
@@ -236,13 +322,76 @@ do_install() {
 		echo "build=$build"
 		echo "sha256=$sha"
 		echo "size=$size"
+		[ -z "$profile" ] || echo "profile=$profile"
 	} >"$DIR/cur.info.new"
 	sync
-	mv -f "$DIR/prev.img.new" "$DIR/prev.img"
-	mv -f "$DIR/prev.info.new" "$DIR/prev.info"
+	if [ -n "$keep_prev" ]; then
+		rm -f "$DIR/prev.img.new" "$DIR/prev.info.new"
+	else
+		mv -f "$DIR/prev.img.new" "$DIR/prev.img"
+		mv -f "$DIR/prev.info.new" "$DIR/prev.info"
+	fi
 	mv -f "$DIR/cur.info.new" "$DIR/cur.info"
 	sync
-	echo "다음 켜기부터 $rel이다. 이전 커널($cur)은 복구 메뉴의 \"이전 커널로 켜기\"로 돌아갈 수 있다"
+	echo "다음 켜기부터 $rel이다. 이전 커널($(info "$DIR/prev.info" release))은 복구 메뉴의 \"이전 커널로 켜기\"로 돌아갈 수 있다"
+}
+
+# 이 기기에서 켜진 buntOS인지. 이미지 빌드(mkosi), chroot, 컨테이너, 빌드 VM에서는 아니다: 거기서 꾸러미를 깔아도
+# 그 기계의 파티션을 건드리지 않는다. 시험(BUNTOS_BOOTIMG_BOOT)은 켜진 커널만 본다
+on_device() {
+	release_ok "$RUNNING" || return 1
+	[ -z "${BUNTOS_BOOTIMG_BOOT-}" ] || return 0
+	[ -d /run/systemd/system ] || return 1
+	if command -v systemd-detect-virt >/dev/null 2>&1; then
+		systemd-detect-virt --quiet --chroot && return 1
+		systemd-detect-virt --quiet --container && return 1
+	fi
+	return 0
+}
+
+# 꾸러미 postinst. 판 번호가 boot_b의 것보다 클 때만 굽는다. 옛 꾸러미를 다시 깔면 굽지 않고 명령을 알린다
+do_kernel_installed() {
+	local rel="$1" dir p img meta isize
+	release_ok "$rel" || die "판 이름이 우리 커널 것이 아니다: '$rel'"
+	dir=$KERNELS/$rel
+	[ -d "$dir" ] || die "$dir가 없다(꾸러미가 깨졌다)"
+	if ! on_device; then
+		echo "buntos-bootimg: 이 기기에서 켜진 buntOS가 아니라(이미지 빌드, chroot) $rel을 굽지 않는다"
+		return 0
+	fi
+	p=$(wanted_profile) || exit 1
+	img=$dir/boot-$p.img
+	meta=$dir/boot-$p.info
+	[ -s "$img" ] && [ -f "$meta" ] || die "$dir에 $p 프로필 부트 이미지가 없다"
+	find_boot
+	find_cur
+	if release_ok "$cur" && [ "${rel##*-}" -le "${cur##*-}" ]; then
+		isize=$(info "$meta" size)
+		case $isize in '' | *[!0-9]*) isize=0 ;; esac
+		if [ "$rel" = "$cur" ] && [ "$(head_sha "$boot" "$isize")" = "$(info "$meta" sha256)" ]; then
+			echo "buntos-bootimg: boot_b에 이미 $rel($p)이 있다"
+		else
+			echo "buntos-bootimg: boot_b의 커널($cur)이 $rel보다 새것이거나 같아 굽지 않았다. 구우려면: buntos-bootimg install $img $meta"
+		fi
+		return 0
+	fi
+	do_install "$img" "$meta"
+}
+
+# 꾸러미 prerm(지우기). 지우면 켜지 못하거나 복구 메뉴의 "이전 커널로 켜기"가 모듈 없이 남는 판은 막는다
+do_kernel_removable() {
+	local rel="$1" prev=''
+	release_ok "$rel" || die "판 이름이 우리 커널 것이 아니다: '$rel'"
+	on_device || return 0
+	[ "$rel" != "$RUNNING" ] || die "$rel은 켜져 있는 커널이라 지우지 않는다. 다른 커널로 켠 뒤 지운다"
+	find_boot
+	find_cur
+	[ "$rel" != "$cur" ] || die "$rel은 boot_b에 구운 커널이라 지우지 않는다. 다른 커널을 구운 뒤 지운다"
+	if [ -s "$DIR/prev.img" ] && [ -f "$DIR/prev.info" ]; then
+		prev=$(info "$DIR/prev.info" release)
+	fi
+	[ "$rel" != "$prev" ] ||
+		die "$rel은 복구 메뉴의 \"이전 커널로 켜기\"가 쓰는 커널이라 지우지 않는다. 새 커널을 구워 이전 커널이 바뀐 뒤 지운다"
 }
 
 case ${1:-} in
@@ -253,6 +402,14 @@ status)
 install)
 	[ $# = 3 ] || usage
 	do_install "$2" "$3"
+	;;
+kernel-installed)
+	[ $# = 2 ] || usage
+	do_kernel_installed "$2"
+	;;
+kernel-removable)
+	[ $# = 2 ] || usage
+	do_kernel_removable "$2"
 	;;
 *) usage ;;
 esac

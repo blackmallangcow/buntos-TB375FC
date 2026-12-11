@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# buntos-tb375fc-kernel-<n>의 postrm (설치기·복구 설계안 7.2a절, 2026-12-11). kernel/tb375fc/package.sh가 @RELEASE@를 판
+# 이름으로 바꿔 넣는다. prerm이 돌지 않고 지워진 경우(강제 지우기)에도 depmod가 만든 모듈 색인과 빈 모듈 폴더를 치운다.
+set -e
+rel=@RELEASE@
+case ${1:-} in
+remove | purge)
+	d=${DPKG_ROOT:-}/usr/lib/modules/$rel
+	for f in alias alias.bin builtin.alias.bin builtin.bin dep dep.bin devname softdep symbols symbols.bin weakdep; do
+		rm -f "$d/modules.$f"
+	done
+	rmdir "$d" 2>/dev/null || true
+	;;
+esac
+exit 0

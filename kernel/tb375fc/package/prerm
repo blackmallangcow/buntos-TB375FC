@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# buntos-tb375fc-kernel-<n>의 prerm (설치기·복구 설계안 7.2a절, 2026-12-11). kernel/tb375fc/package.sh가 @RELEASE@를 판
+# 이름으로 바꿔 넣는다.
+# remove: 켜져 있는 커널, boot_b에 구운 커널, 복구 메뉴의 "이전 커널로 켜기"가 쓰는 커널이면 buntos-bootimg
+#   kernel-removable이 1로 끝나 지우기를 막는다(모듈이 없어지면 그 커널은 켜져도 쓸 수 없다). 지워도 되면 depmod가 만든
+#   모듈 색인을 지워 dpkg가 모듈 폴더까지 치우게 한다(Debian의 linux-image와 같다).
+set -e
+rel=@RELEASE@
+if [ "${1:-}" = remove ]; then
+	if [ -z "${DPKG_ROOT:-}" ] && command -v buntos-bootimg >/dev/null 2>&1; then
+		buntos-bootimg kernel-removable "$rel"
+	fi
+	d=${DPKG_ROOT:-}/usr/lib/modules/$rel
+	for f in alias alias.bin builtin.alias.bin builtin.bin dep dep.bin devname softdep symbols symbols.bin weakdep; do
+		rm -f "$d/modules.$f"
+	done
+fi
+exit 0
