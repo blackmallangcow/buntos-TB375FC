@@ -90,8 +90,12 @@ shell = ["bunt-shell"]
 # 꺼지면 다시 띄운다. 입력 소스 전환(Ctrl+Space, 한/영 키)은 컴포지터가 받아 D-Bus로 알린다.
 # 세션의 XDG_CURRENT_DESKTOP(buntOS:GNOME)에 GNOME이 있으면 fcitx5는 GNOME 셸로 알고, 입력기 팝업을
 # 보이려면 셸 확장(kimpanel)을 깔라고 알린다. 팝업은 컴포지터가 input-method-v2로 띄우므로 입력기에는
-# buntOS만 준다
-input-method = ["env", "XDG_CURRENT_DESKTOP=buntOS", "fcitx5"]
+# buntOS만 준다.
+# -r: 컴포지터 밖에서 뜬 fcitx5(D-Bus 활성화나 터미널)가 버스 이름을 쥐고 있으면 밀어내고 대신 뜬다. 그런 fcitx5는
+# 입력기 프로토콜을 받지 못해 아무 칸과도 이어지지 않는데, -r 없이는 다시 띄운 fcitx5가 이름을 얻지 못해 바로 끝나고
+# 다섯 번 뒤 포기했다. 컴포지터가 띄운 fcitx5는 밀려나기를 허락하지 않으므로(fcitx5가 WAYLAND_SOCKET으로 뜨면 그렇게
+# 한다) 다른 fcitx5 -r가 이것을 밀어내지는 못한다. -d(데몬)는 붙이지 않는다: 컴포지터가 프로세스가 끝나기를 지켜본다
+input-method = ["env", "XDG_CURRENT_DESKTOP=buntOS", "fcitx5", "-r"]
 # 그 밖에 셸 다음에 실행할 프로그램. 에이전트 데몬은 사용자가 허용한 AI가 있으면 접근성을 켜고
 # 끝난다. Chromium·Electron 앱은 뜰 때만 접근성이 켜졌는지 보므로 앱이 뜨기 전에 켠다
 startup = [["buntd-agent", "--prepare-session"]]

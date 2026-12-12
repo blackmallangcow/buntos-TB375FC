@@ -44,7 +44,8 @@ use zbus::{
     message::Header,
     names::ErrorName,
     object_server::SignalEmitter,
-    zvariant::{DynamicType, Value},
+    proxy::MethodFlags,
+    zvariant::{DynamicDeserialize, DynamicType, Value},
 };
 // AI 제어 상태 (GetAgentState, AgentStateChanged)
 use crate::agent_guard::AgentStatus;
@@ -823,8 +824,8 @@ fn toggle_input_method(connection: &blocking::Connection) {
         .map(|index| items[(index + 1) % items.len()].clone())
         .or_else(|| items.get(1).cloned());
     let result = match next {
-        Some(next) => fcitx(connection, "SetCurrentIM", &(next,)),
-        None => fcitx(connection, "Toggle", &()),
+        Some(next) => fcitx::<_, ()>(connection, "SetCurrentIM", &(next,)),
+        None => fcitx::<_, ()>(connection, "Toggle", &()),
     };
     if let Err(err) = result {
         tracing::warn!("failed to switch the input method: {err}");
@@ -833,37 +834,35 @@ fn toggle_input_method(connection: &blocking::Connection) {
 
 /// 지금 입력 소스와 지금 그룹의 입력 소스들. 입력기(fcitx5)가 없으면 둘 다 비어 있다
 fn input_methods(connection: &blocking::Connection) -> (Option<String>, Vec<String>) {
-    let current: Option<String> = fcitx(connection, "CurrentInputMethod", &())
-        .ok()
-        .and_then(|reply| reply.body().deserialize::<String>().ok());
-    let group: Option<String> = fcitx(connection, "CurrentInputMethodGroup", &())
-        .ok()
-        .and_then(|reply| reply.body().deserialize::<String>().ok());
+    let current: Option<String> = fcitx(connection, "CurrentInputMethod", &()).ok();
+    let group: Option<String> = fcitx(connection, "CurrentInputMethodGroup", &()).ok();
     let items: Vec<String> = group
-        .and_then(|group| fcitx(connection, "InputMethodGroupInfo", &(group,)).ok())
-        .and_then(|reply| {
-            reply
-                .body()
-                .deserialize::<(String, Vec<(String, String)>)>()
-                .ok()
+        .and_then(|group| {
+            fcitx::<_, (String, Vec<(String, String)>)>(
+                connection,
+                "InputMethodGroupInfo",
+                &(group,),
+            )
+            .ok()
         })
         .map(|(_layout, items)| items.into_iter().map(|(name, _)| name).collect())
         .unwrap_or_default();
     (current, items)
 }
 
-fn fcitx<B: serde::Serialize + DynamicType>(
-    connection: &blocking::Connection,
-    method: &str,
-    body: &B,
-) -> zbus::Result<Message> {
-    connection.call_method(
-        Some(FCITX_NAME),
-        FCITX_PATH,
-        Some(FCITX_INTERFACE),
-        method,
-        body,
-    )
+/// fcitx5의 메서드를 부른다. fcitx5가 없으면 D-Bus가 띄우지 않게 한다(NoAutoStart). fcitx5 꾸러미의 D-Bus 활성화
+/// 파일로 뜬 fcitx5는 컴포지터가 띄운 것이 아니라 입력기 프로토콜을 받지 못한 채 이름을 쥐고, 컴포지터가 다시 띄운
+/// fcitx5는 이름을 못 얻어 끝난다. fcitx5가 다시 뜨는 2초 사이에 Caps Lock이나 Ctrl+Space를 누르면 그렇게 됐다
+fn fcitx<B, R>(connection: &blocking::Connection, method: &str, body: &B) -> zbus::Result<R>
+where
+    B: serde::Serialize + DynamicType,
+    R: for<'d> DynamicDeserialize<'d>,
+{
+    let proxy = blocking::Proxy::new(connection, FCITX_NAME, FCITX_PATH, FCITX_INTERFACE)?;
+    // 답을 기다리지 않는 플래그(NoReplyExpected)를 주지 않았으므로 늘 답이 있다
+    proxy
+        .call_with_flags(method, MethodFlags::NoAutoStart.into(), body)?
+        .ok_or(zbus::Error::InvalidReply)
 }
 
 struct Api {

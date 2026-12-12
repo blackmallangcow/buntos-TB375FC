@@ -52,9 +52,9 @@ value() { grep -m1 -o 'value="[^"]*"' | sed 's/^value="\(.*\)"$/\1/'; }
 focus_app() { compositor GetFocus | sed -E 's/^ussb [0-9]+ "([^"]*)".*/\1/'; }
 # 입력기가 글 입력 칸과 이어져 키보드를 잡았으면 1, 아니면 0. fcitx5의 Wayland 입력 문맥이 포커스를
 # 가졌는지로 본다. 앱이 글 입력을 켜기 전에 친 키는 입력기를 거치지 않고 앱에 바로 가므로, 키를 넣기
-# 전에 이것을 기다린다
+# 전에 이것을 기다린다. fcitx5가 다시 뜨는 사이에 D-Bus가 컴포지터 밖 fcitx5를 띄우지 않게 한다(--auto-start=no)
 im_focus() {
-	sudo -u "$user" "${session[@]}" busctl --user call org.fcitx.Fcitx5 /controller \
+	sudo -u "$user" "${session[@]}" busctl --user --auto-start=no call org.fcitx.Fcitx5 /controller \
 		org.fcitx.Fcitx.Controller1 DebugInfo 2>/dev/null | grep -o 'wayland_v2[^\\]*focus:[01]' |
 		grep -o '[01]$' | head -1
 }

@@ -28,8 +28,9 @@ size = 24
 # 전에는 셸 스크립트(greeter-shell)가 부모인 컴포지터에 SIGTERM을 보냈다
 shell = ["bunt-greeter"]
 exit-with-shell = true
-# 계정을 만들 때 별칭을 한글로 쓸 수 있게 입력기를 띄운다 (Ctrl+Space, 한/영)
-input-method = ["fcitx5"]
+# 계정을 만들 때 별칭을 한글로 쓸 수 있게 입력기를 띄운다 (Ctrl+Space, 한/영). -r는 사용자 세션과 같다
+# (comp/data/comp.toml): 컴포지터 밖에서 뜬 fcitx5가 이름을 쥐고 있으면 밀어낸다
+input-method = ["fcitx5", "-r"]
 startup = []
 # 로그인 화면에서는 터미널(Alt+Enter)을 열지 않는다
 terminal = []
