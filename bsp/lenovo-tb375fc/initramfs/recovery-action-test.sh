@@ -8,6 +8,9 @@
 # - misc와 boot_a·boot_b는 보통 파일로, USB 가젯은 아무것도 하지 않는 대역으로 바꾼다. 파일 서버는 127.0.0.1에서 듣는다
 # - 경우마다 디스크를 새로 만든다: 루트 서브볼륨 buntos-full(dpkg 상태, /home, 모듈 둘, 이전 커널, 계정 파일), apt-guard 스냅숏 둘,
 #   pending=3인 boot.conf. 계정 파일은 스냅숏 뒤에 암호를 바꾸고 계정 new를 더한 꼴이다(2026-12-12, 설계안 4.1a절의 계정 옮기기)
+# - 바뀐 곳(2026-12-12, 설계안 4.1b절): 공장 초기화(factory). 맨 위에 images/<판>, firmware/, 지울 것들(홈, 옛 루트와 그 안의
+#   서브볼륨, 읽기 전용 사본, 옛 평평한 트리, 지난 초기화의 루트)을 두고, 보임·감춤 조건, 출시용·개발용, 같은 커널, 부트 이미지
+#   쓰기 실패와 되돌리기, 차례마다 끊은 뒤 이어 하기, 손상된 표시 파일을 본다
 # 화면과 키, initramfs의 /init과의 연결은 test.sh(QEMU)가 본다.
 # 사용법: recovery-action-test.sh [--bin buntos-recovery 경로]   (기본: 저장소의 target/debug/buntos-recovery)
 # shellcheck disable=SC2016,SC2034 # check의 조건은 작은따옴표 글을 eval로 풀고, out·err·file·page는 그 안에서 읽는다
