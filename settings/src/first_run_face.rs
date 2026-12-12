@@ -90,7 +90,10 @@ pub fn show(app: &gtk::Application, tr: &Rc<Translations>) {
         };
         match card_action(state) {
             CardAction::Show => window.present(),
-            CardAction::Close => window.close(),
+            // 바뀐 곳(2026-12-12 맥 VM 시험): close()는 한 번도 띄우지 않은 창이면 아무것도 하지 않아(GTK4
+            // gtk_window_close), 카메라가 없을 때 프로그램이 창 없이 남았다. 그 뒤 Dock의 시스템 설정은 이 숨은
+            // 프로그램에 가서 늦게 열렸다. destroy()는 띄운 창도 안 띄운 창도 닫고, 창이 없으면 프로그램이 끝난다
+            CardAction::Close => window.destroy(),
         }
     });
 
