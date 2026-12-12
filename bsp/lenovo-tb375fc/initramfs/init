@@ -388,6 +388,19 @@ boot_choice() {
 	# 바뀐 곳(2026-12-12, 설계안 4.1a절): /home으로 붙일 서브볼륨. 맨 위를 붙인 김에 본다(try_root가 붙인다)
 	home_sub=none
 	bootconf_is_subvol "$top" @home && home_sub=@home
+	# 바뀐 곳(2026-12-12, 설계안 4.1b절): 공장 초기화가 끝나기 전에 꺼졌으면 루트로 넘어가지 않고 복구에서 마저 한다.
+	# 꺼진 채 충전은 충전 화면만 띄우므로 그대로 켠다(사용자 것을 쓰지 않는다)
+	if [ -f "$top/factory.pending" ] || [ -f "$top/factory.kernel" ]; then
+		case $mode in
+		8 | 9) say "boot: a factory reset is not finished; charging only" ;;
+		*)
+			fail "boot: a factory reset did not finish, finishing it"
+			printf 'kind=recovery\nroot=\nwhy=factory\n' >/run/buntos/boot-choice
+			umount "$top" 2>/dev/null || umount -l "$top"
+			return 1
+			;;
+		esac
+	fi
 	if ! bootconf_read "$top/boot.conf"; then
 		say "boot.conf: none, using the command line"
 	else
@@ -645,7 +658,17 @@ main() {
 		if ! try_root; then
 			entry=auto
 			grep -qx why=bootloader /run/buntos/boot-choice 2>/dev/null && entry=bootloader
+			grep -qx why=factory /run/buntos/boot-choice 2>/dev/null && entry=factory
 			recovery "$entry" "$found_dev"
+			# 바뀐 곳(2026-12-12): 메뉴를 띄우지 못했어도 시작한 공장 초기화는 화면 없이 마저 한다(지우다 만 채로 두지 않는다)
+			if [ "$entry" = factory ]; then
+				printf 'root_dev=%s\nmodel=TB375FC\n' "$found_dev" >/run/buntos/recovery.env
+				if /usr/libexec/buntos/recovery-action factory >>/run/buntos/recovery.log 2>&1; then
+					say "recovery: factory reset finished without the menu, rebooting"
+					sync
+					reboot -f
+				fi
+			fi
 			fail "root: staying in the initramfs (shells on the consoles$([ "$(arg buntos.usbshell)" = 1 ] && echo ' and USB'))"
 		fi
 	fi
