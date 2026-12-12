@@ -1,0 +1,444 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+# shellcheck disable=SC3043 # local은 dash·busybox sh 모두 쓴다
+#
+# 공장 초기화가 쓸 이미지와 펌웨어를 btrfs 맨 위에 마련하는 도구(설치기·복구 설계안 4.1b절, 2026-12-12). root로 돈다.
+# 복구 메뉴의 공장 초기화(recovery-action factory)는 맨 위에 images/<판>과 firmware/가 모두 있어야 보인다.
+#   buntos-factory status                    images/의 판과 그 확인, firmware/의 확인, 공장 초기화와 try가 되는지(안 되면 까닭)
+#   buntos-factory receive <sha256> <바이트>  표준 입력의 btrfs send 흐름(압축을 푼 것, -p 없는 온 흐름)을 받는다. 해시나
+#                                            크기가 다르거나 받은 루트가 쓸 수 없으면 지운다. 맞으면 images/<판>으로 두고
+#                                            다른 판을 지운다(images/에는 판 하나만 둔다)
+#   buntos-factory firmware                  지금 루트의 /usr/lib/firmware에서 어느 꾸러미도 갖지 않은 파일(손으로 넣은 레노버·
+#                                            MediaTek 파일)을 firmware/files로 복사하고 firmware/SHA256SUMS를 적는다
+#   buntos-factory try                       images/<판>을 roots/<판>-try로 떠서 펌웨어를 넣고, 다음 켜기 한 번만 그것으로 켠다.
+#                                            로그인 화면이 떠도 default로 올리지 않으므로(boot.conf의 trial=1) 그다음 켜기는
+#                                            지금 루트다. 부트 이미지를 바꾸지 않으므로 이미지의 커널이 지금 커널과 같아야 한다
+# 이미지 하나의 조건(recovery-action의 factory_image와 같다. 여기서는 두 프로필의 부트 이미지와 modules.dep까지 본다):
+# 읽기 전용 서브볼륨, /usr/lib/buntos/image.info의 version=이 이름과 같고 kernel=<커널 판>이 있다, 그 판의
+# /usr/lib/modules/<판>/modules.dep와 /usr/lib/buntos/boot/<판>/boot-dev.img·boot-release.img가 있다.
+# 맨 위(subvolid=5)는 /run/buntos 아래에 붙였다가 뗀다. receive·firmware·try는 한 번에 하나만 돈다($RUN/factory.lock).
+# 시험(initramfs/factory-test.sh)은 BUNTOS_FACTORY_* 값으로 루트·자리·명령줄·커널 판을 바꾼다.
+set -u
+BOOTCONF_LIB=${BUNTOS_FACTORY_BOOTCONF:-/usr/lib/buntos/bootconf.sh}
+# shellcheck source-path=SCRIPTDIR source=../lib/buntos/bootconf.sh
+. "$BOOTCONF_LIB"
+ROOT=${BUNTOS_FACTORY_ROOT:-/}
+ROOT=${ROOT%/}
+RUN=${BUNTOS_FACTORY_RUN:-/run/buntos}
+CMDLINE=${BUNTOS_FACTORY_CMDLINE:-/proc/cmdline}
+RELEASE=${BUNTOS_FACTORY_RELEASE:-$(uname -r)}
+INFO=usr/lib/buntos/image.info
+# 받을 흐름 크기에 더해 남길 여유(흐름에는 없는 메타데이터와, 받는 동안 쓰이는 다른 것)
+MARGIN_PERCENT=20
+
+usage() {
+	echo "사용법: buntos-factory status | receive <sha256> <바이트> | firmware | try" >&2
+	exit 2
+}
+
+die() {
+	echo "buntos-factory: $*" >&2
+	exit 1
+}
+
+top='' tmp='' pids=''
+cleanup() {
+	local p
+	for p in $pids; do kill "$p" 2>/dev/null; done
+	pids=''
+	if [ -n "$tmp" ]; then
+		rm -rf "$tmp"
+		tmp=''
+	fi
+	[ -n "$top" ] || return 0
+	umount "$top" 2>/dev/null || umount -l "$top" 2>/dev/null
+	rmdir "$top" 2>/dev/null
+	top=''
+}
+
+lock() {
+	[ "$(id -u)" = 0 ] || die "run this as root"
+	mkdir -p "$RUN" || die "cannot make $RUN"
+	exec 9>"$RUN/factory.lock"
+	flock -n 9 || die "another buntos-factory is running"
+}
+
+# 맨 위를 붙이고 dev(장치)와 cur(지금 루트의 서브볼륨)를 정한다. $1 rw|ro
+open_top() {
+	local fsroot
+	[ "$(id -u)" = 0 ] || die "run this as root"
+	[ "$(findmnt -no FSTYPE "${ROOT:-/}")" = btrfs ] || die "/ is not on btrfs"
+	fsroot=$(findmnt -no FSROOT "${ROOT:-/}")
+	dev=$(findmnt -nvo SOURCE "${ROOT:-/}")
+	cur=${fsroot#/}
+	mkdir -p "$RUN" || die "cannot make $RUN"
+	top=$(mktemp -d "$RUN/factory.XXXXXX") || die "cannot make a mount point in $RUN"
+	trap cleanup EXIT
+	trap 'exit 1' HUP INT TERM
+	if ! mount -t btrfs -o "$1,subvolid=5" "$dev" "$top"; then
+		rmdir "$top"
+		top=''
+		die "cannot mount the top of $dev"
+	fi
+}
+
+make_tmp() {
+	tmp=$(mktemp -d "$RUN/factory-work.XXXXXX") || die "cannot make a temporary folder in $RUN"
+}
+
+# 커널 명령줄의 값. 여러 번 나오면 마지막 것, 없으면 $2 (recovery-action의 arg와 같다)
+arg() {
+	local v
+	v=$(tr -s ' \t' '\n' <"$CMDLINE" | sed -n "s/^$1=//p" | tail -n 1)
+	echo "${v:-$2}"
+}
+
+# 지금 커널의 부트 프로필(recovery-action·buntos-bootimg의 running_profile과 같다)
+running_profile() {
+	case $(arg buntos.profile '') in
+	release) echo release ;;
+	dev) echo dev ;;
+	*) if [ "$(arg buntos.usbdebug 0)" = 1 ]; then echo dev; else echo release; fi ;;
+	esac
+}
+
+# 이미지·루트 이름 한 마디(recovery-action의 factory_name_ok와 같아야 한다. 시험이 두 정의를 맞댄다)
+factory_name_ok() {
+	case $1 in
+	'' | . | .. | *[!A-Za-z0-9._+-]*) return 1 ;;
+	esac
+	[ "${#1}" -le 100 ]
+}
+
+is_subvol() {
+	[ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %i "$1" 2>/dev/null)" = 256 ]
+}
+
+info() {
+	sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
+}
+
+# 이미지 디렉터리 $1(이름 $2)를 쓸 수 있는가. 되면 kernel에 커널 판을 담고, 안 되면 why에 까닭을 담는다
+image_ok() {
+	local d="$1" name="$2" v p
+	kernel='' why=''
+	if ! factory_name_ok "$name"; then
+		why="'$name' is not a usable image name"
+	elif ! is_subvol "$d"; then
+		why="not a subvolume"
+	elif [ "$(btrfs property get -ts "$d" ro 2>/dev/null)" != ro=true ]; then
+		why="not read-only"
+	elif v=$(info "$d/$INFO" version) && [ "$v" != "$name" ]; then
+		why="${INFO##*/} says version '$v', not '$name'"
+	elif v=$(info "$d/$INFO" kernel) && ! factory_name_ok "$v"; then
+		why="${INFO##*/} has no usable kernel="
+	elif [ ! -s "$d/usr/lib/modules/$v/modules.dep" ]; then
+		why="no modules for kernel $v"
+	else
+		for p in dev release; do
+			if [ ! -s "$d/usr/lib/buntos/boot/$v/boot-$p.img" ]; then
+				why="no boot-$p.img for kernel $v"
+				return 1
+			fi
+		done
+		kernel=$v
+		return 0
+	fi
+	return 1
+}
+
+# images/의 쓸 수 있는 판(이름 차례로 가장 뒤의 것)을 img에, 그 커널 판을 kernel에 담는다. 없으면 1.
+# 하위 셸($(...))에서 부르면 kernel을 잃으므로 그대로 부른다
+pick_image() {
+	local i name found='' k=''
+	for i in "$top"/images/*; do
+		name=${i##*/}
+		image_ok "$i" "$name" || continue
+		found=$name k=$kernel
+	done
+	img=$found kernel=$k
+	[ -n "$found" ]
+}
+
+# firmware/가 온전한가: 목록이 있고 파일이 목록의 해시와 같다. 되면 fw_count에 파일 수를 담는다
+firmware_check() {
+	local d="$top/firmware"
+	fw_count=0
+	[ -d "$d/files" ] && [ -s "$d/SHA256SUMS" ] || {
+		why="none (buntos-factory firmware)"
+		return 1
+	}
+	if ! (cd "$d/files" && sha256sum -c --quiet --strict ../SHA256SUMS >/dev/null 2>&1); then
+		why="files do not match firmware/SHA256SUMS; run buntos-factory firmware again"
+		return 1
+	fi
+	fw_count=$(wc -l <"$d/SHA256SUMS")
+}
+
+# 경로 하나를 지운다. 서브볼륨은 btrfs로, 아니면 rm -rf로(안에 서브볼륨이 있으면 rm이 실패한다)
+remove() {
+	[ -e "$1" ] || [ -L "$1" ] || return 0
+	if is_subvol "$1"; then
+		btrfs subvolume delete "$1" >/dev/null
+	else
+		rm -rf "$1"
+	fi
+}
+
+# 새 루트 $1(쓰기 가능한 스냅숏)에 펌웨어를 넣고, 개발용 프로필이면 root의 SSH 공개 키를 옮긴다
+# (recovery-action의 factory_root와 같은 일. 공장 초기화가 만들 루트와 같은 것을 켜 본다)
+fill_root() {
+	if ! { mkdir -p "$1/usr/lib/firmware" && cp -a "$top/firmware/files/." "$1/usr/lib/firmware/"; }; then
+		echo "cannot copy the firmware"
+		return 1
+	fi
+	[ "$(running_profile)" = dev ] && [ -s "$ROOT/root/.ssh/authorized_keys" ] || return 0
+	if ! { mkdir -p "$1/root/.ssh" && chmod 700 "$1/root/.ssh" &&
+		cp "$ROOT/root/.ssh/authorized_keys" "$1/root/.ssh/authorized_keys" &&
+		chmod 600 "$1/root/.ssh/authorized_keys"; }; then
+		echo "cannot carry the developer SSH keys"
+		return 1
+	fi
+}
+
+do_status() {
+	local i name n=0 r
+	open_top ro
+	echo "this boot: kernel $RELEASE ($(running_profile)), / is ${cur:-the top}"
+	for i in "$top"/images/*; do
+		[ -e "$i" ] || continue
+		name=${i##*/}
+		n=$((n + 1))
+		if image_ok "$i" "$name"; then echo "images/$name: kernel $kernel"; else echo "images/$name: not usable ($why)"; fi
+	done
+	[ "$n" -gt 0 ] || echo "images/: none (buntos-factory receive)"
+	[ ! -e "$top/images/.incoming" ] || echo "images/.incoming: left by a receive that stopped; the next receive deletes it"
+	if firmware_check; then echo "firmware/: $fw_count files, matching SHA256SUMS"; else echo "firmware/: $why"; fi
+	for r in "$top"/roots/*; do
+		[ -e "$r" ] || continue
+		name=roots/${r##*/}
+		if [ "$name" = "$cur" ]; then echo "$name (this boot)"; else echo "$name"; fi
+	done
+	if bootconf_read "$top/boot.conf" && [ -n "$bc_try" ]; then
+		echo "boot.conf: try=$bc_try ($bc_tries left${bc_trial:+, trial=$bc_trial})"
+	fi
+	if [ -e "$top/factory.pending" ] || [ -e "$top/factory.kernel" ]; then
+		echo "factory reset: not finished; the next boot finishes it"
+	elif pick_image && firmware_check; then
+		echo "factory reset: available (images/$img, kernel $kernel)"
+		if [ "$kernel" = "$RELEASE" ]; then
+			echo "try: available"
+		else
+			echo "try: needs kernel $kernel in the boot image (this boot runs $RELEASE)"
+		fi
+	else
+		echo "factory reset: not available (it needs a usable images/<version> and firmware/)"
+	fi
+}
+
+# 이름을 바꾸다 멈춘 receive가 옆으로 옮겨 둔 옛 판(images/.<판>.old)을, 그 이름이 비어 있으면 되돌린다
+restore_old() {
+	local o x
+	for o in "$top/images"/.*.old; do
+		[ -e "$o" ] || continue
+		x=${o##*/}
+		x=${x#.}
+		x=${x%.old}
+		[ -e "$top/images/$x" ] || mv "$o" "$top/images/$x" || return 1
+	done
+}
+
+# 받다 멈춘 것(images/.incoming)과 이름 바꾸기에 쓴 images/.<판>.new·.old를 지운다
+drop_incoming() {
+	local e
+	for e in "$top/images/.incoming"/* "$top/images/.incoming"/.[!.]* "$top/images"/.*.new "$top/images"/.*.old; do
+		[ -e "$e" ] || [ -L "$e" ] || continue
+		remove "$e" || echo "buntos-factory: could not delete ${e#"$top"/}" >&2
+	done
+	rmdir "$top/images/.incoming" 2>/dev/null
+	[ ! -e "$top/images/.incoming" ]
+}
+
+do_receive() {
+	local want="$1" size="$2" inc free need rc got bytes name n i old
+	case $want in *[!0-9a-f]*) usage ;; esac
+	[ "${#want}" = 64 ] || usage
+	case $size in '' | 0* | *[!0-9]*) usage ;; esac
+	[ "${#size}" -le 15 ] || usage
+	[ ! -t 0 ] || die "send the stream on standard input (zstd -dc root-<version>.btrfs.zst | ssh ... buntos-factory receive ...)"
+	cd / || die "cannot cd /"
+	lock
+	open_top rw
+	mkdir -p "$top/images" || die "cannot make images/"
+	inc=$top/images/.incoming
+	restore_old || die "cannot put back an image a stopped receive moved aside"
+	drop_incoming || die "cannot clear images/.incoming"
+	free=$(df -Pk "$top" | awk 'NR == 2 { print $4 }')
+	need=$((size * (100 + MARGIN_PERCENT) / 100 / 1024 + 1))
+	[ "${free:-0}" -ge "$need" ] || die "only $((${free:-0} / 1024)) MiB free; the stream needs $((need / 1024)) MiB"
+	mkdir "$inc" || die "cannot make images/.incoming"
+	make_tmp
+	mkfifo "$tmp/sum" "$tmp/count" || die "cannot make pipes in $tmp"
+	sha256sum <"$tmp/sum" >"$tmp/sum.out" &
+	pids="$pids $!"
+	wc -c <"$tmp/count" >"$tmp/count.out" &
+	pids="$pids $!"
+	echo "receiving into images/.incoming"
+	# --chroot: 흐름의 경로가 .incoming 밖을 가리키지 못하게 한다. 해시는 다 받은 뒤에 맞대므로 그 전까지 받은 것은 이 안에만 있다
+	tee "$tmp/sum" "$tmp/count" | btrfs receive --chroot "$inc"
+	rc=$?
+	for i in $pids; do wait "$i"; done
+	pids=''
+	got=$(cut -d' ' -f1 <"$tmp/sum.out")
+	bytes=$(tr -d ' ' <"$tmp/count.out")
+	if [ "$rc" != 0 ]; then
+		drop_incoming
+		die "btrfs receive failed ($rc); nothing kept"
+	fi
+	if [ "$bytes" != "$size" ]; then
+		drop_incoming
+		die "got $bytes bytes, not $size; nothing kept"
+	fi
+	if [ "$got" != "$want" ]; then
+		drop_incoming
+		die "sha256 $got does not match; nothing kept"
+	fi
+	n=0 name=''
+	for i in "$inc"/* "$inc"/.[!.]*; do
+		[ -e "$i" ] || continue
+		n=$((n + 1))
+		name=${i##*/}
+	done
+	if [ "$n" != 1 ]; then
+		drop_incoming
+		die "the stream held $n subvolumes, not one; nothing kept"
+	fi
+	if ! image_ok "$inc/$name" "$name"; then
+		drop_incoming
+		die "images/$name: $why; nothing kept"
+	fi
+	# 받은 읽기 전용 서브볼륨은 다른 디렉터리로 옮길 수 없다(그 안의 ..를 고쳐야 한다). 같은 디렉터리 안의 이름 바꾸기는 된다.
+	# 그래서 images/에 읽기 전용 스냅숏을 뜨고(블록을 함께 써 바로 끝난다) 이름을 바꾼다
+	if ! btrfs subvolume snapshot -r "$inc/$name" "$top/images/.$name.new" >/dev/null; then
+		drop_incoming
+		die "cannot snapshot images/.incoming/$name into images/; nothing kept"
+	fi
+	if [ -e "$top/images/$name" ] && ! mv "$top/images/$name" "$top/images/.$name.old"; then
+		drop_incoming
+		die "cannot move the old images/$name aside; nothing changed"
+	fi
+	if ! mv "$top/images/.$name.new" "$top/images/$name"; then
+		[ ! -e "$top/images/.$name.old" ] || mv "$top/images/.$name.old" "$top/images/$name"
+		drop_incoming
+		die "cannot name images/$name; nothing changed"
+	fi
+	sync
+	drop_incoming || echo "buntos-factory: images/.incoming is left; the next receive deletes it" >&2
+	for i in "$top"/images/*; do
+		[ -e "$i" ] || continue
+		old=${i##*/}
+		[ "$old" = "$name" ] && continue
+		if remove "$i"; then echo "deleted the older images/$old"; else echo "buntos-factory: could not delete images/$old" >&2; fi
+	done
+	sync
+	echo "images/$name: ready (kernel $kernel, sha256 $got)"
+}
+
+do_firmware() {
+	local src="$ROOT/usr/lib/firmware" new old odd n kb
+	cd / || die "cannot cd /"
+	lock
+	open_top rw
+	new=$top/firmware.new old=$top/firmware.old
+	[ -d "$src" ] || die "no $src"
+	make_tmp
+	# 꾸러미가 가진 경로(dpkg -S와 같은 자료). usrmerge 전에 만든 꾸러미는 /lib/firmware로 적는다
+	dpkg-query --admindir="$ROOT/var/lib/dpkg" -W -f='${db-fsys:Files}' >"$tmp/dpkg" ||
+		die "dpkg-query cannot list the installed files"
+	sed -n -e 's|^ */usr/lib/firmware/||p' -e 's|^ */lib/firmware/||p' "$tmp/dpkg" | LC_ALL=C sort -u >"$tmp/owned"
+	# SHA256SUMS를 busybox(복구 쪽)도 읽게, 줄바꿈이나 역빗금이 든 이름은 받지 않는다
+	odd=$(cd "$src" && find . -mindepth 1 \( -name '*\\*' -o -name '*
+*' \) -printf '%P ' | head -c 300)
+	[ -z "$odd" ] || die "names with a backslash or a newline are not supported: $odd"
+	(cd "$src" && find . -mindepth 1 ! -type d -printf '%P\n') | LC_ALL=C sort >"$tmp/all" || die "cannot list $src"
+	(cd "$src" && find . -mindepth 1 -type f -printf '%P\n') | LC_ALL=C sort >"$tmp/regular" || die "cannot list $src"
+	LC_ALL=C comm -23 "$tmp/all" "$tmp/owned" >"$tmp/keep"
+	LC_ALL=C comm -23 "$tmp/regular" "$tmp/owned" >"$tmp/keep.files"
+	[ -s "$tmp/keep.files" ] || die "every firmware file belongs to a package; nothing to keep (firmware/ is unchanged)"
+	rm -rf "$new" "$old" || die "cannot clear firmware.new and firmware.old"
+	mkdir -p "$new/files" || die "cannot make firmware.new"
+	# 해시는 원본에서 세고, 복사본을 그 목록으로 맞댄다
+	if ! (cd "$src" && tr '\n' '\0' <"$tmp/keep" | xargs -0 -r cp -a --parents --reflink=auto -t "$new/files"); then
+		rm -rf "$new"
+		die "the copy failed; firmware/ is unchanged"
+	fi
+	if ! (cd "$src" && tr '\n' '\0' <"$tmp/keep.files" | xargs -0 -r sha256sum) >"$new/SHA256SUMS" ||
+		! (cd "$new/files" && sha256sum -c --quiet --strict ../SHA256SUMS); then
+		rm -rf "$new"
+		die "the copy does not match the originals; firmware/ is unchanged"
+	fi
+	sync
+	if [ -e "$top/firmware" ] && ! mv "$top/firmware" "$old"; then
+		rm -rf "$new"
+		die "cannot move the old firmware/ aside; it is unchanged"
+	fi
+	if ! mv "$new" "$top/firmware"; then
+		[ ! -e "$old" ] || mv "$old" "$top/firmware"
+		die "cannot name firmware/; it is unchanged"
+	fi
+	rm -rf "$old"
+	sync
+	n=$(wc -l <"$top/firmware/SHA256SUMS")
+	kb=$(du -sk "$top/firmware/files" | cut -f1)
+	echo "firmware/: $n files, $kb KiB, not from any package:"
+	sed 's/^/  /' "$tmp/keep"
+}
+
+do_try() {
+	local sub part out
+	cd / || die "cannot cd /"
+	lock
+	open_top rw
+	bootconf_read "$top/boot.conf" || die "no boot.conf; run 'buntos-bootconf init' first"
+	command -v bootconf_set_trial >/dev/null 2>&1 || die "$BOOTCONF_LIB cannot boot a root once (too old)"
+	bootconf_name_ok "$bc_default" || die "boot.conf has no usable default"
+	pick_image || die "no usable image in images/ (buntos-factory receive)"
+	[ "$kernel" = "$RELEASE" ] ||
+		die "images/$img has kernel $kernel but this boot runs $RELEASE; try keeps the boot image, so install kernel $kernel first"
+	# 켜 볼 루트의 boot-ok가 trial을 몰라 default로 올리면 그다음 켜기도 그 루트가 된다
+	grep -q '^bootconf_set_trial()' "$top/images/$img/usr/lib/buntos/bootconf.sh" 2>/dev/null ||
+		die "images/$img's boot-ok would make the try the default; it needs a newer image"
+	firmware_check || die "firmware/: $why"
+	sub=roots/$img-try
+	part=$top/$sub.part
+	[ "$cur" != "$sub" ] || die "/ is $sub now; boot $bc_default first"
+	[ "$bc_default" != "$sub" ] || die "boot.conf's default is $sub; make another root the default first"
+	[ -z "$bc_try" ] || [ "$bc_try" = "$sub" ] || die "boot.conf has try=$bc_try already ('buntos-bootconf cancel' first)"
+	mkdir -p "$top/roots" || die "cannot make roots/"
+	remove "$part" || die "cannot delete $sub.part"
+	remove "$top/$sub" || die "cannot delete the older $sub"
+	btrfs subvolume snapshot "$top/images/$img" "$part" >/dev/null || die "cannot snapshot images/$img"
+	if ! out=$(fill_root "$part"); then
+		remove "$part"
+		die "$out"
+	fi
+	sync
+	mv "$part" "$top/$sub" || {
+		remove "$part"
+		die "cannot name $sub"
+	}
+	bootconf_set_trial "$sub"
+	bootconf_num_ok "$bc_pending" || bc_pending=0
+	bootconf_write "$top/boot.conf" || die "could not write boot.conf ($sub is left; the next try replaces it)"
+	echo "the next boot starts $sub once (kernel $kernel, firmware/ copied in). Whether or not it comes up," \
+		"the boot after that is $bc_default again"
+}
+
+case ${1:-} in
+status) [ $# = 1 ] || usage; do_status ;;
+receive) [ $# = 3 ] || usage; do_receive "$2" "$3" ;;
+firmware) [ $# = 1 ] || usage; do_firmware ;;
+try) [ $# = 1 ] || usage; do_try ;;
+*) usage ;;
+esac

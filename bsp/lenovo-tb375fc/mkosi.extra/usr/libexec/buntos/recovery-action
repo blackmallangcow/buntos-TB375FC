@@ -256,8 +256,11 @@ factory_image() {
 	[ -n "$found" ] && echo "$found"
 }
 
+# firmware/가 있고 파일이 목록(SHA256SUMS)의 해시와 같다. 옛 루트를 지우면 펌웨어를 되찾을 곳이 없으므로 지우기 전에 본다
+# (buntos-factory firmware가 busybox도 읽는 목록을 쓴다)
 firmware_ok() {
-	[ -d "$TOP/firmware/files" ] && [ -s "$TOP/firmware/SHA256SUMS" ]
+	[ -d "$TOP/firmware/files" ] && [ -s "$TOP/firmware/SHA256SUMS" ] &&
+		(cd "$TOP/firmware/files" && sha256sum -c ../SHA256SUMS >/dev/null 2>&1)
 }
 
 # 경로 하나를 지운다(서브볼륨은 안쪽부터, 디렉터리는 그 안의 서브볼륨부터)
@@ -395,7 +398,7 @@ do_factory() {
 		}
 		firmware_ok || {
 			top_umount
-			die "no firmware/ for the new system (buntos-factory firmware)"
+			die "no usable firmware/ for the new system (buntos-factory firmware)"
 		}
 		profile=$(running_profile)
 		rel=$RELEASE

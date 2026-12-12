@@ -638,7 +638,7 @@ EOF
 	check "probe: 이미지와 펌웨어가 있으면 공장 초기화를 보인다" 'printf "%s\n" "$out" | grep -qx factory=1'
 	for spoil in 'rm -r firmware' "btrfs property set -ts images/$fimg ro false" \
 		'img_edit "rm usr/lib/buntos/boot/'"$fkrel"'/boot-release.img"' 'img_edit "rm -r usr/lib/modules/'"$fkrel"'"' \
-		'img_edit "echo kernel=../x >usr/lib/buntos/image.info"'; do
+		'img_edit "echo kernel=../x >usr/lib/buntos/image.info"' 'echo bad >firmware/files/mediatek/WIFI_RAM_CODE_soc7_0.bin'; do
 		ffresh
 		case $spoil in img_edit*) eval "$spoil" ;; *) on_top "$spoil" ;; esac
 		act probe
@@ -650,7 +650,7 @@ EOF
 	ffresh
 	on_top 'rm -r firmware'
 	act factory
-	check "factory: 펌웨어가 없을 때의 까닭" '[ "$err" = "no firmware/ for the new system (buntos-factory firmware)" ]'
+	check "factory: 펌웨어가 없을 때의 까닭" '[ "$err" = "no usable firmware/ for the new system (buntos-factory firmware)" ]'
 
 	# 출시용: 지금 커널(375)과 이미지 커널(376)이 달라 부트 이미지를 바꾼다. SSH 키는 옮기지 않는다
 	ffresh
