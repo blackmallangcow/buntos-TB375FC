@@ -906,6 +906,36 @@ impl BuntState {
         Some((output_geo, self.layer_origin(root)?))
     }
 
+    /// 입력기 팝업(후보 창)이 가려지지 않고 들 수 있는 영역과 최상위 부모의 전역 위치(popup_root_location과 같은
+    /// 기준: 창이면 창 영역의 왼쪽 위). 창이면 그 창이 있는 화면에서 그 창이 쓰는 영역이다. 화면 키보드와 메뉴 막대·Dock은
+    /// 창보다 위에 그려져 창과 함께 그리는 팝업을 가린다. 레이어 표면(셸의 검색 칸)이면 그 화면에서 화면 키보드 위까지다
+    pub(crate) fn input_method_popup_area(
+        &self,
+        root: &WlSurface,
+    ) -> Option<(Rectangle<i32, Logical>, Point<i32, Logical>)> {
+        if let Some(window) = self.window_for_surface(root) {
+            let output = self.window_screen(&window)?;
+            let fill = window.toplevel().map_or(Fill::Normal, Self::fill_of);
+            let area = self.window_area_on(&output, fill)?;
+            return Some((area, self.space.element_geometry(&window)?.loc));
+        }
+        let output = self
+            .space
+            .outputs()
+            .find(|output| {
+                layer_map_for_output(output)
+                    .layer_for_surface(root, WindowSurfaceType::TOPLEVEL)
+                    .is_some()
+            })?
+            .clone();
+        let mut area = self.space.output_geometry(&output)?;
+        // keyboard_top도 레이어 맵을 잠근다. 위에서 잠근 맵은 그 줄에서 풀렸다
+        if let Some(top) = self.keyboard_top(&output) {
+            crate::osk::reserve_above(&mut area, top);
+        }
+        Some((area, self.layer_origin(root)?))
+    }
+
     /// 레이어 표면 왼쪽 위의 전역 위치
     pub fn layer_origin(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {
         self.space.outputs().find_map(|output| {
@@ -1343,8 +1373,8 @@ impl BuntState {
         self.update_bars(None);
     }
 
-    /// 레이어가 바뀐 뒤 부른다. 창 영역이 달라졌으면(막대의 독점 영역, 자동 가리기) 조금 뒤
-    /// 화면을 채우는 창을 다시 맞춘다
+    /// 레이어가 바뀐 뒤 부른다. 창 영역이 달라졌으면(막대의 독점 영역, 자동 가리기, 화면 키보드) 떠 있는
+    /// 입력기 팝업은 바로 다시 놓고, 화면을 채우는 창은 조금 뒤 다시 맞춘다
     fn watch_window_areas(&mut self) {
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         let areas: Option<Vec<[Rectangle<i32, Logical>; 3]>> = outputs
@@ -1360,11 +1390,13 @@ impl BuntState {
         let Some(areas) = areas else {
             return;
         };
-        if self
-            .window_areas
-            .replace(areas.clone())
-            .is_some_and(|old| old != areas)
-        {
+        let old = self.window_areas.replace(areas.clone());
+        // 후보 창은 미루지 않는다: 키보드가 미끄러져 나오는 동안에도 따라 올라간다. 창을 다시 맞춘 뒤(old가 None)에도
+        // 다시 놓는다. 그사이 바뀐 것을 놓치지 않는다
+        if old.as_ref() != Some(&areas) && self.place_input_method_popups() {
+            self.queue_redraw_all();
+        }
+        if old.is_some_and(|old| old != areas) {
             self.schedule_refill();
         }
     }
@@ -1426,12 +1458,20 @@ impl BuntState {
         output: &Output,
         toplevel: &ToplevelSurface,
     ) -> Option<Rectangle<i32, Logical>> {
+        match Self::fill_of(toplevel) {
+            Fill::Normal => None,
+            fill => self.window_area_on(output, fill),
+        }
+    }
+
+    /// 창이 놓인 방식 (전체 화면, 최대화, 보통)
+    fn fill_of(toplevel: &ToplevelSurface) -> Fill {
         if Self::has_state(toplevel, xdg_toplevel::State::Fullscreen) {
-            self.window_area_on(output, Fill::Fullscreen)
+            Fill::Fullscreen
         } else if Self::has_state(toplevel, xdg_toplevel::State::Maximized) {
-            self.window_area_on(output, Fill::Maximized)
+            Fill::Maximized
         } else {
-            None
+            Fill::Normal
         }
     }
 

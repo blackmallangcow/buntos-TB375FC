@@ -15,7 +15,10 @@ use std::time::{Duration, Instant};
 
 use smithay::{
     delegate_virtual_keyboard_manager,
-    desktop::{PopupKind, PopupManager, utils::bbox_from_surface_tree},
+    desktop::{
+        PopupKind, PopupManager, find_popup_root_surface, get_popup_toplevel_coords,
+        utils::bbox_from_surface_tree,
+    },
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_protocols::wp::text_input::zv3::server::{
@@ -33,7 +36,7 @@ use smithay::{
             delegate_dispatch, delegate_global_dispatch, protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle, Size},
     wayland::{
         input_method::{
             InputMethodHandler, InputMethodKeyboardUserData, InputMethodManagerGlobalData,
@@ -208,42 +211,102 @@ impl BuntState {
         }
     }
 
-    /// 입력기 팝업(한자 후보 창 등)을 글자 커서 바로 아래에 둔다. 아래에 자리가 없으면 위에 두고,
-    /// 화면 옆으로 나가지 않게 한다. 위치는 부모 표면 기준이다
+    /// 입력기 팝업(한자·병음 후보 창)을 글자 커서 곁에 둔다. 자리는 [`popup_location`]이 정하고, 위치는 부모 표면
+    /// 기준이다. 부모가 어디 있는지 모르면 커서 바로 아래에 둔다
     pub fn place_input_method_popup(&self, popup: &PopupSurface) {
         let cursor = popup.text_input_rectangle();
-        let mut location = Point::from((cursor.loc.x, cursor.loc.y + cursor.size.h));
         let size = bbox_from_surface_tree(popup.wl_surface(), (0, 0)).size;
-        if let Some((origin, area)) = popup
-            .get_parent()
-            .and_then(|parent| self.surface_origin(&parent.surface))
-        {
-            if origin.y + location.y + size.h > area.loc.y + area.size.h {
-                location.y = cursor.loc.y - size.h;
-            }
-            let right = area.loc.x + area.size.w - size.w - origin.x;
-            location.x = location.x.min(right).max(area.loc.x - origin.x);
-        }
+        let location = match self.input_method_popup_frame(popup) {
+            Some((origin, bounds)) => popup_location(cursor, size, origin, bounds),
+            None => Point::from((cursor.loc.x, cursor.loc.y + cursor.size.h)),
+        };
         popup.set_location(location);
     }
 
-    /// 표면 왼쪽 위의 전역 위치와 그 표면이 있는 출력 영역. 창과 레이어 표면만 안다
-    pub(crate) fn surface_origin(
+    /// 떠 있는 입력기 팝업을 다시 놓는다. 화면 키보드가 뜨거나 지거나 막대가 바뀌어 팝업이 들 수 있는 영역이
+    /// 달라졌을 때 부른다(state.rs의 watch_window_areas). smithay는 입력기의 팝업을 밖에 내주지 않으므로 글 입력
+    /// 포커스를 가진 표면의 팝업 나무에서 찾는다. 하나라도 옮겼으면 true
+    pub(crate) fn place_input_method_popups(&self) -> bool {
+        let Some(focus) = self.seat.text_input().focus() else {
+            return false;
+        };
+        // 팝업 나무는 최상위 표면(창, 레이어)에 달린다. 포커스가 팝오버 안의 칸이면 그 팝업의 최상위 표면이다
+        let root = self
+            .popups
+            .find_popup(&focus)
+            .and_then(|popup| find_popup_root_surface(&popup).ok())
+            .unwrap_or(focus);
+        let mut moved = false;
+        for (popup, _) in PopupManager::popups_for_surface(&root) {
+            if let PopupKind::InputMethod(popup) = popup {
+                let before = popup.location();
+                self.place_input_method_popup(&popup);
+                moved |= popup.location() != before;
+            }
+        }
+        moved
+    }
+
+    /// 입력기 팝업의 부모 표면 왼쪽 위의 전역 위치와, 팝업이 가려지지 않고 들 수 있는 전역 영역. 부모는 창이나
+    /// 레이어 표면, 또는 그 안의 xdg 팝업(팝오버 안의 글 칸)이다
+    fn input_method_popup_frame(
         &self,
-        surface: &WlSurface,
+        popup: &PopupSurface,
     ) -> Option<(Point<i32, Logical>, Rectangle<i32, Logical>)> {
-        let output_geo = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|output| self.space.output_geometry(output))?;
+        let parent = popup.get_parent()?;
+        let kind = PopupKind::InputMethod(popup.clone());
+        let root = find_popup_root_surface(&kind).ok()?;
+        let (bounds, root_location) = self.input_method_popup_area(&root)?;
+        // smithay는 팝업을 (최상위 부모의 창 영역 위치 + 그 안에서 부모 팝업까지의 거리 + 팝업 위치 - 부모의 창 영역
+        // 위치(parent_geometry))에 그린다. 앞의 셋에서 마지막을 뺀 곳이 팝업 위치의 기준인 부모 표면의 원점이다.
+        // 부모가 최상위 표면이면 가운데 거리는 0이다
+        let origin = root_location + get_popup_toplevel_coords(&kind) - parent.location.loc;
+        Some((origin, bounds))
+    }
+
+    /// 표면 왼쪽 위의 전역 위치. 창과 레이어 표면만 안다
+    pub(crate) fn surface_origin(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {
         if let Some(window) = self.window_for_surface(surface) {
             let location = self.space.element_location(&window)?;
-            return Some((location - window.geometry().loc, output_geo));
+            return Some(location - window.geometry().loc);
         }
         self.layer_origin(surface)
-            .map(|origin| (origin, output_geo))
     }
+}
+
+/// 입력기 팝업의 자리 (부모 표면 기준). `cursor`는 부모 표면 안의 글자 커서, `size`는 팝업 크기, `origin`은 부모
+/// 표면 왼쪽 위의 전역 위치, `bounds`는 팝업이 가려지지 않고 들 수 있는 전역 영역이다(화면 키보드, 메뉴 막대, Dock을 뺀
+/// 곳).
+///
+/// 커서 바로 아래에 두고, 아래에 자리가 없으면 커서 바로 위에 둔다. 커서가 영역 아래로 내려가 있으면(화면 키보드에 가린
+/// 칸) 위에 둘 때 팝업 아래 끝을 영역 아래 끝에 맞춘다. 어느 쪽에도 들지 않으면 넓은 쪽에 두되 영역 끝에 맞춰 팝업이 다
+/// 보이게 한다: 후보는 누르거나 보고 골라야 하고, 가린 후보는 터치로 누를 수도 없다(이슈 #28). 그때는 커서 둘레의 글을
+/// 덮는다. 영역보다 크면 위 끝에 맞춘다. 가로는 커서에서 시작하되 영역 안으로 민다
+fn popup_location(
+    cursor: Rectangle<i32, Logical>,
+    size: Size<i32, Logical>,
+    origin: Point<i32, Logical>,
+    bounds: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let (top, bottom) = (bounds.loc.y, bounds.loc.y + bounds.size.h);
+    let cursor_top = origin.y + cursor.loc.y;
+    let cursor_bottom = cursor_top + cursor.size.h;
+    let below = bottom - cursor_bottom.max(top);
+    let above_end = cursor_top.min(bottom);
+    let above = above_end - top;
+    let y = if size.h <= below {
+        cursor_bottom
+    } else if size.h <= above {
+        above_end - size.h
+    } else if below >= above {
+        bottom - size.h
+    } else {
+        top
+    };
+    let y = y.min(bottom - size.h).max(top);
+    let (left, right) = (bounds.loc.x, bounds.loc.x + bounds.size.w);
+    let x = (origin.x + cursor.loc.x).min(right - size.w).max(left);
+    Point::from((x - origin.x, y - origin.y))
 }
 
 impl InputMethodHandler for BuntState {
@@ -404,6 +467,145 @@ mod tests {
 
     fn shown(preedit: &Preedit) -> &str {
         &preedit.shown
+    }
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    /// 팝업이 놓이는 전역 사각형. 커서는 전역 좌표로 주고, 부모 표면은 (100, 100)에 둔다
+    fn placed(
+        cursor: Rectangle<i32, Logical>,
+        (w, h): (i32, i32),
+        bounds: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        placed_from((100, 100), cursor, (w, h), bounds)
+    }
+
+    fn placed_from(
+        (ox, oy): (i32, i32),
+        cursor: Rectangle<i32, Logical>,
+        (w, h): (i32, i32),
+        bounds: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let origin = Point::from((ox, oy));
+        let local = Rectangle::new(cursor.loc - origin, cursor.size);
+        let location = popup_location(local, (w, h).into(), origin, bounds);
+        Rectangle::new(origin + location, (w, h).into())
+    }
+
+    fn bottom(rect: Rectangle<i32, Logical>) -> i32 {
+        rect.loc.y + rect.size.h
+    }
+
+    /// 1280×800 화면에서 메뉴 막대(30) 아래
+    fn screen() -> Rectangle<i32, Logical> {
+        rect(0, 30, 1280, 770)
+    }
+
+    /// 화면 키보드가 위끝 500까지 덮은 화면
+    fn above_keyboard() -> Rectangle<i32, Logical> {
+        rect(0, 30, 1280, 470)
+    }
+
+    #[test]
+    fn the_popup_sits_right_below_the_cursor_when_there_is_room() {
+        let popup = placed(rect(150, 300, 2, 20), (200, 150), screen());
+        assert_eq!(popup.loc, (150, 320).into());
+    }
+
+    #[test]
+    fn the_popup_goes_above_the_cursor_just_over_the_keyboard() {
+        // 이슈 #28: 커서가 키보드 위끝 바로 위에 있어 아래 자리가 10뿐이다
+        let popup = placed(rect(150, 470, 2, 20), (200, 150), above_keyboard());
+        assert_eq!(popup.loc, (150, 320).into());
+        assert_eq!(bottom(popup), 470, "후보 창 아래 끝이 커서 위끝에 붙는다");
+    }
+
+    #[test]
+    fn a_cursor_on_the_keyboard_top_has_no_room_below() {
+        let popup = placed(rect(150, 480, 2, 20), (200, 150), above_keyboard());
+        assert_eq!(bottom(popup), 480);
+    }
+
+    #[test]
+    fn a_cursor_hidden_under_the_keyboard_puts_the_popup_on_the_keyboard_top() {
+        // 칸이 키보드에 가린 채로 남은 창(개선 2): 커서 위끝에 붙이면 후보가 다시 키보드 밑으로 간다
+        let popup = placed(rect(150, 560, 2, 20), (200, 150), above_keyboard());
+        assert_eq!(bottom(popup), 500);
+        assert_eq!(popup.loc.y, 350);
+    }
+
+    #[test]
+    fn the_keyboard_changes_nothing_when_the_popup_fits_below() {
+        let cursor = rect(150, 200, 2, 20);
+        assert_eq!(
+            placed(cursor, (200, 150), above_keyboard()),
+            placed(cursor, (200, 150), screen())
+        );
+    }
+
+    #[test]
+    fn a_popup_fitting_neither_side_stays_whole_on_the_wider_side() {
+        let bounds = above_keyboard();
+        // 아래가 넓다 (280 대 170): 아래 끝에 맞추고 커서를 덮는다
+        let popup = placed(rect(150, 200, 2, 20), (200, 300), bounds);
+        assert_eq!(bottom(popup), 500);
+        assert!(popup.loc.y < 220, "커서를 덮는다");
+        // 위가 넓다 (150 대 300): 위 끝에 맞춘다
+        let popup = placed(rect(150, 330, 2, 20), (200, 320), bounds);
+        assert_eq!(popup.loc.y, 30);
+        assert!(bottom(popup) <= 500);
+    }
+
+    #[test]
+    fn a_popup_taller_than_the_area_starts_at_its_top() {
+        let popup = placed(rect(150, 300, 2, 20), (200, 600), above_keyboard());
+        assert_eq!(popup.loc.y, 30);
+    }
+
+    #[test]
+    fn a_popup_never_goes_above_the_area_top() {
+        // 창이 메뉴 막대 밑까지 올라가 커서가 영역 위에 있다
+        let popup = placed(rect(150, 5, 2, 20), (200, 150), screen());
+        assert_eq!(popup.loc.y, 30);
+        // 위로 올리려 해도 메뉴 막대 밑으로 들어가지 않는다
+        let popup = placed(rect(150, 100, 2, 20), (200, 150), rect(0, 30, 1280, 140));
+        assert_eq!(popup.loc.y, 30);
+    }
+
+    #[test]
+    fn the_popup_is_pushed_inside_the_area_sideways() {
+        let popup = placed(rect(1200, 300, 2, 20), (200, 150), screen());
+        assert_eq!(popup.loc.x, 1080, "오른쪽 끝에 맞춘다");
+        let popup = placed(rect(-50, 300, 2, 20), (200, 150), screen());
+        assert_eq!(popup.loc.x, 0, "왼쪽 끝에 맞춘다");
+        // 영역보다 넓으면 왼쪽 끝에서 시작한다
+        let popup = placed(rect(600, 300, 2, 20), (1500, 150), screen());
+        assert_eq!(popup.loc.x, 0);
+    }
+
+    #[test]
+    fn the_popup_stays_on_the_screen_of_its_window() {
+        // 주 디스플레이 왼쪽에 둔 1920×1080 화면(음수 원점)의 창. 전에는 주 디스플레이의 영역으로 잘라 그쪽으로 끌려갔다
+        let left = rect(-1920, 0, 1920, 1080);
+        let popup = placed_from((-1000, 100), rect(-100, 150, 2, 20), (300, 150), left);
+        assert_eq!(popup.loc, (-300, 170).into());
+        // 주 디스플레이 오른쪽 화면의 아래쪽
+        let right = rect(1280, 0, 1920, 1080);
+        let popup = placed_from((1400, 100), rect(1500, 1000, 2, 20), (300, 150), right);
+        assert_eq!(popup.loc, (1500, 850).into());
+    }
+
+    #[test]
+    fn a_cursor_without_height_and_a_popup_without_a_buffer_are_placed() {
+        // GTK는 칸을 그리기 전에 높이 0으로 알리고, 팝업은 첫 버퍼 전에 크기가 0이다
+        let popup = placed(rect(150, 300, 0, 0), (200, 150), screen());
+        assert_eq!(popup.loc, (150, 300).into());
+        let popup = placed(rect(150, 300, 2, 20), (0, 0), screen());
+        assert_eq!(popup.loc, (150, 320).into());
+        let popup = placed(rect(150, 560, 2, 20), (0, 0), above_keyboard());
+        assert_eq!(popup.loc, (150, 500).into());
     }
 
     #[test]
