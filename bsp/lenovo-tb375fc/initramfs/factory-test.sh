@@ -399,7 +399,12 @@ b=$(sed -n '/^factory_name_ok() {/,/^}/p' "$action")
 check "factory_name_ok가 recovery-action의 것과 같다" '[ -n "$a" ] && [ "$a" = "$b" ]'
 
 echo "== 통합: recovery-action probe·factory"
-if [[ -x $rbin ]]; then
+# 바뀐 곳(2026-12-12): 소스보다 오래된 빌드로 돌면 새 명령이 없어 코드 문제처럼 틀린다(맥 빌드 VM, 12-10의 옛 바이너리)
+stale=''
+[[ ! -x $rbin ]] || stale=$(find "$repo/recovery/src" "$repo/recovery/fonts" "$repo/recovery/Cargo.toml" -type f -newer "$rbin" -print -quit)
+if [[ -n $stale ]]; then
+	bad "통합: $rbin이 소스보다 오래됐다($stale). cargo build -p buntos-recovery"
+elif [[ -x $rbin ]]; then
 	umount "$r"
 	rw=$w/rec
 	mkdir -p "$rw/run"

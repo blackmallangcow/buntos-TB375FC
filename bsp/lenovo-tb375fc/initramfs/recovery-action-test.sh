@@ -32,6 +32,10 @@ for tool in mkfs.btrfs btrfs losetup python3 curl tar; do
 	command -v "$tool" >/dev/null || { echo "$tool이 없다" >&2; exit 1; }
 done
 [[ -x $bin ]] || { echo "$bin이 없다. cargo build -p buntos-recovery" >&2; exit 1; }
+# 바뀐 곳(2026-12-12): 소스보다 오래된 빌드면 멈춘다. 맥 빌드 VM에서 12-10의 옛 바이너리로 돌아 PR 29의 새 명령이 없어
+# 실패한 줄이 코드 문제처럼 보였다
+stale=$(find "$repo/recovery/src" "$repo/recovery/fonts" "$repo/recovery/Cargo.toml" -type f -newer "$bin" -print -quit)
+[[ -z $stale ]] || { echo "$bin이 소스보다 오래됐다($stale). cargo build -p buntos-recovery" >&2; exit 1; }
 
 work=$(mktemp -d)
 loop=''
