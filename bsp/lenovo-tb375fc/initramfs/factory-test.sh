@@ -334,6 +334,8 @@ check "try(dev): root의 SSH 공개 키를 0600으로 옮긴다" \
 check "try: boot.conf에 한 번 켜 보기를 적고 default는 그대로" \
 	'[ "$(conf)" = "default=buntos-full try=$T tries=1 trial=1 pending=0 " ] && says "buntos-full again"'
 check "try: 이미지는 그대로 읽기 전용" '[ "$(ro_of "$top/images/$B")" = ro=true ]'
+# 바뀐 곳(2026-12-12): 이 시험의 이미지에는 /home이 없다. initramfs가 @home을 붙일 자리를 만들어 둔다
+check "try: 이미지에 없던 /home을 만든다" '[ -d "$top/$T/home" ] && [ ! -e "$top/images/$B/home" ]'
 # 켜기(initramfs)와 boot-ok를 진짜 라이브러리로 흉내 낸다: 켜 본 뒤 그다음 켜기는 buntos-full이어야 한다
 boot_once() {
 	"$sh_under_test" -c '

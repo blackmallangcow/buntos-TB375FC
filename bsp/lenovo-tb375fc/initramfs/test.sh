@@ -327,8 +327,10 @@ case_fail() {
 	echo "경우 $name: $append"
 	start "$name" "$disk" "$append buntos.wait=3"
 	if wait_for 'shells on:' "$t" && wait_for 'tb375fc:/# ' 15; then ok "패닉 없이 셸이 떴다"; else bad "셸이 뜨지 않았다"; fi
-	# 애플릿 이름이 명령 줄의 메아리와 섞이지 않게 표지를 계산해서 찍는다
-	send "sed 's/^/LOG: /' /run/buntos/boot.log; mount | sed 's/^/MNT: /'; ps | sed 's/^/PS: /'; grep ttyGS0 /etc/inittab | sed 's/^/TAB: /'; echo DONE\$((40 + 2))"
+	# 애플릿 이름이 명령 줄의 메아리와 섞이지 않게 표지를 계산해서 찍는다.
+	# 바뀐 곳(2026-12-12): 커널 기록(가짜 UDC의 USB 줄)이 찍는 줄 한가운데 끼어 무늬가 어긋났다(init-nolib, 맥 VM). 먼저 콘솔
+	# 기록 수준을 낮춘다(bc_stay와 같다)
+	send "dmesg -n 1; sed 's/^/LOG: /' /run/buntos/boot.log; mount | sed 's/^/MNT: /'; ps | sed 's/^/PS: /'; grep ttyGS0 /etc/inittab | sed 's/^/TAB: /'; echo DONE\$((40 + 2))"
 	wait_for 'DONE42' 15 || bad "셸이 답하지 않았다"
 	send 'poweroff -f'
 	stop
@@ -984,6 +986,8 @@ mk_fac() {
 	(cd "$t/firmware/files" && sha256sum fw-a.bin mediatek/fw-b.bin) >"$t/firmware/SHA256SUMS"
 	if [[ $kind == before ]]; then
 		mkroot_bc "$t/buntos-full" FULL
+		# 바뀐 곳(2026-12-12): @home을 붙일 자리. 이미지(IMG)에는 일부러 두지 않는다: 초기화가 새 루트에 만들어야 한다
+		mkdir -p "$t/buntos-full/home"
 		mkdir -p "$t/buntos-full/swap" "$t/buntos-full/root/.ssh" "$t/buntos-full/usr/lib/modules/$rel"
 		echo 'ssh-ed25519 AAAA test@mac' >"$t/buntos-full/root/.ssh/authorized_keys"
 		mkdir -p "$t/snapshots"
@@ -998,7 +1002,7 @@ mk_fac() {
 	else
 		# 새 루트는 이미지의 쓰기 가능한 사본에 펌웨어를 넣고 지금 커널의 모듈을 잠깐 옮겨 둔 것이다
 		cp -a "$t/images/$fac_img" "$t/roots/$fac_img-20261212-120000"
-		mkdir -p "$t/roots/$fac_img-20261212-120000/usr/lib/modules/$rel"
+		mkdir -p "$t/roots/$fac_img-20261212-120000/usr/lib/modules/$rel" "$t/roots/$fac_img-20261212-120000/home"
 		cp -a "$t/firmware/files/." "$t/roots/$fac_img-20261212-120000/usr/lib/firmware/"
 		echo "default=roots/$fac_img-20261212-120000" >"$t/boot.conf"
 		sub+=(--subvol "roots/$fac_img-20261212-120000")

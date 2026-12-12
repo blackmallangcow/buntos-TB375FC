@@ -267,7 +267,7 @@ limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initra
 └── @home/
 ```
 
-- 하는 일(`recovery-action factory`): `images/<판>`의 쓰기 가능한 스냅숏을 `roots/<판>-<시각>`으로 만들어 `firmware/files`를 넣고(개발용 프로필이면 root의 SSH 공개 키도), `boot.conf`의 `default`로 한다. 맨 위에서 `boot.conf`, `images/`의 그 판, `firmware/`, 새 루트 밖의 것(옛 루트, apt-guard 스냅숏, 옛 사본, `@home`)을 모두 지우고 빈 `@home`을 만든 뒤 FITRIM을 한다. 부트 이미지는 켜진 프로필의 그 판 것으로 맞춘다(같으면 쓰지 않는다. 다시 읽어 다르면 원래 것을 되쓰고, 그때는 새 루트에 옮겨 둔 지금 커널의 모듈로 켜진다).
+- 하는 일(`recovery-action factory`): `images/<판>`의 쓰기 가능한 스냅숏을 `roots/<판>-<시각>`으로 만들어 `firmware/files`를 넣고(개발용 프로필이면 root의 SSH 공개 키도. 바뀐 곳(2026-12-12): 이미지에 `/home`이 없으면 `@home`을 붙일 자리도 만든다. `try`도 같다), `boot.conf`의 `default`로 한다. 맨 위에서 `boot.conf`, `images/`의 그 판, `firmware/`, 새 루트 밖의 것(옛 루트, apt-guard 스냅숏, 옛 사본, `@home`)을 모두 지우고 빈 `@home`을 만든 뒤 FITRIM을 한다. 부트 이미지는 켜진 프로필의 그 판 것으로 맞춘다(같으면 쓰지 않는다. 다시 읽어 다르면 원래 것을 되쓰고, 그때는 새 루트에 옮겨 둔 지금 커널의 모듈로 켜진다).
 - 끊겨도 이어 한다: 차례마다 맨 위의 `factory.pending`·`factory.kernel`에 적어 두고, initramfs가 그것을 보면 루트로 넘어가지 않고 복구 메뉴에서 묻지 않고 같은 이름으로 마저 한다(메뉴를 못 띄우면 `recovery-action factory`를 바로 부른다).
 - 보이는 조건: 읽기 전용이고, `image.info`의 `kernel=` 판의 모듈과 켜진 프로필의 부트 이미지가 있는 판, 그리고 `firmware/`의 파일이 `SHA256SUMS`와 같을 때. 옛 루트를 지우면 펌웨어를 되찾을 곳이 없어 지우기 전에도 다시 본다.
 - 잃는 것: 이미지에 없고 손으로 넣은 것(DisplayLink, `/usr/local/bin` 도구, Wi-Fi SSH 서비스 따위)은 초기화 뒤에 없다. 처음 켜면 계정 만들기 화면이 뜨고 Wi-Fi는 다시 잡아야 한다. SSH 호스트 키도 새로 생긴다.

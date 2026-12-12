@@ -288,6 +288,9 @@ factory_root() {
 		fail "factory: cannot copy the firmware"
 		return 1
 	fi
+	# 바뀐 곳(2026-12-12): initramfs는 맨 위의 @home을 새 루트의 /home에 붙이고, 못 붙이면 루트로 넘어가지 않는다. /home이 없는
+	# 이미지로 초기화하면 옛 루트를 다 지운 뒤에 켜지지 않으므로(맥 VM QEMU에서 드러났다) 붙일 자리를 만들어 둔다
+	mkdir -p "$part/home" || { fail "factory: cannot make /home in the new root"; return 1; }
 	if [ -f "$TOP/factory.keys" ] && ! {
 		mkdir -p "$part/root/.ssh" && chmod 700 "$part/root/.ssh" &&
 			cp "$TOP/factory.keys" "$part/root/.ssh/authorized_keys" && chmod 600 "$part/root/.ssh/authorized_keys"

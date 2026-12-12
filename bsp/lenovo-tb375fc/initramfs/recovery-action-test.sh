@@ -655,10 +655,13 @@ EOF
 	act factory
 	check "factory: 펌웨어가 없을 때의 까닭" '[ "$err" = "no usable firmware/ for the new system (buntos-factory firmware)" ]'
 
-	# 출시용: 지금 커널(375)과 이미지 커널(376)이 달라 부트 이미지를 바꾼다. SSH 키는 옮기지 않는다
+	# 출시용: 지금 커널(375)과 이미지 커널(376)이 달라 부트 이미지를 바꾼다. SSH 키는 옮기지 않는다.
+	# 바뀐 곳(2026-12-12): 이 이미지에는 /home이 없다. @home을 붙일 자리를 새 루트에 만들어야 켜진다
 	ffresh
+	img_edit "rmdir home"
 	act factory
 	factory_done release "$work/frel.img"
+	check "factory(release): 이미지에 없던 /home을 새 루트에 만든다" 'on_top "[ -d $(new_root)/home ] && [ ! -e images/$fimg/home ]"'
 	check "factory(release): SSH 키를 옮기지 않는다" 'on_top "[ ! -e $(new_root)/root/.ssh/authorized_keys ]"'
 	check "factory: misc의 boot-recovery를 지운다" '[ "$(misc_state "$work/misc")" = "b -" ]'
 	act probe

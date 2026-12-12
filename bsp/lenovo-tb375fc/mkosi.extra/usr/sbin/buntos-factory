@@ -198,6 +198,11 @@ fill_root() {
 		echo "cannot copy the firmware"
 		return 1
 	fi
+	# 바뀐 곳(2026-12-12): @home을 붙일 /home(recovery-action factory_root와 같은 까닭)
+	if ! mkdir -p "$1/home"; then
+		echo "cannot make /home in the new root"
+		return 1
+	fi
 	[ "$(running_profile)" = dev ] && [ -s "$ROOT/root/.ssh/authorized_keys" ] || return 0
 	if ! { mkdir -p "$1/root/.ssh" && chmod 700 "$1/root/.ssh" &&
 		cp "$ROOT/root/.ssh/authorized_keys" "$1/root/.ssh/authorized_keys" &&
