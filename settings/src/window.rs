@@ -556,8 +556,9 @@ fn add_shortcuts(
     window.add_controller(controller);
 }
 
-/// 밝게·어둡게 설정을 따른다. GTK 기본 테마는 prefer-dark로, 자체 CSS는 dark 클래스로 바꾼다
-fn follow_color_scheme(window: &gtk::ApplicationWindow) {
+/// 밝게·어둡게 설정을 따른다. GTK 기본 테마는 prefer-dark로, 자체 CSS는 dark 클래스로 바꾼다.
+/// 바뀐 곳: 처음 켜기의 얼굴 카드(first_run_face.rs)도 쓴다
+pub(crate) fn follow_color_scheme(window: &gtk::ApplicationWindow) {
     let Some(settings) = interface_settings() else {
         return;
     };

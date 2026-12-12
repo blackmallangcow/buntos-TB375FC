@@ -209,6 +209,21 @@ mod tests {
         let old: Config =
             toml::from_str(&DEFAULT.replace("finish = [", "finish-unknown = [")).unwrap();
         assert!(old.session.finish.is_empty());
+        // 바뀐 곳: 처음 켜기에서 만든 계정의 첫 로그인 때 얼굴 인식 카드를 띄우는 스크립트를 실행하고, 그 스크립트가
+        // 저장소에 있다(greeter의 data/root, buntos-desktop 꾸러미)
+        let first_run = "/usr/libexec/buntos/first-run";
+        assert!(
+            config
+                .session
+                .startup
+                .iter()
+                .any(|command| command.first().map(String::as_str) == Some(first_run))
+        );
+        assert!(
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../greeter/data/root"))
+                .join(first_run.trim_start_matches('/'))
+                .is_file()
+        );
         // 사용자 세션은 화면을 잠그고, 셸이 끝나도 남는다
         assert!(!config.session.lock.is_empty());
         assert!(!config.session.exit_with_shell);

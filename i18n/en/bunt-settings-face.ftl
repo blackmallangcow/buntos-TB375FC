@@ -9,6 +9,8 @@ face-footnote = Face photos are never saved. Only features taken from your face 
 face-not-enrolled = No face is set up
 face-not-enrolled-description = Set up your face to unlock the screen by looking at the camera.
 face-enroll = Set Up Face…
+# 처음 켜기의 얼굴 인식 카드(first_run_face.rs)에서 등록하지 않고 끝내기
+face-first-run-later = Set Up Later
 face-base = Main appearance
 face-extra = Alternate { $index }
 face-date = { $month }/{ $day }
