@@ -193,6 +193,9 @@ recv "$w/$A.stream" "$(printf '%064d' 0)"
 check "receive: 해시가 다르면 지운다" '[ $rc = 1 ] && says "does not match" && [ -z "$(images)" ]'
 recv "$w/$A.stream" "" "$((s + 1))"
 check "receive: 크기가 다르면 지운다" '[ $rc = 1 ] && says "bytes, not" && [ -z "$(images)" ]'
+recv "$w/$A.stream" "" "$((s / 2))"
+check "receive: 말한 크기보다 긴 흐름은 그 크기 + 1바이트까지만 읽고 거절한다" \
+	'[ $rc = 1 ] && [ -z "$(images)" ] && { says "got $((s / 2 + 1)) bytes" || says "btrfs receive failed"; }'
 recv "$w/half.stream"
 check "receive: 잘린 흐름은 btrfs receive가 실패하고 남기지 않는다" '[ $rc = 1 ] && says "btrfs receive failed" && [ -z "$(images)" ]'
 recv "$w/junk.stream"

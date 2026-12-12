@@ -290,8 +290,9 @@ do_receive() {
 	wc -c <"$tmp/count" >"$tmp/count.out" &
 	pids="$pids $!"
 	echo "receiving into images/.incoming"
-	# --chroot: 흐름의 경로가 .incoming 밖을 가리키지 못하게 한다. 해시는 다 받은 뒤에 맞대므로 그 전까지 받은 것은 이 안에만 있다
-	tee "$tmp/sum" "$tmp/count" | btrfs receive --chroot "$inc"
+	# --chroot: 흐름의 경로가 .incoming 밖을 가리키지 못하게 한다. 해시는 다 받은 뒤에 맞대므로 그 전까지 받은 것은 이 안에만 있다.
+	# head: 말한 크기보다 한 바이트까지만 읽어, 크기가 틀린 흐름이 디스크를 채우지 못하게 한다(크기 검사가 그것을 거절한다)
+	head -c "$((size + 1))" | tee "$tmp/sum" "$tmp/count" | btrfs receive --chroot "$inc"
 	rc=$?
 	for i in $pids; do wait "$i"; done
 	pids=''
