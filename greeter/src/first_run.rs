@@ -118,11 +118,8 @@ pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
     column.append(&stack);
     column.append(&dots);
 
-    let current = bunt_i18n::current_language();
-    let language = LANGUAGES
-        .iter()
-        .position(|language| language.code == current)
-        .unwrap_or(0);
+    // 바뀐 곳(2026-12-12): 정하지 않은 시스템(C 로캘)은 목록의 첫째인 English를 고른 채로 연다(전에는 한국어)
+    let language = bunt_i18n::language_index(&bunt_i18n::current_language());
     let system_zone = setup::system_timezone();
     let flow = Rc::new(FirstRun {
         shared: shared.clone(),

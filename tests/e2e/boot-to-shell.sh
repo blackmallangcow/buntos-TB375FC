@@ -178,6 +178,9 @@ else
 	# 앱은 뜰 때만 보기 때문이다. 시험용 AI 하나를 정책에 넣고 들어간다(e2e의 에이전트 요청은 root라 늘 허용된다)
 	policy=$(printf 'version = 1\n\n[[client]]\nname = "e2e"\nexe = "/usr/bin/true"\n' | base64 -w 0)
 	echo "mkdir -p /etc/buntos && echo $policy | base64 -d >/etc/buntos/agent-access.toml" >&3
+	# 바뀐 곳(2026-12-12): 시스템 언어를 정하지 않은 이미지는 이제 로그인 화면과 세션 모두 영어로 뜬다. 뒤의 시험들은 한국어
+	# 세션을 본다(예: shortcuts.sh의 "최소화" 단추). 처음 켜기에서 한국어를 고른 사람처럼 시스템 언어를 정하고 들어간다
+	echo "echo LANG=ko_KR.UTF-8 >/etc/locale.conf" >&3
 	for attempt in 1 2 3; do
 		python3 -I "$repo/tools/image/qmp.py" "$work/qmp.sock" keys:esc sleep:0.5 "type:$password" sleep:0.5 keys:ret ||
 			fail "QMP로 암호를 치지 못했다"

@@ -481,6 +481,24 @@ mod tests {
         assert_eq!(items, expected);
     }
 
+    /// 바뀐 곳(2026-12-12): 시스템 언어를 정하지 않은(C) 로그인 화면과 언어를 고른 적 없는 계정의 세션은 영어로 뜬다.
+    /// 두 세션 스크립트가 물러나는 로캘이 처음 켜기가 고른 채로 여는 언어(목록의 첫째)와 같아야 한다
+    #[test]
+    fn the_session_scripts_fall_back_to_the_first_listed_language() {
+        let scripts = [
+            include_str!("../data/root/usr/libexec/buntos/greeter-session"),
+            include_str!("../../image/mkosi.extra/usr/libexec/buntos/session"),
+        ];
+        for script in scripts {
+            let fallbacks: Vec<&str> = script
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("\"\" | C | C.* | POSIX) LANG="))
+                .filter_map(|rest| rest.strip_suffix(" ;;"))
+                .collect();
+            assert_eq!(fallbacks, [bunt_i18n::LANGUAGES[0].locale]);
+        }
+    }
+
     #[test]
     fn timezone_names_stay_inside_the_database() {
         assert!(check_timezone_name("Asia/Seoul"));

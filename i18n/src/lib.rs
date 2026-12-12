@@ -96,17 +96,21 @@ pub struct Language {
 }
 
 /// 처음 켜기와 시스템 설정에서 고를 수 있는 표시 언어. 로그인 화면(bunt-greeter)이 번역을 가진 언어만 둔다.
-/// 계정 만들기 서비스(buntd-setup)도 이 목록에 있는 로캘만 시스템 언어로 받는다
+/// 계정 만들기 서비스(buntd-setup)도 이 목록에 있는 로캘만 시스템 언어로 받는다.
+///
+/// 첫째 언어는 시스템 언어를 정하지 않았을 때 뜨는 언어다([`language_index`], 로그인 화면 세션 greeter-session,
+/// 사용자 세션 session). 바뀐 곳(2026-12-12 사용자 요청): 처음 켜는 사람이 한국어를 모를 수 있어 English를 맨 앞이자
+/// 기본으로 두고 한국어, 简体中文 차례로 바꿨다. 전에는 한국어가 맨 앞이자 기본이었다
 pub const LANGUAGES: [Language; 3] = [
-    Language {
-        code: "ko",
-        locale: "ko_KR.UTF-8",
-        name: "한국어",
-    },
     Language {
         code: "en",
         locale: "en_US.UTF-8",
         name: "English",
+    },
+    Language {
+        code: "ko",
+        locale: "ko_KR.UTF-8",
+        name: "한국어",
     },
     Language {
         code: "zh-Hans",
@@ -151,6 +155,14 @@ pub fn language_code(locale: &str) -> String {
 /// 언어 코드로 [`LANGUAGES`]에서 찾는다
 pub fn language(code: &str) -> Option<&'static Language> {
     LANGUAGES.iter().find(|language| language.code == code)
+}
+
+/// 언어 코드의 [`LANGUAGES`] 차례. 목록에 없는 언어(정하지 않은 C 로캘 포함)는 첫째(English)다
+pub fn language_index(code: &str) -> usize {
+    LANGUAGES
+        .iter()
+        .position(|language| language.code == code)
+        .unwrap_or(0)
 }
 
 /// 모든 언어의 리소스가 같은 메시지를 가지는지 확인한다. 컴포넌트의 테스트에서 쓴다.
@@ -221,6 +233,29 @@ mod tests {
             assert!(language.locale.ends_with(".UTF-8"), "{}", language.locale);
         }
         assert_eq!(super::language("fr"), None);
+    }
+
+    /// 정하지 않은 시스템은 목록의 첫째 언어로 뜨고, 번역이 없는 글도 같은 언어로 물러나야 한 화면에 두 언어가 섞이지 않는다
+    #[test]
+    fn the_first_listed_language_is_english_and_the_fallback() {
+        assert_eq!(LANGUAGES[0].code, FALLBACK);
+        assert_eq!(LANGUAGES[0].locale, "en_US.UTF-8");
+        let codes: Vec<&str> = LANGUAGES.iter().map(|language| language.code).collect();
+        assert_eq!(codes, ["en", "ko", "zh-Hans"]);
+    }
+
+    #[test]
+    fn unknown_languages_pick_the_first_listed_one() {
+        for (index, language) in LANGUAGES.iter().enumerate() {
+            assert_eq!(language_index(language.code), index);
+        }
+        assert_eq!(language_index(&language_code("C.UTF-8")), 0);
+        assert_eq!(language_index(&language_code("")), 0);
+        assert_eq!(language_index(&language_code("fr_FR.UTF-8")), 0);
+        // 번체는 목록의 简体中文이 아니다
+        assert_eq!(language_index(&language_code("zh_TW.UTF-8")), 0);
+        assert_eq!(language_index(&language_code("ko_KR.UTF-8")), 1);
+        assert_eq!(language_index(&language_code("zh_CN.UTF-8")), 2);
     }
 
     /// 고를 수 있는 언어의 로캘을 이미지가 만들지 않으면 그 언어를 골라도 C 로캘로 뜬다
