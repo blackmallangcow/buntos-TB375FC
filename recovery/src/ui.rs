@@ -506,7 +506,9 @@ fn confirm(ui: &mut Ui, progress: f32) {
     );
     let lines = ui.wrap(20.0, Weight::Regular, &para, left_w);
     let list_lh = 17.0 * 1.7;
-    let box_h = 20.0 + ui.line_h(15.0) + 10.0 + 4.0 * list_lh + 20.0;
+    // 바뀐 곳(2026-12-12): 두 칸의 줄 수가 달라져(4·3) 긴 쪽에 맞춘다
+    let rows = t::ERASES_LIST.len().max(t::KEEPS_LIST.len()) as f32;
+    let box_h = 20.0 + ui.line_h(15.0) + 10.0 + rows * list_lh + 20.0;
     let total = h1 + 20.0 + lines.len() as f32 * para_lh + 20.0 + 8.0 + box_h;
     let mut y = area_top + (area_h - total) / 2.0;
     ui.text(PAD_X, y, 40.0, Weight::Bold, DANGER, t::FACTORY, -0.5, None);

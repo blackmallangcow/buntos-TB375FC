@@ -17,6 +17,9 @@ pub enum Entry {
     Manual,
     /// LK가 복구 모드(2)로 켰다(fastboot reboot recovery 등)
     Bootloader,
+    /// 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1b절): 공장 초기화가 끝나기 전에 꺼졌다(맨 위에 표시가 남았다).
+    /// 이미 확인을 받은 일이라 묻지 않고 진행 화면에서 마저 한다
+    Factory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,10 +132,16 @@ impl App {
                 .unwrap_or(0),
             _ => 0,
         };
+        let screen = match entry {
+            Entry::Factory => Screen::Working {
+                item: Item::Factory,
+            },
+            _ => Screen::Menu { selected },
+        };
         Self {
             facts,
             items,
-            screen: Screen::Menu { selected },
+            screen,
             entry,
             waiting_for_choice: entry == Entry::Manual,
             last_input: now,
@@ -456,6 +465,41 @@ mod tests {
             Effect::Reprobe
         );
         assert_eq!(app.selected_item(), Some(Item::Export));
+    }
+
+    #[test]
+    fn factory_entry_resumes_without_asking() {
+        let facts = Facts::parse("factory=1\n");
+        let mut app = App::new(facts, Entry::Factory, s(0.0));
+        assert_eq!(
+            app.screen,
+            Screen::Working {
+                item: Item::Factory
+            }
+        );
+        assert_eq!(app.deadline(), None, "진행 중에는 끄지 않는다");
+        // 실패하면 까닭을 보이고, 전원 키로 메뉴에 돌아간다
+        let e = app.finished(
+            Item::Factory,
+            false,
+            Outcome::Failed {
+                detail: "x".into(),
+                changed: true,
+            },
+            s(5.0),
+        );
+        assert_eq!(e, Effect::Redraw);
+        assert_eq!(
+            app.handle(Input::Press(Key::Power), s(6.0)),
+            Effect::Reprobe
+        );
+        assert!(matches!(app.screen, Screen::Menu { .. }));
+        // 끝나면 다시 켠다
+        let mut app = App::new(Facts::default(), Entry::Factory, s(0.0));
+        assert_eq!(
+            app.finished(Item::Factory, false, Outcome::Reboot, s(9.0)),
+            Effect::Exit(Exit::Reboot)
+        );
     }
 
     #[test]

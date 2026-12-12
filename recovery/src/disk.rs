@@ -89,6 +89,188 @@ pub fn is_subvolume(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && m.ino() == 256)
 }
 
+// 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1b절): 공장 초기화가 맨 위의 옛 루트·스냅숏을 지우고 빈 @home을 만들고
+// 빈 블록을 UFS에 돌려준다. initramfs에는 btrfs-progs도 fstrim도 없어 여기서 ioctl로 한다.
+
+/// include/uapi/linux/btrfs.h의 btrfs_ioctl_vol_args (4096바이트). 만들기·지우기(v1)가 받는다
+#[repr(C)]
+struct VolArgs {
+    fd: i64,
+    name: [u8; BTRFS_PATH_NAME_MAX + 1],
+}
+const BTRFS_PATH_NAME_MAX: usize = 4087;
+const VOL_ARGS_SIZE: u64 = std::mem::size_of::<VolArgs>() as u64;
+/// _IOW(BTRFS_IOCTL_MAGIC, 14, struct btrfs_ioctl_vol_args)
+const BTRFS_IOC_SUBVOL_CREATE: u64 = (1 << 30) | (VOL_ARGS_SIZE << 16) | (0x94 << 8) | 14;
+/// _IOW(BTRFS_IOCTL_MAGIC, 15, struct btrfs_ioctl_vol_args). v2(5.7부터)보다 오래된 커널도 안다
+const BTRFS_IOC_SNAP_DESTROY: u64 = (1 << 30) | (VOL_ARGS_SIZE << 16) | (0x94 << 8) | 15;
+/// _IOR(BTRFS_IOCTL_MAGIC, 25, __u64)
+const BTRFS_IOC_SUBVOL_GETFLAGS: u64 = (2 << 30) | (8 << 16) | (0x94 << 8) | 25;
+/// _IOW(BTRFS_IOCTL_MAGIC, 26, __u64)
+const BTRFS_IOC_SUBVOL_SETFLAGS: u64 = (1 << 30) | (8 << 16) | (0x94 << 8) | 26;
+/// include/uapi/linux/fs.h의 struct fstrim_range
+#[repr(C)]
+struct FstrimRange {
+    start: u64,
+    len: u64,
+    minlen: u64,
+}
+/// _IOWR('X', 121, struct fstrim_range)
+const FITRIM: u64 =
+    (3 << 30) | ((std::mem::size_of::<FstrimRange>() as u64) << 16) | ((b'X' as u64) << 8) | 121;
+
+fn invalid(msg: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg)
+}
+
+fn open_dir(p: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(p)
+}
+
+/// 디렉터리 dir 안에 이름 name인 서브볼륨을 다루는 ioctl(만들기, 지우기) 하나
+fn vol_ioctl(dir: &Path, name: &str, request: u64) -> io::Result<()> {
+    if !valid_name(name) || name.len() > BTRFS_PATH_NAME_MAX {
+        return Err(invalid(format!("bad subvolume name {name:?}")));
+    }
+    let d = open_dir(dir)?;
+    let mut args = VolArgs {
+        fd: 0,
+        name: [0; BTRFS_PATH_NAME_MAX + 1],
+    };
+    args.name[..name.len()].copy_from_slice(name.as_bytes());
+    // SAFETY: args는 커널의 구조체와 같은 배치이고 호출 동안 살아 있다
+    let r = unsafe { libc::ioctl(d.as_raw_fd(), request as _, &mut args as *mut VolArgs) };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: 열린 디렉터리 fd
+    unsafe { libc::syncfs(d.as_raw_fd()) };
+    Ok(())
+}
+
+/// dir 안에 빈 서브볼륨 name을 만든다
+pub fn create_subvolume(dir: &Path, name: &str) -> io::Result<()> {
+    vol_ioctl(dir, name, BTRFS_IOC_SUBVOL_CREATE)
+}
+
+fn subvolume_flags(p: &Path) -> io::Result<u64> {
+    let f = open_dir(p)?;
+    let mut flags: u64 = 0;
+    // SAFETY: 커널이 u64 하나를 채운다
+    if unsafe { libc::ioctl(f.as_raw_fd(), BTRFS_IOC_SUBVOL_GETFLAGS as _, &mut flags) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(flags)
+}
+
+/// 서브볼륨이 읽기 전용인가
+pub fn is_readonly(p: &Path) -> io::Result<bool> {
+    if !is_subvolume(p) {
+        return Err(invalid(format!("{} is not a btrfs subvolume", p.display())));
+    }
+    Ok(subvolume_flags(p)? & BTRFS_SUBVOL_RDONLY != 0)
+}
+
+fn set_writable(p: &Path) -> io::Result<()> {
+    let flags = subvolume_flags(p)? & !BTRFS_SUBVOL_RDONLY;
+    let f = open_dir(p)?;
+    // SAFETY: 커널이 u64 하나를 읽는다
+    if unsafe { libc::ioctl(f.as_raw_fd(), BTRFS_IOC_SUBVOL_SETFLAGS as _, &flags) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// root 아래에 겹쳐 있는 서브볼륨의 뿌리들. 서브볼륨을 만나면 그 안으로는 내려가지 않는다(지우는 쪽이 따로 내려간다).
+/// 심볼릭 링크는 따라가지 않는다. btrfs가 아닌 것이 붙어 있으면(다른 장치 번호인데 서브볼륨이 아니다) 멈춘다
+fn nested_subvolumes(root: &Path) -> io::Result<Vec<std::path::PathBuf>> {
+    use std::os::unix::fs::MetadataExt;
+    let mut found = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), std::fs::symlink_metadata(root)?.dev())];
+    while let Some((dir, dev)) = stack.pop() {
+        for e in std::fs::read_dir(&dir)? {
+            let p = e?.path();
+            let m = std::fs::symlink_metadata(&p)?;
+            if !m.is_dir() {
+                continue;
+            }
+            if m.ino() == 256 {
+                found.push(p);
+            } else if m.dev() != dev {
+                return Err(invalid(format!(
+                    "{} is a mount point, not part of the subvolume",
+                    p.display()
+                )));
+            } else {
+                stack.push((p, dev));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// 서브볼륨을 지운다. 안에 겹친 서브볼륨이 있으면 그것부터(안쪽부터) 지운다. 읽기 전용 서브볼륨 안의 것은 지울 수
+/// 없어 그때만 쓰기 가능으로 바꾼다. 블록은 btrfs의 cleaner가 뒤에서 푼다
+pub fn delete_subvolume(p: &Path) -> io::Result<()> {
+    if !is_subvolume(p) {
+        return Err(invalid(format!("{} is not a btrfs subvolume", p.display())));
+    }
+    let name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| invalid(format!("bad subvolume path {}", p.display())))?;
+    let parent = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let children = nested_subvolumes(p)?;
+    if !children.is_empty() && is_readonly(p)? {
+        set_writable(p)?;
+    }
+    for c in &children {
+        delete_subvolume(c)?;
+    }
+    vol_ioctl(parent, name, BTRFS_IOC_SNAP_DESTROY)
+}
+
+/// 무엇이든 지운다: 서브볼륨은 ioctl로(안쪽부터), 보통 디렉터리는 그 안의 서브볼륨을 먼저 지운 뒤 통째로, 파일과
+/// 심볼릭 링크는 그것만. 공장 초기화가 맨 위의 옛 루트, 스냅숏, 옛 평평한 트리를 치울 때 쓴다. 없는 경로는 그대로 성공
+pub fn purge(p: &Path) -> io::Result<()> {
+    let m = match std::fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !m.is_dir() {
+        return std::fs::remove_file(p);
+    }
+    if is_subvolume(p) {
+        return delete_subvolume(p);
+    }
+    for c in nested_subvolumes(p)? {
+        delete_subvolume(&c)?;
+    }
+    std::fs::remove_dir_all(p)
+}
+
+/// 붙은 파일 시스템의 빈 자리를 장치에 돌려준다(fstrim). 돌려준 바이트 수를 낸다. 장치가 모르면 Unsupported
+pub fn trim(mount: &Path) -> io::Result<u64> {
+    let f = open_dir(mount)?;
+    let mut range = FstrimRange {
+        start: 0,
+        len: u64::MAX,
+        minlen: 0,
+    };
+    // SAFETY: range는 커널의 구조체와 같은 배치이고 호출 동안 살아 있다
+    if unsafe { libc::ioctl(f.as_raw_fd(), FITRIM as _, &mut range as *mut FstrimRange) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(range.len)
+}
+
 // --- misc ---------------------------------------------------------------------------------------------------------
 
 /// misc 안 bootloader_control의 자리(AOSP bootloader_message_ab의 slot_suffix 칸)
@@ -276,6 +458,34 @@ mod tests {
         assert_eq!(std::mem::size_of::<VolArgsV2>(), 4096);
         // _IOW(BTRFS_IOCTL_MAGIC, 23, struct btrfs_ioctl_vol_args_v2)
         assert_eq!(BTRFS_IOC_SNAP_CREATE_V2, 0x5000_9417);
+        // 바뀐 곳(2026-12-12): 공장 초기화가 쓰는 ioctl. 값은 btrfs-progs의 ioctl.h와 strace로 본 번호다
+        assert_eq!(std::mem::size_of::<VolArgs>(), 4096);
+        assert_eq!(BTRFS_IOC_SUBVOL_CREATE, 0x5000_940e);
+        assert_eq!(BTRFS_IOC_SNAP_DESTROY, 0x5000_940f);
+        assert_eq!(BTRFS_IOC_SUBVOL_GETFLAGS, 0x8008_9419);
+        assert_eq!(BTRFS_IOC_SUBVOL_SETFLAGS, 0x4008_941a);
+        assert_eq!(FITRIM, 0xc018_5879);
+    }
+
+    #[test]
+    fn delete_refuses_what_is_not_a_subvolume() {
+        let d = std::env::temp_dir().join(format!("buntos-recovery-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let e = delete_subvolume(&d).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(is_readonly(&d).is_err());
+        std::fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn create_checks_the_name_before_the_kernel() {
+        let tmp = std::env::temp_dir();
+        for bad in ["", ".", "..", "a/b"] {
+            let e = create_subvolume(&tmp, bad).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+        // v1 이름 칸(4087)이 v2(4039)보다 길어도 넘는 이름은 v2 기준에서 먼저 막힌다
+        assert!(create_subvolume(&tmp, &"x".repeat(4040)).is_err());
     }
 
     #[test]
