@@ -284,7 +284,9 @@ factory_root() {
 	if [ -e "$part" ]; then purge "$part" || return 1; fi
 	"$TOOL" snapshot "$TOP/images/$1" "$TOP/roots" "$name.part" --rw >&2 ||
 		{ fail "factory: cannot make $2 from images/$1"; return 1; }
-	if ! { mkdir -p "$part/usr/lib/firmware" && cp -a "$TOP/firmware/files/." "$part/usr/lib/firmware/"; }; then
+	# 바뀐 곳(2026-12-13 기기 공장 초기화가 여기서 멈춤): busybox cp -a는 이미 있는 링크를 덮지 못한다("File exists"). 이미지에도
+	# 같은 이름이 있는 링크(update-alternatives의 regulatory.db 따위)가 firmware/에 있으면 실패했다. firmware/의 것이 이기게 덮는다
+	if ! { mkdir -p "$part/usr/lib/firmware" && cp -af "$TOP/firmware/files/." "$part/usr/lib/firmware/"; }; then
 		fail "factory: cannot copy the firmware"
 		return 1
 	fi

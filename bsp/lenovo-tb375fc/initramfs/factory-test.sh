@@ -82,6 +82,8 @@ head -c 2048 /dev/urandom >"$fw/lenovo/tb375fc/wifi-nvram.bin"
 echo amp >"$fw/lenovo/tb375fc/with space.bin"
 chmod 0600 "$fw/lenovo/tb375fc/wifi-nvram.bin"
 ln -s WIFI_RAM_CODE_soc7_0.bin "$fw/mediatek/link.bin"
+# 바뀐 곳(2026-12-13 기기 공장 초기화가 멈춤): update-alternatives가 만든 링크. 어느 꾸러미도 갖지 않지만 옮기지 않는다
+ln -s /etc/alternatives/regulatory.db "$fw/regulatory.db"
 echo 'ssh-ed25519 AAAA factory-test' >"$r/root/.ssh/authorized_keys"
 chmod 0644 "$r/root/.ssh/authorized_keys"
 
@@ -142,6 +144,9 @@ mkimage() {
 	head -c 300000 /dev/urandom >"$s/usr/lib/buntos/boot/$k/boot-release.img"
 	cp "$bootconf" "$s/usr/lib/buntos/bootconf.sh"
 	echo "image packaged" >"$s/usr/lib/firmware/mediatek/owned.bin"
+	# 바뀐 곳(2026-12-13): 이미지에도 firmware/와 같은 이름의 링크가 있다(기기에서 busybox cp -a가 덮지 못해 공장 초기화가 멈췄다)
+	ln -s owned.bin "$s/usr/lib/firmware/mediatek/link.bin"
+	ln -s /etc/alternatives/regulatory.db "$s/usr/lib/firmware/regulatory.db"
 	echo "$name" >"$s/marker"
 	for opt; do
 		case $opt in
@@ -209,14 +214,15 @@ echo "== receive: 받기"
 recv "$w/$A.stream"
 check "receive: 받은 판은 images/<판>, 읽기 전용 서브볼륨" \
 	'[ $rc = 0 ] && says "images/$A: ready (kernel $K1" && [ "$(images)" = "$A " ] && is_subvol "$top/images/$A" && [ "$(ro_of "$top/images/$A")" = ro=true ]'
-check "receive: 내용이 보낸 것과 같다" 'diff -r "$src/$A" "$top/images/$A" >/dev/null'
+# 바뀐 곳(2026-12-13): 이미지에 /etc/alternatives를 가리키는 링크가 생겨 링크를 따라가지 않고 견준다
+check "receive: 내용이 보낸 것과 같다" 'diff -r --no-dereference "$src/$A" "$top/images/$A" >/dev/null'
 for bad_img in 20261215-nomods 20261215-norel 20261215-badver 20261215-badkern two; do
 	recv "$w/$bad_img.stream"
 	if [[ $rc != 1 ]] || ! says "nothing kept"; then bad "receive $bad_img: rc $rc: $out"; fi
 	[[ $(images) == "$A " ]] || bad "receive $bad_img: images/ = $(images)"
 done
 check "receive: 쓸 수 없는 이미지 넷과 서브볼륨 둘인 흐름은 지우고, 있던 판은 그대로" \
-	'[ "$(images)" = "$A " ] && diff -r "$src/$A" "$top/images/$A" >/dev/null'
+	'[ "$(images)" = "$A " ] && diff -r --no-dereference "$src/$A" "$top/images/$A" >/dev/null'
 recv "$w/20261215-nomods.stream"
 check "receive: 까닭을 알린다(모듈)" 'says "no modules for kernel $K2"'
 recv "$w/20261215-badver.stream"
@@ -225,7 +231,7 @@ recv "$w/$B.stream"
 check "receive: 새 판을 받으면 옛 판을 지운다" '[ $rc = 0 ] && [ "$(images)" = "$B " ] && says "deleted the older images/$A"'
 recv "$w/$B.stream"
 check "receive: 같은 판을 다시 받으면 바꿔 둔다(옆으로 옮긴 옛것을 남기지 않는다)" \
-	'[ $rc = 0 ] && [ "$(images)" = "$B " ] && diff -r "$src/$B" "$top/images/$B" >/dev/null'
+	'[ $rc = 0 ] && [ "$(images)" = "$B " ] && diff -r --no-dereference "$src/$B" "$top/images/$B" >/dev/null'
 # 멈춘 receive의 찌꺼기: .incoming 안의 서브볼륨, .<판>.new, 그리고 옆으로 옮긴 채 남은 .<판>.old
 btrfs -q subvolume create "$top/images/.incoming/../.20261299-x.new" 2>/dev/null || true
 mkdir -p "$top/images/.incoming"
@@ -251,6 +257,7 @@ run firmware
 check "firmware: 꾸러미에 없는 파일만 옮긴다" \
 	'[ $rc = 0 ] && [ "$(cd "$top/firmware/files" && find . -mindepth 1 ! -type d -printf "%P\n" | LC_ALL=C sort | tr "\n" ",")" = "lenovo/tb375fc/wifi-nvram.bin,lenovo/tb375fc/with space.bin,mediatek/WIFI_RAM_CODE_soc7_0.bin,mediatek/link.bin," ]'
 check "firmware: 옛 /lib/firmware 경로로 적힌 꾸러미 파일도 꾸러미 것으로 본다" '[ ! -e "$top/firmware/files/legacy" ]'
+check "firmware: update-alternatives의 링크는 옮기지 않는다" '[ ! -L "$top/firmware/files/regulatory.db" ] && ! says regulatory'
 check "firmware: 목록에는 보통 파일 셋, 해시가 맞는다" \
 	'[ "$(wc -l <"$top/firmware/SHA256SUMS")" = 3 ] && (cd "$top/firmware/files" && sha256sum -c --quiet --strict ../SHA256SUMS)'
 if command -v busybox >/dev/null; then
@@ -414,8 +421,16 @@ elif [[ -x $rbin ]]; then
 	cp "$rw/boot_b" "$rw/boot_a"
 	printf '#!/bin/sh\nexit 0\n' >"$rw/gadget"
 	chmod +x "$rw/gadget"
+	# 바뀐 곳(2026-12-13): 기기의 복구 쪽은 busybox cp다(GNU cp와 달리 -f 없이는 이미 있는 링크를 덮지 못한다). 있으면 그것으로 돈다
+	mkdir -p "$rw/bin"
+	if command -v busybox >/dev/null; then
+		printf '#!/bin/sh\nexec busybox cp "$@"\n' >"$rw/bin/cp"
+		chmod +x "$rw/bin/cp"
+	else
+		echo "  알림: busybox가 없어 통합 시험의 cp는 GNU cp다"
+	fi
 	ract() {
-		out=$(env BUNTOS_RECOVERY_RUN="$rw/run" BUNTOS_RECOVERY_BIN="$rbin" BUNTOS_RECOVERY_GADGET="$rw/gadget" \
+		out=$(env BUNTOS_RECOVERY_PATH="$rw/bin:$PATH" BUNTOS_RECOVERY_RUN="$rw/run" BUNTOS_RECOVERY_BIN="$rbin" BUNTOS_RECOVERY_GADGET="$rw/gadget" \
 			BUNTOS_RECOVERY_CMDLINE="$w/cmdline.release" BUNTOS_RECOVERY_BOOTCONF="$bootconf" BUNTOS_RECOVERY_KMSG=/dev/null \
 			BUNTOS_RECOVERY_MISC="$rw/misc" BUNTOS_RECOVERY_BOOT="$rw/boot_b" BUNTOS_RECOVERY_BOOT_A="$rw/boot_a" \
 			BUNTOS_RECOVERY_RELEASE=7.2.12-tb375fc-387 "$sh_under_test" "$action" "$@" 2>&1) && rc=0 || rc=$?
@@ -428,6 +443,8 @@ elif [[ -x $rbin ]]; then
 		'[ $rc = 0 ] && says "next=reboot" && [ "$(ls -A "$top" | tr "\n" " ")" = "@home boot.conf firmware images roots " ] && [ "$(ls -A "$top/roots")" = "${newroot#roots/}" ]'
 	check "통합: 새 루트에 펌웨어가 들고, boot_b는 그 판의 출시용 부트 이미지다" \
 		'cmp -s "$top/firmware/files/lenovo/tb375fc/wifi-nvram.bin" "$top/$newroot/usr/lib/firmware/lenovo/tb375fc/wifi-nvram.bin" && cmp -n 300000 "$rw/boot_b" "$top/images/$B/usr/lib/buntos/boot/$K2/boot-release.img"'
+	check "통합: 이미지에도 있는 링크는 firmware/의 것으로 덮고, alternatives 링크는 이미지 것 그대로다" \
+		'[ "$(readlink "$top/$newroot/usr/lib/firmware/mediatek/link.bin")" = WIFI_RAM_CODE_soc7_0.bin ] && [ "$(readlink "$top/$newroot/usr/lib/firmware/regulatory.db")" = /etc/alternatives/regulatory.db ]'
 else
 	echo "  건너뜀: $rbin이 없다(cargo build -p buntos-recovery)"
 fi
