@@ -435,6 +435,13 @@ elif [[ -x $rbin ]]; then
 			BUNTOS_RECOVERY_MISC="$rw/misc" BUNTOS_RECOVERY_BOOT="$rw/boot_b" BUNTOS_RECOVERY_BOOT_A="$rw/boot_a" \
 			BUNTOS_RECOVERY_RELEASE=7.2.12-tb375fc-387 "$sh_under_test" "$action" "$@" 2>&1) && rc=0 || rc=$?
 	}
+	# 바뀐 곳(2026-12-13 기기 공장 초기화가 "snapshots/…/swap is a mount point"로 멈춤): 기기처럼 루트 안에 겹친 서브볼륨(/swap)이
+	# 있고, 그 루트를 뜬 읽기 전용 스냅숏(apt-guard)에는 그 자리에 빈 자리표시 디렉터리가 남는다
+	btrfs -q subvolume create "$top/buntos-full/swap"
+	mkdir -p "$top/snapshots"
+	btrfs -q subvolume snapshot -r "$top/buntos-full" "$top/snapshots/apt-20261211-204338"
+	check "통합: 스냅숏 안의 /swap은 서브볼륨이 아닌 빈 자리표시다(inode 2)" \
+		'[ "$(stat -c %i "$top/snapshots/apt-20261211-204338/swap")" = 2 ] && [ -z "$(ls -A "$top/snapshots/apt-20261211-204338/swap")" ]'
 	ract probe
 	check "통합: 이 도구가 마련한 맨 위를 복구 메뉴가 공장 초기화로 보인다" 'printf "%s\n" "$out" | grep -qx factory=1'
 	ract factory

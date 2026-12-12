@@ -199,6 +199,11 @@ fn nested_subvolumes(root: &Path) -> io::Result<Vec<std::path::PathBuf>> {
             }
             if m.ino() == 256 {
                 found.push(p);
+            } else if is_snapshot_placeholder(&p, &m)? {
+                // 바뀐 곳(2026-12-13 기기 공장 초기화가 "snapshots/…/swap is a mount point"로 멈춤): 스냅숏을 뜬 서브볼륨 안에
+                // 겹친 서브볼륨(buntos-full의 /swap)이 있으면 스냅숏에는 그 자리에 빈 자리표시 디렉터리가 남는다. 장치 번호가
+                // 달라 붙은 자리로 보였지만 스냅숏을 지우면 함께 없어지므로 건너뛴다
+                continue;
             } else if m.dev() != dev {
                 return Err(invalid(format!(
                     "{} is a mount point, not part of the subvolume",
@@ -210,6 +215,35 @@ fn nested_subvolumes(root: &Path) -> io::Result<Vec<std::path::PathBuf>> {
         }
     }
     Ok(found)
+}
+
+/// 스냅숏 안에서 겹친 서브볼륨 자리에 남는 btrfs의 빈 자리표시 디렉터리인가(BTRFS_EMPTY_SUBVOL_DIR_OBJECTID, inode 2).
+/// 다른 파일 시스템이 붙은 자리와 가르려고 btrfs인지와 비었는지도 본다(ext4의 뿌리도 inode 2다)
+fn is_snapshot_placeholder(p: &Path, m: &std::fs::Metadata) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    const BTRFS_EMPTY_SUBVOL_DIR_OBJECTID: u64 = 2;
+    if m.ino() != BTRFS_EMPTY_SUBVOL_DIR_OBJECTID || !is_btrfs(p)? {
+        return Ok(false);
+    }
+    Ok(std::fs::read_dir(p)?.next().is_none())
+}
+
+/// 경로가 btrfs 위에 있는가(statfs의 f_type)
+fn is_btrfs(p: &Path) -> io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    const BTRFS_SUPER_MAGIC: i64 = 0x9123_683e;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes())
+        .map_err(|_| invalid(format!("bad path {}", p.display())))?;
+    // SAFETY: libc::statfs는 정수 칸뿐인 C 구조체라 0으로 채운 값이 올바르다
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: c는 호출 동안 살아 있는 NUL로 끝나는 경로이고, st는 커널이 채울 같은 배치의 구조체다
+    if unsafe { libc::statfs(c.as_ptr(), &mut st) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // f_type의 자료형이 libc마다 다르다(glibc i64, musl u64)
+    #[allow(clippy::unnecessary_cast)]
+    let f_type = st.f_type as i64;
+    Ok(f_type == BTRFS_SUPER_MAGIC)
 }
 
 /// 서브볼륨을 지운다. 안에 겹친 서브볼륨이 있으면 그것부터(안쪽부터) 지운다. 읽기 전용 서브볼륨 안의 것은 지울 수
