@@ -7,7 +7,7 @@
 //!
 //! 바뀐 곳(2026-12-12, 설치기·복구 설계안 6.6절): 처음 켜기의 앞 단계를 받는다. 계정이 생기기 전이라 로그인 화면
 //! 사용자에게 polkit 권한을 넓히지 않고, 정규 계정이 하나도 없을 때만 이 서비스가 root로 대신한다.
-//! - SetLanguage: 시스템 언어(localectl). 로그인 화면과 새 계정의 세션 언어가 된다
+//! - SetLanguage: 시스템 언어(/etc/locale.conf, /etc/default/locale). 로그인 화면과 새 계정의 세션 언어가 된다
 //! - SetTimezone: 시간대(timedatectl)
 //! - JoinWifi: NetworkManager 시스템 연결로 Wi-Fi에 잇는다(새 계정도 쓴다). 실패하면 만든 연결을 지운다
 //! - CreateFirstAccount: CreateAccount에 입력 소스를 더 받고, 새 홈에 세션 언어·입력 소스·얼굴 등록 표시를 남긴다
@@ -223,10 +223,12 @@ impl Setup {
                     "unsupported locale {locale:?}"
                 )));
             }
-            run(
-                Command::new("localectl").args(["set-locale", &format!("LANG={locale}")]),
-                None,
-            )
+            // 바뀐 곳(2026-12-12 맥 VM 시험): localectl 대신 로캘 파일을 직접 쓴다. Debian이 localed의 SetLocale을
+            // root에게도 막아 언어 단계가 늘 Access denied였다 (setup::write_system_locale)
+            setup::write_system_locale(Path::new("/etc"), locale).map_err(|err| {
+                eprintln!("buntd-setup: could not set the system locale: {err}");
+                Error::Failed(format!("could not set the system locale: {err}"))
+            })
         })
         .await
     }

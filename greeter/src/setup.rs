@@ -11,7 +11,7 @@
 use std::{
     fs, io,
     io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -145,13 +145,102 @@ pub fn lang_from(text: &str) -> Option<String> {
 /// 시스템 언어: /etc/locale.conf 다음 /etc/default/locale (뒤가 이긴다)
 pub fn system_lang() -> Option<String> {
     let mut text = String::new();
-    for path in ["/etc/locale.conf", "/etc/default/locale"] {
-        if let Ok(part) = fs::read_to_string(path) {
+    for name in LOCALE_FILES {
+        if let Ok(part) = fs::read_to_string(Path::new(ETC).join(name)) {
             text.push_str(&part);
             text.push('\n');
         }
     }
     lang_from(&text)
+}
+
+const ETC: &str = "/etc";
+
+/// 시스템 로캘 파일 (/etc 아래, 읽는 차례). systemd(PID 1)는 locale.conf를, Debian의 도구는 default/locale을 읽고,
+/// 로그인 화면 세션(greeter-session)과 [`system_lang`]은 둘 다 읽어 뒤의 값을 쓴다
+pub const LOCALE_FILES: [&str; 2] = ["locale.conf", "default/locale"];
+
+/// 시스템 언어를 `LANG=<locale>` 한 줄로 정한다 (`etc`는 /etc. 시험은 다른 폴더를 준다).
+///
+/// 바뀐 곳(2026-12-12 맥 VM 시험): 전에는 `localectl set-locale`을 불렀는데, Debian systemd 꾸러미의
+/// org.freedesktop.locale1.read-only.conf가 localed의 SetLocale을 root에게도 막아(Debian은 로캘을 localed가 아니라
+/// /etc/default/locale로 정한다) 처음 켜기가 언어 단계에서 늘 Access denied로 멈췄다. 그래서 두 파일을 직접 쓴다.
+///
+/// - localectl set-locale LANG=…처럼 다른 변수(LANGUAGE, LC_*)는 남기지 않는다(남은 LANGUAGE가 고른 언어를 덮지 않게)
+/// - 파일마다 같은 폴더의 임시 파일에 쓰고 fsync한 뒤 이름을 바꿔, 도중에 꺼져도 반쯤 쓴 파일이 남지 않는다
+/// - 한쪽이 다른 쪽을 가리키는 심볼릭 링크면 가리키는 파일에 한 번만 쓴다(링크는 그대로 둔다). /etc 아래 링크는
+///   root만 만들 수 있어 따라가도 된다
+pub fn write_system_locale(etc: &Path, locale: &str) -> io::Result<()> {
+    let content = format!("LANG={locale}\n");
+    let mut written: Vec<PathBuf> = Vec::new();
+    for name in LOCALE_FILES {
+        let target = real_path(&etc.join(name))?;
+        if !written.contains(&target) {
+            replace_file(&target, content.as_bytes(), 0o644)?;
+            written.push(target);
+        }
+    }
+    Ok(())
+}
+
+/// 링크를 모두 따라간 경로. 파일이 아직 없으면(또는 끊긴 링크면) 폴더만 풀고 그 이름 자리다
+fn real_path(path: &Path) -> io::Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(target) => Ok(target),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+                return Err(err);
+            };
+            Ok(fs::canonicalize(dir)?.join(name))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// `path`를 `content`로 통째로 바꾼다 (같은 폴더의 임시 파일 → fsync → 이름 바꾸기 → 폴더 fsync)
+fn replace_file(path: &Path, content: &[u8], mode: u32) -> io::Result<()> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::other(format!(
+            "{} has no folder",
+            path.display()
+        )));
+    };
+    let temp = dir.join(format!(".{}.buntd-setup", name.to_string_lossy()));
+    // 지난번에 도중에 꺼져 남은 임시 파일
+    match fs::remove_file(&temp) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    let written = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temp)?;
+        file.write_all(content)?;
+        // umask가 깎은 권한을 되돌린다
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written?;
+    fs::File::open(dir)?.sync_all()
+}
+
+/// 지금 시간대: /etc/localtime이 가리키는 시간대 데이터베이스 안의 이름 (timedated를 기다리지 않고 바로 보인다)
+pub fn system_timezone() -> Option<String> {
+    zone_from_link(&fs::read_link(Path::new(ETC).join("localtime")).ok()?)
+}
+
+/// /etc/localtime 링크 대상(../usr/share/zoneinfo/Asia/Seoul 꼴)에서 시간대 이름
+fn zone_from_link(target: &Path) -> Option<String> {
+    let text = target.to_str()?;
+    let (_, name) = text.rsplit_once("zoneinfo/")?;
+    check_timezone_name(name).then(|| name.to_owned())
 }
 
 /// Wi-Fi 보안 방식. settings/src/network_manager.rs의 Security와 같은 규칙이다(그쪽은 GLib 값을 쓰고
@@ -582,5 +671,108 @@ mod tests {
         assert!(!target.exists());
         fs::remove_dir_all(&home).unwrap();
         fs::remove_dir_all(&outside).unwrap();
+    }
+
+    /// 시험용 /etc: default/ 폴더가 있는 빈 폴더
+    fn temp_etc(name: &str) -> PathBuf {
+        let etc =
+            std::env::temp_dir().join(format!("buntd-setup-etc-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&etc);
+        fs::create_dir_all(etc.join("default")).unwrap();
+        etc
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_system_locale_replaces_both_files_whole() {
+        let etc = temp_etc("both");
+        fs::write(etc.join("locale.conf"), "LANG=C.UTF-8\nLC_TIME=C\n").unwrap();
+        fs::write(
+            etc.join("default/locale"),
+            "#  File generated by update-locale\nLANG=\"ko_KR.UTF-8\"\nLANGUAGE=ko:en\n",
+        )
+        .unwrap();
+        write_system_locale(&etc, "en_US.UTF-8").unwrap();
+        for name in LOCALE_FILES {
+            let path = etc.join(name);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "LANG=en_US.UTF-8\n");
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o644);
+        }
+        // 임시 파일이 남지 않는다
+        assert_eq!(names_in(&etc), ["default", "locale.conf"]);
+        assert_eq!(names_in(&etc.join("default")), ["locale"]);
+        fs::remove_dir_all(&etc).unwrap();
+    }
+
+    #[test]
+    fn missing_locale_files_are_created() {
+        let etc = temp_etc("missing");
+        // 지난번에 도중에 꺼져 남은 임시 파일도 치운다
+        fs::write(etc.join(".locale.conf.buntd-setup"), "LANG=x").unwrap();
+        write_system_locale(&etc, "zh_CN.UTF-8").unwrap();
+        assert_eq!(
+            fs::read_to_string(etc.join("locale.conf")).unwrap(),
+            "LANG=zh_CN.UTF-8\n"
+        );
+        assert_eq!(
+            fs::read_to_string(etc.join("default/locale")).unwrap(),
+            "LANG=zh_CN.UTF-8\n"
+        );
+        assert_eq!(names_in(&etc), ["default", "locale.conf"]);
+        fs::remove_dir_all(&etc).unwrap();
+    }
+
+    #[test]
+    fn a_locale_file_that_links_to_the_other_stays_a_link() {
+        let etc = temp_etc("link");
+        fs::write(etc.join("default/locale"), "LANG=C.UTF-8\n").unwrap();
+        std::os::unix::fs::symlink("default/locale", etc.join("locale.conf")).unwrap();
+        write_system_locale(&etc, "ko_KR.UTF-8").unwrap();
+        assert!(
+            fs::symlink_metadata(etc.join("locale.conf"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_to_string(etc.join("locale.conf")).unwrap(),
+            "LANG=ko_KR.UTF-8\n"
+        );
+        assert_eq!(names_in(&etc.join("default")), ["locale"]);
+        fs::remove_dir_all(&etc).unwrap();
+    }
+
+    #[test]
+    fn a_missing_default_folder_is_an_error_not_a_new_folder() {
+        let etc = temp_etc("nodefault");
+        fs::remove_dir(etc.join("default")).unwrap();
+        assert!(write_system_locale(&etc, "ko_KR.UTF-8").is_err());
+        assert!(!etc.join("default").exists());
+        fs::remove_dir_all(&etc).unwrap();
+    }
+
+    #[test]
+    fn the_time_zone_comes_from_the_localtime_link() {
+        let zone = |target: &str| zone_from_link(Path::new(target));
+        assert_eq!(
+            zone("../usr/share/zoneinfo/Asia/Seoul").as_deref(),
+            Some("Asia/Seoul")
+        );
+        assert_eq!(
+            zone("/usr/share/zoneinfo/Etc/UTC").as_deref(),
+            Some("Etc/UTC")
+        );
+        assert_eq!(zone("/usr/share/zoneinfo/UTC").as_deref(), Some("UTC"));
+        assert_eq!(zone("/etc/somewhere/else"), None);
+        assert_eq!(zone("/usr/share/zoneinfo/"), None);
+        assert_eq!(zone("/usr/share/zoneinfo/../../../etc/passwd"), None);
     }
 }

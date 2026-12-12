@@ -24,7 +24,7 @@ use crate::{Shared, create, wifi};
 /// 시간대를 읽고 바꾸는 timedated (목록과 지금 값은 로그인 화면 사용자도 읽을 수 있다)
 const TIMEDATE: &str = "org.freedesktop.timedate1";
 const TIMEDATE_PATH: &str = "/org/freedesktop/timedate1";
-/// 언어·시간대를 바꾸는 데 기다리는 시간 (localectl·timedatectl)
+/// 언어·시간대를 바꾸는 데 기다리는 시간 (로캘 파일 쓰기·timedatectl)
 const APPLY_TIMEOUT_MS: i32 = 30_000;
 /// 단계 카드의 너비(시안 580px)와 둘레 여백
 const CARD_WIDTH: i32 = 580;
@@ -115,6 +115,7 @@ pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
         .iter()
         .position(|language| language.code == current)
         .unwrap_or(0);
+    let system_zone = setup::system_timezone();
     let flow = Rc::new(FirstRun {
         shared: shared.clone(),
         stack,
@@ -124,8 +125,9 @@ pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
             InputSource::defaults_for(LANGUAGES[language].code).contains(&InputSource::Hangul),
         ),
         zones: RefCell::default(),
-        zone: RefCell::default(),
-        system_zone: RefCell::default(),
+        // 바뀐 곳(2026-12-12 맥 VM 시험): timedated를 기다리는 몇 초 동안 시간대가 "—"였다. /etc/localtime으로 바로 보인다
+        zone: RefCell::new(system_zone.clone()),
+        system_zone: RefCell::new(system_zone),
         // 이미 시스템 언어가 그 값이면 다시 쓰지 않는다
         applied_locale: RefCell::new(setup::system_lang()),
         wifi_device: RefCell::default(),
@@ -148,8 +150,11 @@ pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
             return;
         };
         if let Some((zones, current)) = zones {
-            flow.zone.replace(current.clone());
-            flow.system_zone.replace(current);
+            // timedated가 지금 시간대를 알려 주지 못하면 /etc/localtime에서 읽은 것을 그대로 둔다
+            if let Some(current) = current {
+                flow.zone.replace(Some(current.clone()));
+                flow.system_zone.replace(Some(current));
+            }
             flow.zones.replace(zones);
         }
         flow.wifi_device.replace(device);

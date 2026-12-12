@@ -1,4 +1,4 @@
-# buntOS 설계안 v0.8.36
+# buntOS 설계안 v0.8.37
 
 - 상태: 초안 (Draft)
 - 작성일: 2026-10-27
@@ -17,6 +17,7 @@
   - v0.8.31 (2026-12-05): 13장의 ADR-016 행에 3단계(sudo와 관리자 인증의 PAM 모듈 `face/pam/`)를 적었다
   - v0.8.32 (2026-12-05): 5.1절에 포인터가 손가락을 따라가고 손을 떼면 앱에서 빠지는 규칙을 적었다(터치 뒤 눌림이 남고 마우스가 옛 자리를 누르던 것)
   - v0.8.36 (2026-12-12): 4장 표의 로그인 관리자와 `buntd-setup`에 처음 켜기 설정을 적었다: 정규 계정이 없으면 언어와 지역, Wi-Fi, 계정을 차례로 정하고, `buntd-setup`이 정규 계정이 없을 때만 시스템 언어(`localectl`)·시간대(`timedatectl`)·Wi-Fi 시스템 연결(NetworkManager)을 root로 대신한다(로그인 화면 사용자에게 polkit 권한을 더 주지 않는다). 얼굴 등록은 로그인 뒤 그 사용자가 한다
+  - v0.8.37 (2026-12-12): 4장 표의 `buntd-setup`: 시스템 언어는 `localectl` 대신 /etc/locale.conf와 /etc/default/locale을 직접 쓴다. Debian systemd 꾸러미가 localed의 로캘 바꾸기를 root에게도 막아(org.freedesktop.locale1.read-only.conf) 맥 VM에서 처음 켜기가 언어 단계에서 멈췄다
   - v0.8.35 (2026-12-09): 화면 회전을 더했다. 컴포지터 API `SetOutputRotation`(모니터를 시계 방향으로 돌린 각도 0·90·180·270)과 `GetOutputs`의 `rotation`, 화면마다 기억하는 설정(`rotation`), 시스템 설정의 「회전」과 15초 「유지」 확인이다. 덮개를 닫은 채 세션이 뜰 때 입력 장치가 다 붙기 전에 잠그지 않는다(`comp/src/lid.rs`의 SETTLE)
   - v0.8.34 (2026-12-09): 컴포지터가 화면 장치를 여럿 다룬다(`comp/src/udev.rs`). 그리는 GPU는 하나이고, USB 화면 장치(DisplayLink의 EVDI 등)처럼 그리지 못하는 장치에는 주 GPU가 그린 선형 버퍼를 dmabuf로 넘긴다. 출력은 장치와 CRTC로 찾는다(CRTC 번호는 장치마다 따로다). USB 화면 장치는 주 장치로 고르지 않는다
   - v0.8.33 (2026-12-08): 11장에 메뉴를 연 채 화면이 붙거나 빠지면 셸이 눌리지 않던 것을 적었다: gtk4-layer-shell이 레이어 창을 다시 띄울 때 GTK가 메뉴를 창보다 먼저 띄우다 실패하며 입력 잡기를 남겼다. 셸이 그 직전에 메뉴를 닫는다(`shell/src/popups.rs`)
@@ -343,7 +344,7 @@ Phase 2의 종료 조건은 2a~2d다(11장). 2e는 Phase 4·5의 실기기 판�
 | 앱 스토어 | Debian GNOME Software와 Flatpak·deb 플러그인 | 앱을 찾아 설치하고 업데이트한다. Flathub는 이미지가 넣는다. 모든 앱에는 "앱 스토어"로 보인다(5.5절) |
 | 로그인 관리자 | Debian greetd + `bunt-greeter`(Rust, GTK4) | greetd가 VT1에 로그인 화면을 로그인 화면 사용자(`_greetd`)로 띄운다. 로그인 화면은 로그인 화면용 설정(`/etc/buntos/greeter.toml`)의 `bunt-comp` 위에서 셸로 뜨고, 로그인해 셸이 끝나면 컴포지터도 끝난다(`[session] exit-with-shell`). macOS 로그인 창처럼 흐린 배경화면, 시각, 사진, 이름, 암호 칸이 있고, 정규 계정이 없으면 macOS 설정 지원처럼 처음 켜기 설정(언어와 지역, Wi-Fi, 계정)을 보이고 만든 계정으로 바로 로그인한다. 얼굴 등록은 그 계정의 첫 로그인 때 세션이 띄우는 카드(`bunt-settings --first-run-face`)에서 한다. 얼굴 서비스는 부른 사람 자신의 얼굴만 그 사람의 암호를 확인하고 등록하므로 로그인 화면에서 하지 않는다. 로그인은 greetd IPC(PAM)로 하고, 같은 VT에서 사용자 세션을 연다. 부팅 뒤 처음 뜨면 시동음(buntOS 사운드 테마의 system-ready)을 한 번 낸다 |
 | 잠금 화면 `bunt-lock` | Rust, GTK4 + gtk4-layer-shell 1.2 이상의 세션 잠금 API(`greeter/` 크레이트의 둘째 실행 파일) | 컴포지터가 화면을 잠근 뒤 그 사용자로 띄운다. 로그인 화면과 같은 모양(흐린 배경화면, 날짜와 큰 시각, 사진, 별칭, 암호 칸)이고, 암호를 PAM 서비스 `bunt-lock`(`common-auth`)으로 확인한다(5.4절) |
-| `buntd-setup` | Rust, 시스템 버스 서비스 `org.buntos.Setup1`(버스 활성화) | 정규 계정이 없을 때만 관리자 계정을 만든다(useradd, chpasswd). 처음 켜기의 앞 단계도 정규 계정이 없을 때만 받는다: 시스템 언어(목록의 로캘만, `localectl`), 시간대(시간대 데이터베이스에 있는 이름만, `timedatectl`), Wi-Fi(NetworkManager 시스템 연결. 보안 방식은 액세스 포인트의 값으로 정하고, 잇지 못하면 만든 연결을 지운다). 계정을 만들 때 새 홈에 세션 언어·입력 소스·얼굴 카드 표시를 남긴다(심볼릭 링크를 따라가지 않고 그 계정의 것으로). root와 로그인 화면 사용자만 부른다(D-Bus 정책과 서비스가 한 번 더 본다). 시험·개발 VM은 부팅 때 systemd 자격 증명 `buntos.account`로 같은 코드를 거쳐 계정을 미리 만든다 |
+| `buntd-setup` | Rust, 시스템 버스 서비스 `org.buntos.Setup1`(버스 활성화) | 정규 계정이 없을 때만 관리자 계정을 만든다(useradd, chpasswd). 처음 켜기의 앞 단계도 정규 계정이 없을 때만 받는다: 시스템 언어(목록의 로캘만. Debian은 localed의 로캘 바꾸기를 root에게도 막으므로 /etc/locale.conf와 /etc/default/locale에 `LANG=` 한 줄을 직접 쓴다. 한쪽이 다른 쪽을 가리키는 링크면 그대로 둔다), 시간대(시간대 데이터베이스에 있는 이름만, `timedatectl`), Wi-Fi(NetworkManager 시스템 연결. 보안 방식은 액세스 포인트의 값으로 정하고, 잇지 못하면 만든 연결을 지운다). 계정을 만들 때 새 홈에 세션 언어·입력 소스·얼굴 카드 표시를 남긴다(심볼릭 링크를 따라가지 않고 그 계정의 것으로). root와 로그인 화면 사용자만 부른다(D-Bus 정책과 서비스가 한 번 더 본다). 시험·개발 VM은 부팅 때 systemd 자격 증명 `buntos.account`로 같은 코드를 거쳐 계정을 미리 만든다 |
 | 공통 디자인 토큰 | CSS 변수 (`theme/tokens.css`) | 셸과 시스템 설정이 같은 색·모서리·글자 크기·유리 재질을 쓴다. 규칙은 [디자인 스펙](DESIGN-SPEC.md) |
 | 시스템 앱 UI 툴킷 | GTK4 또는 Qt6 중 Phase 1에서 시제품 비교 후 결정 | 선택 기준: (1) AT-SPI 접근성 노출 품질 (AI 계층의 입력이 됨), (2) 한국어 IME 품질, (3) 메모리 사용량 실측 |
 | 화면 키보드 | Rust, GTK4 크레이트 `bunt-keyboard`(`keyboard/`). 셸의 `bunt-osk` 창(overlay 레이어, 키보드 포커스 없음), 로그인 화면, 잠금 화면이 같이 쓴다 | iPadOS 키보드: 두벌식·QWERTY(메뉴 막대의 입력 소스를 따른다), .?123·#+= 쪽, Shift·Caps Lock, 글자 미리 보기. 키는 셸 전용 Wayland 프로토콜 `bunt_osk_v1`(`comp/protocols/bunt-osk-v1.xml`)로 컴포지터에 보내고, 컴포지터가 실제 키보드처럼 입력기의 키보드 잡기로 넣어 fcitx5가 조합한다. 컴포지터는 키보드 포커스를 가진 앱이 글 입력을 켰는지와 사람이 그 칸을 눌렀는지만 같은 프로토콜로 셸에 알린다(글 내용은 보내지 않는다). 단축 줄의 단추도 같은 프로토콜의 `press`로 보낸다("Cut", "Copy", "Paste"). 컴포지터는 단축키 표의 앱 공통 명령이 그곳에서 보낼 키를 보내고, 글 칸마다 내놓을 명령을 `edit_commands`로 셸에 알린다. 지금 칸에서 내놓지 않은 명령과 잠긴 동안의 명령은 버린다. 세션 버스는 같은 사용자의 프로그램이 엿볼 수 있어(BecomeMonitor) 쓰지 않는다. 잠금 화면은 키를 제 창의 암호 칸에 바로 넣는다. AI 에이전트는 보지도 누르지도 못한다(6.3절) |
