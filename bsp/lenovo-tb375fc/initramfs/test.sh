@@ -1023,16 +1023,17 @@ boot_b_is() {
 	[[ $(dd if="$disk" bs=4096 skip="$(part_start "$disk" 10)" count=$(($(stat -c %s "$1") / 4096)) status=none |
 		sha256sum | cut -d' ' -f1) == $(sha256sum <"$1" | cut -d' ' -f1) ]]
 }
-# 초기화 뒤의 부팅: 새 루트(IMG)가 켜지고 맨 위에 남길 것만 있다. $1 이름, $2 새 루트 이름의 무늬
+# 초기화 뒤의 부팅: 새 루트(IMG)가 켜지고 맨 위에 남길 것만 있다. $1 이름, $2 새 루트 이름의 무늬.
+# 바뀐 곳(2026-12-12): 직렬 줄은 \r\n으로 끝나므로(맥 VM) 줄 끝은 [[:space:]]*$로 맞댄다
 fac_after() {
 	bc_boot "$1" ""
 	has "새 루트(이미지의 사본)로 켰다" '^BC root=IMG'
 	has "boot.conf의 default가 새 루트다" "BC conf: default=roots/$2 pending=1[[:space:]]*\$"
-	has "맨 위에는 남길 것만 있다" 'BC top: @home boot\.conf firmware images roots $'
-	has "roots/에는 새 루트만 있다(옛 루트와 .part는 지웠다)" "BC roots: \\. \\.\\. $2 \$"
-	has "images/의 판은 그대로다" "BC images: \\. \\.\\. $fac_img \$"
-	has "새 루트에 펌웨어가 들어갔다" 'BC fw: fw-a\.bin mediatek $'
-	has "옮겨 둔 지금 커널의 모듈은 치웠다" "BC mods: $fac_krel \$"
+	has "맨 위에는 남길 것만 있다" 'BC top: @home boot\.conf firmware images roots[[:space:]]*$'
+	has "roots/에는 새 루트만 있다(옛 루트와 .part는 지웠다)" "BC roots: \\. \\.\\. ${2}[[:space:]]*\$"
+	has "images/의 판은 그대로다" "BC images: \\. \\.\\. ${fac_img}[[:space:]]*\$"
+	has "새 루트에 펌웨어가 들어갔다" 'BC fw: fw-a\.bin mediatek[[:space:]]*$'
+	has "옮겨 둔 지금 커널의 모듈은 치웠다" "BC mods: ${fac_krel}[[:space:]]*\$"
 	has "빈 @home을 /home에 붙였다" 'BC mount: [0-9]+ [0-9]+ [0-9:]+ /@home /home rw'
 	hasnt "옛 홈은 남지 않았다" 'BC marker: '
 	hasnt "패닉이 없다" 'Kernel panic|Attempted to kill init'
@@ -1053,7 +1054,6 @@ else
 	# 전원 키를 3초 넘게 누른다 → 출시용 부트 이미지를 쓰고 다시 켠다. 출시용이라 root의 SSH 키는 옮기지 않는다
 	mk_fac before
 	rec_facts prev_system=2026-12-01 prev_system_home=keep factory=1
-	sed -i '/^export=1$/d' "$work/facts"
 	rec_start fac-menu "buntos.lk_bootmode=2"
 	if wait_for 'bunt-init: recovery: menu \(bootloader\)' 90; then ok "LK 복구 모드에서 메뉴를 띄웠다"; else bad "메뉴를 띄우지 않았다"; fi
 	if screen_is menu-bootloader "$work/facts" 30; then ok "공장 초기화 줄이 있는 메뉴가 preview와 같다"; else bad "화면이 preview와 다르다"; fi
@@ -1067,7 +1067,9 @@ else
 	keys=$!
 	sleep 5
 	touch "$work/keys.stop"
-	wait "$keys" || echo "  (키 보내기가 실패했다: $work/log/fac-menu-keys.log)"
+	# 초기화가 끝나 다시 켜면(-no-reboot라 QEMU가 끝난다) 아직 누르고 있던 QMP 연결이 끊긴다. 여기서는 그것이 정상이고,
+	# 결과는 아래 줄들이 본다
+	wait "$keys" || true
 	if wait_for 'bunt-init: recovery: rebooting' 120; then ok "초기화하고 다시 켠다"; else bad "다시 켜지 않았다"; fi
 	stop
 	if boot_b_is "$work/fac-boot-release.img"; then ok "boot_b에 그 판의 출시용 부트 이미지를 썼다"; else bad "boot_b가 그 판의 출시용 부트 이미지가 아니다"; fi
