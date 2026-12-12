@@ -412,7 +412,9 @@ boot_choice() {
 			if [ -n "$bc_changed" ] && ! bootconf_write "$top/boot.conf"; then
 				fail "boot.conf: could not write it; this boot is not counted"
 			fi
-			say "boot.conf: default=$bc_default${bc_try:+ try=$bc_try ($bc_tries tries left)} pending=$bc_pending:" \
+			# 바뀐 곳(2026-12-12): 한 번 켜 보기(trial)인지도 적는다
+			say "boot.conf: default=$bc_default${bc_try:+ try=$bc_try ($bc_tries tries left${bc_trial:+, trial})}" \
+				"pending=$bc_pending:" \
 				"$bc_kind $bc_choice"
 			printf 'kind=%s\nroot=%s\n' "$bc_kind" "$bc_choice" >/run/buntos/boot-choice
 			if [ "$bc_kind" = recovery ]; then

@@ -114,7 +114,8 @@ do_try() {
 	bootconf_name_ok "$bc_default" || die "boot.conf has no usable default"
 	[ "$sub" != "$bc_default" ] || die "$sub is the default already"
 	bootconf_is_subvol "$top" "$sub" || die "$sub is not a subvolume at the top"
-	bc_try=$sub bc_tries=$n
+	# 바뀐 곳(2026-12-12): 한 번 켜 보기(buntos-factory try)가 남긴 trial을 지운다. 이 try는 잘 켜지면 default가 된다
+	bc_try=$sub bc_tries=$n bc_trial=''
 	bootconf_num_ok "$bc_pending" || bc_pending=0
 	bootconf_write "$conf" || die "could not write boot.conf"
 	echo "boot.conf: try=$sub for $n boots. It becomes the default when its login screen comes up;" \
