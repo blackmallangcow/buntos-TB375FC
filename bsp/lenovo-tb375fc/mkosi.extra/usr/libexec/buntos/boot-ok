@@ -7,7 +7,8 @@
 #   boot-ok --check   로그인 화면(greetd)이 뜨고 20초 동안 그대로인지 본다. 5분 안에 안 되면 실패해, 이 시동은 잘 된 것으로
 #                     적히지 않는다(다음 켜기에서 initramfs가 실패로 센다)
 #   boot-ok           initramfs가 남긴 /run/buntos/boot-choice를 읽어, try로 켰으면 그 루트를 default로 올리고, default로
-#                     켰으면 pending을 0으로 되돌린다. 지금 붙은 루트가 boot-choice의 루트와 다르면 아무것도 적지 않는다
+#                     켰으면 pending을 0으로 되돌린다. 지금 붙은 루트가 boot-choice의 루트와 다르면 아무것도 적지 않는다.
+#                     boot.conf에 trial=1이 있으면 try를 올리지 않고 지우기만 한다(바뀐 곳 2026-12-12, buntos-factory try)
 # boot.conf가 없는 기기(boot-choice의 kind=legacy)에서는 아무것도 하지 않는다.
 set -u
 # shellcheck source-path=SCRIPTDIR source=../../lib/buntos/bootconf.sh
@@ -37,7 +38,7 @@ check() {
 }
 
 bless() {
-	local kind root dev fsroot top rc=0
+	local kind root dev fsroot top rc=0 trial
 	kind=$(sed -n 's/^kind=//p' "$choice" 2>/dev/null)
 	root=$(sed -n 's/^root=//p' "$choice" 2>/dev/null)
 	case $kind in
@@ -66,15 +67,18 @@ bless() {
 	fi
 	if ! bootconf_read "$top/boot.conf"; then
 		say "boot.conf is gone; nothing to mark"
-	elif bootconf_bless "$root" "$kind"; then
-		if bootconf_write "$top/boot.conf"; then
-			say "$root came up ($kind); default=$bc_default"
-		else
+	else
+		trial=${bc_trial:-}
+		if ! bootconf_bless "$root" "$kind"; then
+			say "already marked, or boot.conf changed since boot; leaving it"
+		elif ! bootconf_write "$top/boot.conf"; then
 			say "could not write boot.conf"
 			rc=1
+		elif [ "$kind" = try ] && [ "$trial" = 1 ]; then
+			say "$root came up (a one-time try); default stays $bc_default"
+		else
+			say "$root came up ($kind); default=$bc_default"
 		fi
-	else
-		say "already marked, or boot.conf changed since boot; leaving it"
 	fi
 	umount "$top" || umount -l "$top"
 	rmdir "$top"

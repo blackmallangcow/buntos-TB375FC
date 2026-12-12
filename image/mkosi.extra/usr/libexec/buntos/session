@@ -5,9 +5,15 @@
 # buntOS 그래픽 세션을 시작한다. 로그인 화면(bunt-greeter)이 암호를 확인하면 greetd가 그 사용자의
 # 세션으로 실행한다. 세션(컴포지터)이 끝나면 로그인 화면이 다시 뜬다.
 
-# 표시 언어. 시스템 설정이 고른 언어를 ~/.config/environment.d/에 적는다 (기본은 한국어)
+# 표시 언어. 처음 켜기와 시스템 설정이 고른 언어를 ~/.config/environment.d/에 적는다.
+# 바뀐 곳(2026-12-12 사용자 요청): 고른 적이 없는 계정(나중에 만든 계정)은 한국어 대신 시스템 언어(처음 켜기에서 고른 언어)를,
+# 그것도 정하지 않았으면(C) 영어를 쓴다. 로그인 화면(greeter-session)과 같은 규칙이다
 LANG=$(cat "${XDG_CONFIG_HOME:-$HOME/.config}"/environment.d/*.conf 2>/dev/null | sed -n 's/^LANG=//p' | tail -n 1)
-export LANG="${LANG:-ko_KR.UTF-8}"
+[ -n "$LANG" ] || LANG=$(sed -n 's/^LANG=//p' /etc/locale.conf /etc/default/locale 2>/dev/null | tr -d '"' | tail -n 1)
+case "$LANG" in
+"" | C | C.* | POSIX) LANG=en_US.UTF-8 ;;
+esac
+export LANG
 export XDG_SESSION_TYPE=wayland
 # 앞이 우선인 목록. 뒤의 GNOME은 Chromium·Electron 앱이 비밀 저장소로 GNOME 키링을 고르게 한다
 # (모르는 데스크톱이면 평문에 저장한다). 자세한 것은 greeter/src/main.rs의 SESSION_ENV

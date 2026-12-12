@@ -193,14 +193,24 @@ button.greeter-power:hover {
   text-shadow: var(--on-wallpaper-shadow);
 }
 
-/* 계정 만들기: 흐린 배경화면 가운데의 밝은 카드 (macOS 설정 지원) */
+/* 처음 켜기 설정: 흐린 배경화면 가운데의 밝은 카드와 그 아래 단계 점 (macOS 설정 지원, 시안 캔버스 "처음 켜기").
+ * 바뀐 곳: 계정 만들기 카드 하나에서 언어와 지역, Wi-Fi 단계가 더해져 터치로 누르기 쉬운 크기(단추 44px, 칸 40px,
+ * 글자 15px, 제목 26px)로 키웠다 */
+/* 둘레 여백(32px)은 first_run.rs의 card_box가 준다. 카드 너비에 여백이 들지 않게 하려고 */
 .setup-card {
-  margin: 32px;
-  padding: 32px 40px 24px;
+  padding: 36px 44px 28px;
   border-radius: var(--radius-xl);
   background: var(--content-bg);
   box-shadow: var(--shadow-panel);
   color: var(--label);
+  font-size: var(--text-title3);
+}
+
+/* 바뀐 곳(2026-12-12 기기에서 켜 보며 찾음): 简体中文은 한자가 없는 Pretendard 대신 Noto Sans CJK SC로 그리는데, 그
+ * 글꼴의 줄 높이(글자 크기의 약 1.45배)가 Pretendard(약 1.19배)보다 커서 그 언어를 고르면 카드가 10px쯤 커지고
+ * 위아래 여백이 달라졌다. 줄 높이를 글꼴이 아니라 글자 크기에 묶어(길이 값) 어느 언어든 카드 크기가 같다 */
+.setup-card label {
+  line-height: 1.2em;
 }
 
 .setup-badge {
@@ -209,8 +219,17 @@ button.greeter-power:hover {
   color: var(--accent-fg);
 }
 
+.setup-badge.setup-badge-language {
+  background-image: linear-gradient(to bottom, color-mix(in srgb, var(--indigo) 75%, white), var(--indigo));
+}
+
+.setup-badge.setup-badge-wifi {
+  background-image: linear-gradient(to bottom, color-mix(in srgb, var(--blue) 75%, white), var(--blue));
+}
+
 .setup-title {
-  font-size: var(--text-title1);
+  margin-top: 4px;
+  font-size: var(--text-large-title);
   font-weight: 700;
 }
 
@@ -218,18 +237,110 @@ button.greeter-power:hover {
   color: var(--label-secondary);
 }
 
+/* 목록 위의 작은 제목 (표시 언어) */
+.setup-section {
+  padding-left: 4px;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--label-secondary);
+}
+
+/* 언어·Wi-Fi 목록: 회색 바탕 안에서 고른 줄만 파랗다 */
+list.setup-list {
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--group-bg);
+}
+
+list.setup-list > row {
+  padding: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  outline-offset: -2px;
+}
+
+list.setup-list > row:hover {
+  background: var(--group-bg);
+}
+
+.setup-language {
+  min-height: 52px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  font-size: 16px;
+}
+
+.setup-network {
+  min-height: 48px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+}
+
+.setup-language.picked,
+.setup-network.picked {
+  background: var(--selection);
+  color: var(--accent-fg);
+}
+
+.setup-network.picked .setup-value {
+  color: var(--accent-fg);
+}
+
+.setup-network-password {
+  padding: 10px 14px 12px;
+}
+
+/* 시간대·입력 소스: 이름과 값이 한 줄인 행, 행 사이에 선 */
+list.setup-settings {
+  padding: 0 16px;
+}
+
+list.setup-settings > row {
+  border-radius: 0;
+}
+
+list.setup-settings > row:hover {
+  background: none;
+}
+
+list.setup-settings > row:not(:last-child) {
+  border-bottom: 1px solid var(--separator);
+}
+
+.setup-setting {
+  min-height: 48px;
+}
+
+.setup-value {
+  color: var(--label-secondary);
+}
+
+/* 행 안의 고르는 단추는 글자만 보인다 (시간대, 입력 소스) */
+.setup-setting dropdown > button,
+.setup-setting menubutton > button {
+  min-height: 36px;
+  padding: 0 8px;
+  background: none;
+  color: var(--label-secondary);
+}
+
+.setup-setting dropdown > button:hover,
+.setup-setting menubutton > button:hover {
+  background-color: var(--control-bg);
+}
+
 .setup-form {
-  padding: 16px 20px;
+  padding: 18px 20px;
   border-radius: var(--radius-md);
   background: var(--group-bg);
 }
 
 .setup-label {
-  min-width: 76px;
+  min-width: 84px;
 }
 
 .setup-hint {
-  font-size: var(--text-footnote);
+  font-size: var(--text-callout);
   color: var(--label-secondary);
 }
 
@@ -243,8 +354,8 @@ button.greeter-power:hover {
 }
 
 .setup-card entry {
-  min-height: 26px;
-  padding: 0 8px;
+  min-height: 40px;
+  padding: 0 12px;
   border: none;
   border-radius: var(--radius-sm);
   background: var(--content-bg);
@@ -261,8 +372,8 @@ button.greeter-power:hover {
 }
 
 .setup-card button {
-  min-height: 26px;
-  padding: 2px 18px;
+  min-height: 40px;
+  padding: 0 18px;
   border: none;
   border-radius: var(--radius-sm);
   background-image: none;
@@ -271,13 +382,58 @@ button.greeter-power:hover {
   color: var(--label);
 }
 
+/* 카드 맨 아래의 단추 줄 */
+.setup-actions > button {
+  min-height: 44px;
+  padding: 0 22px;
+  border-radius: var(--radius-md);
+  font-size: 16px;
+}
+
 .setup-card button.suggested-action {
   background-color: var(--accent);
   color: var(--accent-fg);
+  font-weight: 600;
+}
+
+/* 시안의 최소 너비 120px에서 좌우 여백을 뺀 값 */
+.setup-actions > button.suggested-action {
+  min-width: 76px;
+}
+
+/* 글자만 있는 단추 (뒤로) */
+.setup-card button.setup-link {
+  padding: 0 8px;
+  background: none;
+  color: var(--accent);
 }
 
 .setup-card button:disabled {
   opacity: 0.5;
+}
+
+/* 아직 누를 수 없는 [계속]은 회색이다 (시안) */
+.setup-card button.suggested-action:disabled {
+  background-color: var(--control-bg);
+  color: var(--label-tertiary);
+  opacity: 1;
+}
+
+/* 단계 점 */
+.setup-dot {
+  border-radius: var(--radius-capsule);
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.setup-dot.current {
+  background: var(--on-wallpaper);
+}
+
+/* 간체 중국어: 한자를 중국 글자 모양(SC)으로 그린다. Pretendard에는 한자가 없어 그대로 두면 한국어 로캘의 기본 한자
+ * 글꼴(KR 모양)로 물러난다. 언어 목록의 그 줄과, 그 언어를 고른 창 전체(main.rs의 lang-<코드>)에 쓴다 */
+.setup-lang-zh-hans,
+window.greeter.lang-zh-hans {
+  font-family: "Pretendard", "Noto Sans CJK SC", sans-serif;
 }
 
 /* 잠금 화면의 얼굴 인식 (greeter/src/lock/face.rs): 암호 칸 아래의 기호와 안내. 기호는 바탕화면 위의 흰색이고,

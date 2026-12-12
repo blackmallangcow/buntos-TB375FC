@@ -8,6 +8,9 @@
 # - misc와 boot_a·boot_b는 보통 파일로, USB 가젯은 아무것도 하지 않는 대역으로 바꾼다. 파일 서버는 127.0.0.1에서 듣는다
 # - 경우마다 디스크를 새로 만든다: 루트 서브볼륨 buntos-full(dpkg 상태, /home, 모듈 둘, 이전 커널, 계정 파일), apt-guard 스냅숏 둘,
 #   pending=3인 boot.conf. 계정 파일은 스냅숏 뒤에 암호를 바꾸고 계정 new를 더한 꼴이다(2026-12-12, 설계안 4.1a절의 계정 옮기기)
+# - 바뀐 곳(2026-12-12, 설계안 4.1b절): 공장 초기화(factory). 맨 위에 images/<판>, firmware/, 지울 것들(홈, 옛 루트와 그 안의
+#   서브볼륨, 읽기 전용 사본, 옛 평평한 트리, 지난 초기화의 루트)을 두고, 보임·감춤 조건, 출시용·개발용, 같은 커널, 부트 이미지
+#   쓰기 실패와 되돌리기, 차례마다 끊은 뒤 이어 하기, 손상된 표시 파일을 본다
 # 화면과 키, initramfs의 /init과의 연결은 test.sh(QEMU)가 본다.
 # 사용법: recovery-action-test.sh [--bin buntos-recovery 경로]   (기본: 저장소의 target/debug/buntos-recovery)
 # shellcheck disable=SC2016,SC2034 # check의 조건은 작은따옴표 글을 eval로 풀고, out·err·file·page는 그 안에서 읽는다
@@ -29,6 +32,10 @@ for tool in mkfs.btrfs btrfs losetup python3 curl tar; do
 	command -v "$tool" >/dev/null || { echo "$tool이 없다" >&2; exit 1; }
 done
 [[ -x $bin ]] || { echo "$bin이 없다. cargo build -p buntos-recovery" >&2; exit 1; }
+# 바뀐 곳(2026-12-12): 소스보다 오래된 빌드면 멈춘다. 맥 빌드 VM에서 12-10의 옛 바이너리로 돌아 PR 29의 새 명령이 없어
+# 실패한 줄이 코드 문제처럼 보였다
+stale=$(find "$repo/recovery/src" "$repo/recovery/fonts" "$repo/recovery/Cargo.toml" -type f -newer "$bin" -print -quit)
+[[ -z $stale ]] || { echo "$bin이 소스보다 오래됐다($stale). cargo build -p buntos-recovery" >&2; exit 1; }
 
 work=$(mktemp -d)
 loop=''
@@ -39,6 +46,7 @@ cleanup() {
 		grep -q " $m " /proc/mounts && umount -l "$m"
 	done
 	[[ -n $loop ]] && losetup -d "$loop"
+	[[ -n ${loop2:-} ]] && losetup -d "$loop2"
 	rm -rf "$work"
 }
 trap cleanup EXIT
@@ -159,14 +167,15 @@ on_top() {
 # 바뀐 곳(2026-12-11): 복구의 커널 판을 경우마다 바꿀 수 있게 했다(buntos-bootimg와 이은 경우). 기본은 375
 act_release=7.2.12-tb375fc-375
 
-# 동작 하나. out, err, rc에 담는다
+# 동작 하나. out, err, rc에 담는다. boot_dev를 주면 boot_b 대신 그 장치를 쓴다(공장 초기화의 쓰기 실패 경우)
+boot_dev=''
 act() {
 	set +e
 	# shellcheck disable=SC2086 # $shell은 "busybox sh"처럼 낱말 둘일 수 있다
 	out=$(env BUNTOS_RECOVERY_RUN="$work/run" BUNTOS_RECOVERY_BIN="$bin" BUNTOS_RECOVERY_GADGET="$work/gadget" \
 		BUNTOS_RECOVERY_CMDLINE="$work/cmdline" BUNTOS_RECOVERY_BOOTCONF="$lib" BUNTOS_RECOVERY_KMSG=/dev/null \
 		BUNTOS_RECOVERY_ACCOUNTS="$accounts_lib" \
-		BUNTOS_RECOVERY_MISC="$work/misc" BUNTOS_RECOVERY_BOOT="$work/boot_b" BUNTOS_RECOVERY_BOOT_A="$work/boot_a" \
+		BUNTOS_RECOVERY_MISC="$work/misc" BUNTOS_RECOVERY_BOOT="${boot_dev:-$work/boot_b}" BUNTOS_RECOVERY_BOOT_A="$work/boot_a" \
 		BUNTOS_RECOVERY_LISTEN="127.0.0.1:$port" BUNTOS_RECOVERY_RELEASE="$act_release" \
 		BUNTOS_RECOVERY_PATH="$path" $shell "$action" "$@" 2>"$work/err")
 	rc=$?
@@ -204,12 +213,105 @@ printf '#!/bin/sh\nexit 0\n' >"$work/gadget"
 chmod +x "$work/gadget"
 echo 'console=tty0 root=PARTLABEL=buntos rootflags=subvol=buntos-full rootfstype=btrfs rw androidboot.slot_suffix=_b' \
 	>"$work/cmdline"
+# 바뀐 곳(2026-12-12): 공장 초기화는 프로필에 따라 부트 이미지와 SSH 키 옮기기가 다르다
+cp "$work/cmdline" "$work/cmdline.release"
+sed 's/$/ buntos.profile=dev/' "$work/cmdline.release" >"$work/cmdline.dev"
 
 # busybox 애플릿만 보이는 PATH: mount, umount, stat, date, dd, head, sha256sum, setsid 등이 initramfs와 같다
 mkdir -p "$work/bb"
 if command -v busybox >/dev/null; then
 	for a in $(busybox --list); do ln -sf "$(command -v busybox)" "$work/bb/$a"; done
 fi
+
+# --- 공장 초기화 (설계안 4.1b절, 2026-12-12) ---------------------------------------------------------------------
+# 맨 위에 images/<판>(읽기 전용, 커널 376의 모듈과 두 프로필의 부트 이미지), firmware/, 그리고 지워야 할 것들(홈, 옛 루트와
+# 그 안의 서브볼륨, 읽기 전용 사본, 옛 평평한 트리와 그 안의 서브볼륨, 지난 초기화의 루트, 읽기 전용 서브볼륨 안의
+# 서브볼륨, 맨 위 파일)을 둔다. 지금 커널은 375다(fresh)
+fimg=20261213-4f7f90f
+fkrel=7.2.12-tb375fc-376
+head -c 300000 /dev/urandom >"$work/fdev.img"
+head -c 300000 /dev/urandom >"$work/frel.img"
+ffresh() {
+	local t=$work/top i
+	fresh
+	mount -t btrfs -o subvolid=5 "$loop" "$t"
+	mkdir -p "$t/images"
+	btrfs -q subvolume create "$t/images/$fimg"
+	i=$t/images/$fimg
+	mkdir -p "$i/usr/lib/buntos/boot/$fkrel" "$i/usr/lib/modules/$fkrel" "$i/home" "$i/etc" "$i/root"
+	echo image >"$i/marker"
+	printf 'version=%s\ncommit=4f7f90f\nkernel=%s\n' "$fimg" "$fkrel" >"$i/usr/lib/buntos/image.info"
+	echo mod >"$i/usr/lib/modules/$fkrel/modules.dep"
+	cp "$work/fdev.img" "$i/usr/lib/buntos/boot/$fkrel/boot-dev.img"
+	cp "$work/frel.img" "$i/usr/lib/buntos/boot/$fkrel/boot-release.img"
+	printf 'root:x:0:0:root:/root:/bin/bash\n' >"$i/etc/passwd"
+	btrfs property set -ts "$i" ro true
+	btrfs -q subvolume create "$t/images/20261201-old"
+	btrfs property set -ts "$t/images/20261201-old" ro true
+	btrfs -q subvolume create "$t/images/.incoming"
+	mkdir -p "$t/firmware/files/mediatek"
+	echo fw >"$t/firmware/files/mediatek/WIFI_RAM_CODE_soc7_0.bin"
+	(cd "$t/firmware/files" && find . -type f -exec sha256sum {} +) >"$t/firmware/SHA256SUMS"
+	btrfs -q subvolume create "$t/@home"
+	mkdir -p "$t/@home/user"
+	echo secret >"$t/@home/user/secret.txt"
+	btrfs -q subvolume create "$t/buntos-full-before-20261209b"
+	btrfs -q subvolume create "$t/buntos-full-before-20261209b/swap"
+	btrfs -q subvolume snapshot -r "$t/buntos-full" "$t/img-20261209-snap"
+	mkdir -p "$t/usr/share/doc" "$t/var/lib"
+	echo flat >"$t/usr/share/doc/x"
+	btrfs -q subvolume create "$t/var/lib/machines"
+	mkdir -p "$t/roots"
+	btrfs -q subvolume create "$t/roots/20261101-old-20261101-000000"
+	echo list >"$t/home-move.list"
+	btrfs -q subvolume create "$t/rosub"
+	btrfs -q subvolume create "$t/rosub/inner"
+	btrfs property set -ts "$t/rosub" ro true
+	mkdir -p "$t/buntos-full/root/.ssh"
+	echo 'ssh-ed25519 AAAA test' >"$t/buntos-full/root/.ssh/authorized_keys"
+	umount "$t"
+	cp "$work/boot_b" "$work/boot_b.before"
+	cp "$work/cmdline.release" "$work/cmdline"
+	act_release=7.2.12-tb375fc-375
+}
+# 이미지를 잠깐 쓸 수 있게 하고 명령을 돌린 뒤 다시 읽기 전용으로(probe·factory 거부 경우)
+img_edit() {
+	on_top "btrfs property set -ts images/$fimg ro false && (cd images/$fimg && $1) && btrfs property set -ts images/$fimg ro true"
+}
+# 이름 차례로 본 맨 위(한 줄)
+top_list() { on_top 'ls -A | LC_ALL=C sort | tr "\n" " "'; }
+new_root() { on_top 'sed -n "s/^default=//p" boot.conf'; }
+# $1 명령을 $2번째 부를 때 실패하는 buntos-recovery 대역
+failbin() {
+	rm -f "$work/failcount"
+	printf '#!/bin/sh\nif [ "$1" = %s ]; then\n\tn=$(($(cat %s 2>/dev/null || echo 0) + 1))\n\techo $n >%s\n\t[ $n = %s ] && { echo "%s: fake failure" >&2; exit 1; }\nfi\nexec %s "$@"\n' \
+		"$1" "$work/failcount" "$work/failcount" "$2" "$1" "$realbin" >"$work/failbin"
+	chmod +x "$work/failbin"
+	bin=$work/failbin
+}
+realbin=$bin
+want_top="@home boot.conf firmware images roots "
+
+# 끝난 초기화의 모습. $1 경우 이름, $2 boot_b가 될 이미지(check의 조건 안에서는 $2가 조건 글이라 변수로 받는다)
+factory_done() {
+	local root want_boot=$2
+	root=$(new_root)
+	check "factory($1): 다시 켠다" '[ $rc = 0 ] && printf "%s\n" "$out" | grep -qx next=reboot && printf "%s\n" "$out" | grep -qx changed=1'
+	check "factory($1): boot.conf는 새 루트 roots/$fimg-<시각>, pending 0, try 없음" \
+		'case $root in roots/$fimg-[0-9]*) true ;; *) false ;; esac && on_top "grep -qx pending=0 boot.conf && ! grep -q ^try boot.conf"'
+	check "factory($1): 맨 위에는 남길 것만 있다" '[ "$(top_list)" = "$want_top" ]'
+	check "factory($1): images에는 그 판만, roots에는 새 루트만" \
+		'[ "$(on_top "ls -A images")" = "$fimg" ] && [ "$(on_top "ls -A roots")" = "${root#roots/}" ]'
+	check "factory($1): @home은 비운 서브볼륨이다" 'on_top "[ \$(stat -c %i @home) = 256 ] && [ -z \"\$(ls -A @home)\" ]"'
+	check "factory($1): 새 루트는 이미지에서 온 쓸 수 있는 서브볼륨이다" \
+		'on_top "[ \$(stat -c %i $root) = 256 ] && [ \$(btrfs property get -ts $root ro) = ro=false ] && grep -qx image $root/marker && ! grep -q ^user: $root/etc/passwd"'
+	check "factory($1): 펌웨어가 새 루트에 들어갔다" \
+		'on_top "cmp -s firmware/files/mediatek/WIFI_RAM_CODE_soc7_0.bin $root/usr/lib/firmware/mediatek/WIFI_RAM_CODE_soc7_0.bin"'
+	check "factory($1): boot_b는 이미지의 $1 부트 이미지다" 'cmp -s -n 300000 "$work/boot_b" "$want_boot"'
+	check "factory($1): 옮겨 둔 지금 커널(375)의 모듈은 치웠고 이미지 커널(376)의 것은 있다" \
+		'on_top "[ ! -e $root/usr/lib/modules/7.2.12-tb375fc-375 ] && [ -f $root/usr/lib/modules/$fkrel/modules.dep ]"'
+	check "factory($1): 표시 파일이 남지 않는다" 'on_top "! ls -d factory.* 2>/dev/null"'
+}
 
 runs=()
 command -v busybox >/dev/null && runs+=("busybox sh|$work/bb:/usr/sbin:/usr/bin:/sbin:/bin")
@@ -537,8 +639,105 @@ EOF
 	check "terminal: 붙으면 셸이 답한다" 'printf "%s\n" "$term" | grep -qx "answer 1"'
 	check "terminal: 환경 파일을 한 번만 읽는다" 'printf "%s\n" "$term" | grep -qx "profiles 1"'
 	check "terminal-stop: 셸을 닫는다" 'printf "%s\n" "$term" | grep -qx "after 0"'
+	# --- 공장 초기화 ---
+	ffresh
+	act probe
+	check "probe: 이미지와 펌웨어가 있으면 공장 초기화를 보인다" 'printf "%s\n" "$out" | grep -qx factory=1'
+	for spoil in 'rm -r firmware' "btrfs property set -ts images/$fimg ro false" \
+		'img_edit "rm usr/lib/buntos/boot/'"$fkrel"'/boot-release.img"' 'img_edit "rm -r usr/lib/modules/'"$fkrel"'"' \
+		'img_edit "echo kernel=../x >usr/lib/buntos/image.info"' 'echo bad >firmware/files/mediatek/WIFI_RAM_CODE_soc7_0.bin'; do
+		ffresh
+		case $spoil in img_edit*) eval "$spoil" ;; *) on_top "$spoil" ;; esac
+		act probe
+		check "probe: 쓸 수 없으면($spoil) 공장 초기화를 감춘다" '! printf "%s\n" "$out" | grep -q factory'
+		act factory
+		check "factory: 그때($spoil) 실패하고 아무것도 바꾸지 않는다" \
+			'[ $rc != 0 ] && ! printf "%s\n" "$out" | grep -qx changed=1 && on_top "grep -qx v2 buntos-full/marker && ! ls -d factory.* 2>/dev/null && grep -qx default=buntos-full boot.conf && [ -f @home/user/secret.txt ]"'
+	done
+	ffresh
+	on_top 'rm -r firmware'
 	act factory
-	check "factory는 아직 없다" '[ $rc != 0 ] && [[ $err == "factory reset needs the images/ layout"* ]]'
+	check "factory: 펌웨어가 없을 때의 까닭" '[ "$err" = "no usable firmware/ for the new system (buntos-factory firmware)" ]'
+
+	# 출시용: 지금 커널(375)과 이미지 커널(376)이 달라 부트 이미지를 바꾼다. SSH 키는 옮기지 않는다.
+	# 바뀐 곳(2026-12-12): 이 이미지에는 /home이 없다. @home을 붙일 자리를 새 루트에 만들어야 켜진다
+	ffresh
+	img_edit "rmdir home"
+	act factory
+	factory_done release "$work/frel.img"
+	check "factory(release): 이미지에 없던 /home을 새 루트에 만든다" 'on_top "[ -d $(new_root)/home ] && [ ! -e images/$fimg/home ]"'
+	check "factory(release): SSH 키를 옮기지 않는다" 'on_top "[ ! -e $(new_root)/root/.ssh/authorized_keys ]"'
+	check "factory: misc의 boot-recovery를 지운다" '[ "$(misc_state "$work/misc")" = "b -" ]'
+	act probe
+	check "초기화 뒤 probe는 그 이미지로 또 초기화할 수 있다고 본다" 'printf "%s\n" "$out" | grep -qx factory=1'
+
+	# 개발용: 개발용 부트 이미지, root의 SSH 공개 키를 옮긴다
+	ffresh
+	cp "$work/cmdline.dev" "$work/cmdline"
+	act factory
+	factory_done dev "$work/fdev.img"
+	check "factory(dev): root의 SSH 공개 키를 옮긴다(0600)" \
+		'on_top "grep -qx \"ssh-ed25519 AAAA test\" $(new_root)/root/.ssh/authorized_keys && [ \$(stat -c %a $(new_root)/root/.ssh/authorized_keys) = 600 ]"'
+	cp "$work/cmdline.release" "$work/cmdline"
+
+	# 지금 커널이 이미지 커널이고 boot_b도 같으면 부트 이미지를 쓰지 않는다
+	ffresh
+	act_release=$fkrel
+	{ cat "$work/frel.img"; head -c 748576 /dev/urandom; } >"$work/boot_b"
+	cp "$work/boot_b" "$work/boot_b.before"
+	act factory
+	check "factory(같은 커널): 다시 켠다" '[ $rc = 0 ] && printf "%s\n" "$out" | grep -qx next=reboot'
+	check "factory(같은 커널): boot_b를 건드리지 않는다" 'cmp -s "$work/boot_b" "$work/boot_b.before"'
+	act_release=7.2.12-tb375fc-375
+
+	# 부트 이미지를 다 쓰지 못하면(장치가 작다) 원래 것을 되쓰고 지금 커널(375)과 그 모듈로 켜지게 둔다
+	ffresh
+	head -c 204800 /dev/urandom >"$work/small.img"
+	cp "$work/small.img" "$work/small.before"
+	loop2=$(losetup -f --show "$work/small.img")
+	boot_dev=$loop2
+	act factory
+	boot_dev=''
+	check "factory(쓰기 실패): 초기화는 끝낸다" '[ $rc = 0 ] && printf "%s\n" "$out" | grep -qx next=reboot && [ "$(top_list)" = "$want_top" ]'
+	check "factory(쓰기 실패): boot_b는 원래 것으로 되돌린다" 'cmp -s "$loop2" "$work/small.before"'
+	check "factory(쓰기 실패): 새 루트에 지금 커널(375)의 모듈이 남는다" \
+		'on_top "[ -d $(new_root)/usr/lib/modules/7.2.12-tb375fc-375 ] && ! ls -d factory.* 2>/dev/null"'
+	losetup -d "$loop2"
+	loop2=''
+
+	# 중간에 꺼져도(실패해도) 같은 값으로 마저 한다: 루트 만들기, 지우기, @home 만들기에서 한 번씩 멈춘다
+	for stop in 'snapshot 1' 'purge 3' 'subvol-create 1'; do
+		ffresh
+		failbin "${stop% *}" "${stop#* }"
+		act factory
+		bin=$realbin
+		check "factory($stop에서 멈춤): 실패로 끝나고 표시 파일이 남는다" \
+			'[ $rc != 0 ] && printf "%s\n" "$out" | grep -qx changed=1 && on_top "[ -f factory.pending ]"'
+		first=$(on_top 'sed -n "s/^root=//p" factory.pending' || true)
+		act factory
+		factory_done "release, $stop 뒤 이어 하기" "$work/frel.img"
+		check "factory($stop 뒤 이어 하기): 처음 정한 루트 이름을 쓴다" '[ "$(new_root)" = "$first" ]'
+	done
+	# fstrim을 장치가 몰라도 끝낸다
+	ffresh
+	failbin trim 1
+	act factory
+	bin=$realbin
+	check "factory: fstrim이 실패해도 끝낸다" '[ $rc = 0 ] && [ "$(top_list)" = "$want_top" ]'
+	# 지우기가 끝난 뒤 부트 이미지만 남았으면 그것만 한다
+	ffresh
+	act factory
+	cp "$work/boot_b.before" "$work/boot_b"
+	on_top 'printf "image=%s\nroot=%s\nprofile=release\nrelease=7.2.12-tb375fc-375\n" '"$fimg"' "$(sed -n "s/^default=//p" boot.conf)" >factory.kernel'
+	act factory
+	check "factory(부트 이미지만 남음): 그것만 하고 다시 켠다" \
+		'[ $rc = 0 ] && cmp -s -n 300000 "$work/boot_b" "$work/frel.img" && [ "$(on_top "ls -A roots | wc -l")" = 1 ] && on_top "! ls -d factory.* 2>/dev/null"'
+	# 망가진 표시 파일은 따로 두고 멈춘다(켤 때마다 되풀이하지 않는다)
+	ffresh
+	on_top 'printf "image=%s\nroot=../x\nprofile=release\nrelease=7.2.12-tb375fc-375\n" '"$fimg"' >factory.pending'
+	act factory
+	check "factory: 망가진 factory.pending은 .bad로 두고 실패한다" \
+		'[ $rc != 0 ] && [ "$err" = "factory.pending is not usable (kept as factory.pending.bad)" ] && on_top "[ -f factory.pending.bad ] && [ ! -e factory.pending ] && grep -qx v2 buntos-full/marker"'
 	act bogus
 	check "모르는 일은 사용법" '[ $rc != 0 ] && [[ $err == usage:* ]]'
 done

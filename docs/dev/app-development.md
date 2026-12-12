@@ -24,7 +24,7 @@ buntOS에서 잘 도는 앱을 만들 때 알아 둘 것을 모았다. buntOS는
 - **아키텍처**: 데스크톱 라인은 x86-64와 arm64, 태블릿(Lenovo TB375FC 등)은 arm64다.
 - **세션 환경**:
   - `XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=buntOS:GNOME`. 뒤의 GNOME은 Chromium·Electron 앱이 비밀 저장소로 GNOME 키링을 고르게 하려는 것이다.
-  - 표시 언어의 기본은 `ko_KR.UTF-8`이고 시스템 설정에서 바꾼다. 커서 테마는 Adwaita, 크기 24다.
+  - 표시 언어는 처음 켜기에서 고른 시스템 언어(English, 한국어, 简体中文)이고, 정하지 않았으면 `en_US.UTF-8`이다. 계정마다 시스템 설정에서 바꾼다. 커서 테마는 Adwaita, 크기 24다.
   - 입력기 환경 변수(`GTK_IM_MODULE`, `QT_IM_MODULE`)는 두지 않는다. 글 입력은 Wayland의 text-input-v3로 한다(6장).
 - **기본 앱**: Firefox ESR, GNOME 앱(파일, 텍스트 편집기, 계산기, 이미지 보기, 문서 보기 등), 터미널 foot.
 
@@ -237,7 +237,7 @@ buntOS에는 AI가 사람과 한 컴퓨터를 함께 쓰는 계층이 있다([�
 
 ## 14. 다국어
 
-- 표시 언어의 기본은 한국어(`ko_KR.UTF-8`)이고 영어(`en_US.UTF-8`)도 들어 있다. 앱의 문자열을 한국어로 번역하고 `.desktop`에 `Name[ko]`, `Comment[ko]`를 둔다.
+- 표시 언어는 영어(`en_US.UTF-8`, 정하지 않았을 때), 한국어(`ko_KR.UTF-8`), 간체 중국어(`zh_CN.UTF-8`) 가운데 처음 켜기에서 고른다. 앱의 문자열을 한국어로 번역하고 `.desktop`에 `Name[ko]`, `Comment[ko]`를 둔다.
 - 한글은 조합형 입력으로 들어오고(6장), 글자 단위(자소가 아니라 음절)로 지우고 세는 것이 맞는지 본다.
 - 한국어 글꼴(Pretendard, Noto CJK)이 들어 있으므로 글꼴을 따로 싣지 않아도 된다.
 

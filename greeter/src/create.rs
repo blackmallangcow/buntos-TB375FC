@@ -1,11 +1,18 @@
 // SPDX-FileCopyrightText: 2026 buntOS contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 처음 켤 때의 계정 만들기 (macOS 설정 지원의 "컴퓨터 계정 생성"): 별칭, 계정 이름(별칭에서
-//! 제안하고 고칠 수 있다), 암호, 확인. [계속]을 누르면 buntd-setup이 관리자 계정을 만들고,
-//! 같은 암호로 바로 로그인한다
+//! 처음 켜기의 마지막 단계, 계정 만들기 (macOS 설정 지원의 "컴퓨터 계정 생성"): 별칭, 계정 이름(별칭에서
+//! 제안하고 고칠 수 있다), 암호, 확인. [계속]을 누르면 buntd-setup이 관리자 계정을 만들고(앞 단계에서 고른
+//! 입력 소스와 표시 언어를 그 계정의 설정으로 넣는다), 같은 암호로 바로 로그인한다.
+//!
+//! 바뀐 곳: 처음 켜기 설정(first_run.rs)의 한 단계가 되어 카드만 돌려주고, [뒤로]가 생기고, CreateAccount 대신
+//! CreateFirstAccount를 부른다
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    rc::{Rc, Weak},
+    time::Duration,
+};
 
 use bunt_greeter::{
     account::{self, Invalid},
@@ -15,13 +22,20 @@ use bunt_greeter::{
 use bunt_i18n::FluentArgs;
 use gtk4::{self as gtk, gio, glib, prelude::*};
 
-use crate::Shared;
+use crate::{
+    Shared,
+    first_run::{self, Flow},
+};
 
 /// 계정 만들기는 홈 폴더를 만들므로 D-Bus 기본 시간 제한(25초)보다 길게 기다린다
 const CREATE_TIMEOUT_MS: i32 = 60_000;
+/// 칸 아래 도움말이 너비를 요구하는 글자 수. 줄은 받은 너비에서 바꾸므로 카드 너비(580)를 넘지 않을 만큼 작게 둔다
+const HINT_CHARS: i32 = 30;
 
 struct Form {
     shared: Rc<Shared>,
+    /// 처음 켜기 흐름 (뒤로, 고른 입력 소스)
+    flow: Weak<dyn Flow>,
     full_name: gtk::Entry,
     account_name: gtk::Entry,
     password: gtk::PasswordEntry,
@@ -29,6 +43,7 @@ struct Form {
     error: gtk::Label,
     status: gtk::Label,
     spinner: gtk::Spinner,
+    back: gtk::Button,
     proceed: gtk::Button,
     /// 사용자가 계정 이름을 직접 고쳤으면 더는 제안하지 않는다
     name_edited: Cell<bool>,
@@ -36,40 +51,23 @@ struct Form {
     suggesting: Cell<bool>,
 }
 
-pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
-    let tr = &shared.tr;
-    let card = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(16)
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
-        .width_request(520)
-        .css_classes(["setup-card"])
-        .build();
-
-    let badge = gtk::Box::builder()
-        .width_request(64)
-        .height_request(64)
-        .halign(gtk::Align::Center)
-        .css_classes(["setup-badge"])
-        .build();
-    let icon = gtk::Image::from_icon_name("avatar-default-symbolic");
-    icon.set_pixel_size(38);
-    icon.set_hexpand(true);
-    badge.append(&icon);
-    card.append(&badge);
-    card.append(
-        &gtk::Label::builder()
-            .label(tr.get("setup-title"))
-            .css_classes(["setup-title"])
-            .build(),
-    );
+/// 계정 카드. 바뀐 곳: 처음 켜기의 한 단계라 스크롤 창 없이 카드만 돌려준다(스크롤은 first_run.rs가 한다)
+pub fn build(shared: &Rc<Shared>, flow: Weak<dyn Flow>) -> gtk::Widget {
+    let tr = &shared.tr();
+    let card = first_run::card_box();
+    card.set_spacing(16);
+    card.append(&first_run::badge(
+        "avatar-default-symbolic",
+        "setup-badge-account",
+    ));
+    card.append(&first_run::title(&tr.get("setup-title")));
     card.append(
         &gtk::Label::builder()
             .label(tr.get("setup-description"))
             .wrap(true)
             .justify(gtk::Justification::Center)
-            .max_width_chars(56)
+            // 바뀐 곳: 받은 너비에서 줄을 바꾸고, 카드를 넓히지 않게 요구하는 너비는 작게 둔다
+            .max_width_chars(40)
             .css_classes(["setup-description"])
             .build(),
     );
@@ -119,6 +117,8 @@ pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
                     .label(hint)
                     .xalign(0.0)
                     .wrap(true)
+                    // 바뀐 곳: 긴 번역(영어 등)이 카드를 넓히지 않게 줄을 바꾼다
+                    .max_width_chars(HINT_CHARS)
                     .css_classes(["setup-hint"])
                     .build(),
                 1,
@@ -145,12 +145,7 @@ pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
     add(&tr.get("setup-verify"), verify.upcast_ref(), None);
     card.append(&form);
 
-    let error = gtk::Label::builder()
-        .wrap(true)
-        .xalign(0.0)
-        .visible(false)
-        .css_classes(["setup-error"])
-        .build();
+    let error = first_run::error_label();
     card.append(&error);
 
     let spinner = gtk::Spinner::builder().visible(false).build();
@@ -158,14 +153,11 @@ pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
         .visible(false)
         .css_classes(["setup-status"])
         .build();
-    let proceed = gtk::Button::builder()
-        .label(tr.get("setup-continue"))
-        .css_classes(["suggested-action"])
-        .build();
-    let buttons = gtk::Box::builder()
-        .spacing(10)
-        .halign(gtk::Align::End)
-        .build();
+    let back = first_run::plain(&tr.get("setup-back"));
+    let proceed = first_run::suggested(&tr.get("setup-continue"));
+    let buttons = first_run::actions();
+    buttons.append(&back);
+    buttons.append(&gtk::Box::builder().hexpand(true).build());
     buttons.append(&spinner);
     buttons.append(&status);
     buttons.append(&proceed);
@@ -173,6 +165,7 @@ pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
 
     let form = Rc::new(Form {
         shared: shared.clone(),
+        flow,
         full_name,
         account_name,
         password,
@@ -180,28 +173,27 @@ pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
         error,
         status,
         spinner,
+        back,
         proceed,
         name_edited: Cell::new(false),
         suggesting: Cell::new(false),
     });
     form.connect();
     let weak = Rc::downgrade(&form);
+    // 바뀐 곳: 단계를 넘길 때 GtkStack이 보이게 된 카드 안에서 초점을 한 칸 옮기므로(앞 카드에 초점이 있었으면
+    // child_focus), 그 뒤에 별칭 칸에 초점을 준다
     card.connect_map(move |_| {
-        if let Some(form) = weak.upgrade() {
-            form.full_name.grab_focus();
-        }
+        let weak = weak.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(form) = weak.upgrade() {
+                form.full_name.grab_focus();
+            }
+        });
     });
     card.connect_destroy(move |_| {
         let _ = &form;
     });
-
-    // 카드가 화면보다 크면(작은 화면) 움직여 볼 수 있게 한다
-    gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .child(&card)
-        .build()
-        .upcast()
+    card.upcast()
 }
 
 impl Form {
@@ -265,10 +257,16 @@ impl Form {
                 form.submit();
             }
         });
+        let flow = self.flow.clone();
+        self.back.connect_clicked(move |_| {
+            if let Some(flow) = flow.upgrade() {
+                flow.back();
+            }
+        });
     }
 
     fn tr(&self, id: &str) -> String {
-        self.shared.tr.get(id)
+        self.shared.tr().get(id)
     }
 
     fn fail(&self, message: &str, focus: Option<&gtk::Widget>) {
@@ -287,7 +285,9 @@ impl Form {
             Invalid::PasswordTooShort => {
                 let mut args = FluentArgs::new();
                 args.set("min", account::PASSWORD_MIN);
-                self.shared.tr.get_with("setup-error-password-short", &args)
+                self.shared
+                    .tr()
+                    .get_with("setup-error-password-short", &args)
             }
             Invalid::Password => self.tr("setup-error-password-invalid"),
         }
@@ -340,6 +340,11 @@ impl Form {
             return;
         }
         self.set_busy(Some(&self.tr("setup-creating")));
+        let input_sources = self
+            .flow
+            .upgrade()
+            .map(|flow| flow.input_sources())
+            .unwrap_or_default();
         let weak = Rc::downgrade(self);
         if self.shared.preview {
             glib::timeout_add_local_once(Duration::from_millis(800), move || {
@@ -351,7 +356,8 @@ impl Form {
             return;
         }
         glib::spawn_future_local(async move {
-            let created = create_account(&full_name, &account_name, &password).await;
+            let created =
+                create_account(&full_name, &account_name, &password, &input_sources).await;
             let Some(form) = weak.upgrade() else {
                 return;
             };
@@ -386,16 +392,11 @@ impl Form {
 
     fn create_failed(&self, mut err: glib::Error) {
         self.set_busy(None);
-        let name = gio::DBusError::remote_error(&err)
-            .and_then(|name| {
-                name.strip_prefix(setup::ERROR_PREFIX)
-                    .and_then(|rest| rest.strip_prefix('.'))
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default();
+        // 바뀐 곳: 오류 이름 읽기를 처음 켜기의 다른 단계와 함께 쓴다
+        let name = first_run::setup_error_name(&err).unwrap_or_default();
         gio::DBusError::strip_remote_error(&mut err);
         eprintln!(
-            "bunt-greeter: CreateAccount failed: {name} {}",
+            "bunt-greeter: CreateFirstAccount failed: {name} {}",
             err.message()
         );
         if let Some(invalid) = Invalid::from_error_name(&name) {
@@ -409,7 +410,10 @@ impl Form {
         } else {
             let mut args = FluentArgs::new();
             args.set("error", err.message().to_owned());
-            self.fail(&self.shared.tr.get_with("setup-error-failed", &args), None);
+            self.fail(
+                &self.shared.tr().get_with("setup-error-failed", &args),
+                None,
+            );
         }
     }
 
@@ -421,6 +425,7 @@ impl Form {
             self.account_name.upcast_ref(),
             self.password.upcast_ref(),
             self.verify.upcast_ref(),
+            self.back.upcast_ref(),
             self.proceed.upcast_ref(),
         ] {
             widget.set_sensitive(!busy);
@@ -432,10 +437,12 @@ impl Form {
     }
 }
 
+/// 바뀐 곳: 고른 입력 소스도 넘기는 CreateFirstAccount를 부른다 (표시 언어는 buntd-setup이 시스템 언어에서 읽는다)
 async fn create_account(
     full_name: &str,
     account_name: &str,
     password: &str,
+    input_sources: &[String],
 ) -> Result<u32, glib::Error> {
     let bus = gio::bus_get_future(gio::BusType::System).await?;
     let reply = bus
@@ -443,8 +450,8 @@ async fn create_account(
             Some(setup::BUS_NAME),
             setup::OBJECT_PATH,
             setup::INTERFACE,
-            "CreateAccount",
-            Some(&(full_name, account_name, password).to_variant()),
+            "CreateFirstAccount",
+            Some(&(full_name, account_name, password, input_sources).to_variant()),
             Some(glib::VariantTy::new("(u)").expect("valid D-Bus type")),
             gio::DBusCallFlags::NONE,
             CREATE_TIMEOUT_MS,

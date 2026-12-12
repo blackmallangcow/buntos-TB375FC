@@ -6,6 +6,8 @@
 //! ADR-001의 잠정안에 따라 libadwaita 없이 GTK4와 자체 CSS로 만든다.
 
 mod dbus;
+// 처음 켜기의 마지막 단계, 얼굴 인식 카드 (--first-run-face)
+mod first_run_face;
 mod network_manager;
 mod pages;
 mod system;
@@ -88,6 +90,11 @@ fn main() -> glib::ExitCode {
     // 이미 떠 있으면 새로 실행한 쪽의 인자가 이쪽으로 넘어온다
     app.connect_command_line(move |app, command_line| {
         let arguments = Arguments::parse(&command_line.arguments());
+        // 바뀐 곳: 처음 로그인 때 세션이 띄우는 얼굴 카드는 설정 창을 열지 않는다
+        if arguments.first_run_face {
+            first_run_face::show(app, &tr);
+            return glib::ExitCode::SUCCESS;
+        }
         let mut window = window.borrow_mut();
         let window = window.get_or_insert_with(|| SettingsWindow::new(app, &tr));
         match arguments.client {
@@ -101,11 +108,12 @@ fn main() -> glib::ExitCode {
 
 /// 명령줄: `bunt-settings [페이지] [--add-client <실행 파일> [--script <스크립트>]]`
 /// (예: `bunt-settings about`). --add-client는 셸의 AI 접근 요청 창이 넘기며, AI 에이전트 페이지에서
-/// 그 AI를 고른 채로 연다
+/// 그 AI를 고른 채로 연다. `bunt-settings --first-run-face`는 처음 켜기의 얼굴 인식 카드만 띄운다
 #[derive(Debug, Default, PartialEq)]
 struct Arguments {
     page: Option<Page>,
     client: Option<ClientChoice>,
+    first_run_face: bool,
 }
 
 impl Arguments {
@@ -113,9 +121,11 @@ impl Arguments {
         let mut page = None;
         let mut exe = None;
         let mut script = None;
+        let mut first_run_face = false;
         let mut rest = arguments.iter().skip(1);
         while let Some(argument) = rest.next() {
             match argument.to_str() {
+                Some("--first-run-face") => first_run_face = true,
                 Some("--add-client") => exe = rest.next().map(PathBuf::from),
                 Some("--script") => script = rest.next().map(PathBuf::from),
                 Some(name) => page = page.or(Page::from_name(name)),
@@ -128,7 +138,11 @@ impl Arguments {
                 exe,
                 script: script.filter(|script| bunt_access::valid_path(script)),
             });
-        Self { page, client }
+        Self {
+            page,
+            client,
+            first_run_face,
+        }
     }
 }
 
@@ -187,5 +201,7 @@ mod tests {
             parse(&["bunt-settings", "agent", "--add-client"]).client,
             None
         );
+        assert!(parse(&["bunt-settings", "--first-run-face"]).first_run_face);
+        assert!(!parse(&["bunt-settings", "face"]).first_run_face);
     }
 }

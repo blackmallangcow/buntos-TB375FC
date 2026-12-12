@@ -22,7 +22,8 @@
 #   keep-slot      슬롯 b가 활성이면 남은 부팅 횟수를 7로 되돌린다(init이 메뉴가 끝난 뒤에 부른다)
 #   terminal       USB 가젯을 띄우고 ttyGS0에 셸을 연다
 #   terminal-stop  그 셸을 닫는다
-#   factory        새 배치(images/)가 있어야 한다. 아직은 실패로 끝난다
+#   factory        공장 초기화(설계안 4.1b절): images/<판>에서 새 루트를 만들고, 그 판의 부트 이미지로 맞추고, 맨 위의
+#                  다른 것(옛 루트, 스냅숏, 홈)을 모두 지운다. 끝나기 전에 꺼지면 init이 다음 부팅에서 같은 것으로 마저 한다
 #
 # init이 /run/buntos/recovery.env에 남긴 값(root_dev=, model=)을 읽는다. 시험(recovery-action-test.sh)은 아래
 # BUNTOS_RECOVERY_* 값으로 장치와 경로를 바꾼다.
@@ -215,6 +216,245 @@ reset_pending() {
 	bootconf_write "$TOP/boot.conf"
 }
 
+# --- 공장 초기화 (설계안 4.1b절, 2026-12-12) ------------------------------------------------------------------------
+# 맨 위의 배치: images/<판>(읽기 전용 서브볼륨, 받은 그대로의 루트. 그 판의 커널 꾸러미가 부트 이미지를
+# /usr/lib/buntos/boot/<커널 판>/boot-<프로필>.img에 두었고, /usr/lib/buntos/image.info에 kernel=<커널 판>이 있다),
+# firmware/(files/ 아래가 /usr/lib/firmware에 들어갈 것, SHA256SUMS), roots/<판>-<시각>(초기화가 만든 루트).
+# 차례마다 맨 위에 표시 파일을 남겨, 꺼졌다 켜져도 같은 일을 같은 값으로 마저 한다:
+#   factory.pending  루트 만들기 → boot.conf → 지우기 → fstrim. 이것이 있는 동안 init은 루트로 넘어가지 않는다
+#   factory.kernel   지우기가 끝난 뒤의 부트 이미지 맞추기. 지우지 않으므로 남아 있어도 사용자 것을 해치지 않는다
+#   factory.keys     개발용 프로필에서 옮길 root의 SSH 공개 키
+
+# 이미지·루트 이름 한 마디(경로 구분 없이 서브볼륨 이름으로 쓸 수 있는 글자만)
+factory_name_ok() {
+	case $1 in
+	'' | . | .. | *[!A-Za-z0-9._+-]*) return 1 ;;
+	esac
+	[ "${#1}" -le 100 ]
+}
+
+# 이미지 $1의 커널 판(image.info의 kernel=)
+image_kernel() {
+	local k
+	k=$(info "$TOP/images/$1/usr/lib/buntos/image.info" kernel)
+	factory_name_ok "$k" && echo "$k"
+}
+
+# 공장 초기화에 쓸 이미지 이름. 이름 차례로 가장 뒤의 것(판 이름이 날짜로 시작한다) 가운데 쓸 수 있는 것: 읽기 전용
+# 서브볼륨이고, 그 커널 판의 모듈과 켜진 프로필의 부트 이미지가 있다
+factory_image() {
+	local i name k found='' profile
+	profile=$(running_profile)
+	for i in "$TOP"/images/*; do
+		name=${i##*/}
+		if ! factory_name_ok "$name" || ! is_subvol "$i"; then continue; fi
+		[ "$("$TOOL" subvol-ro "$i" 2>/dev/null)" = ro=1 ] || continue
+		k=$(image_kernel "$name") || continue
+		[ -d "$i/usr/lib/modules/$k" ] && [ -s "$i/usr/lib/buntos/boot/$k/boot-$profile.img" ] || continue
+		found=$name
+	done
+	[ -n "$found" ] && echo "$found"
+}
+
+# firmware/가 있고 파일이 목록(SHA256SUMS)의 해시와 같다. 옛 루트를 지우면 펌웨어를 되찾을 곳이 없으므로 지우기 전에 본다
+# (buntos-factory firmware가 busybox도 읽는 목록을 쓴다)
+firmware_ok() {
+	[ -d "$TOP/firmware/files" ] && [ -s "$TOP/firmware/SHA256SUMS" ] &&
+		(cd "$TOP/firmware/files" && sha256sum -c ../SHA256SUMS >/dev/null 2>&1)
+}
+
+# 경로 하나를 지운다(서브볼륨은 안쪽부터, 디렉터리는 그 안의 서브볼륨부터)
+purge() {
+	"$TOOL" purge "$1" >&2 || fail "factory: cannot delete ${1#"$TOP"/}"
+}
+
+# 표시 파일을 새 파일에 쓰고 디스크에 내린 뒤 이름을 바꾼다. $1 파일, 나머지 key=value 줄
+mark() {
+	local f="$1"
+	shift
+	printf '%s\n' "$@" >"$f.new" && sync && mv -f "$f.new" "$f" && sync
+}
+
+# 새 루트를 만든다. $1 이미지, $2 루트(roots/<이름>), $3 지금 커널 판, $4 옛 루트(모르면 빈 값).
+# 끝난 루트는 .part를 뗀 이름으로만 생기므로, 그 이름이 있으면 이미 끝난 것이다
+factory_root() {
+	local name="${2#roots/}" part="$TOP/$2.part" krel
+	is_subvol "$TOP/$2" && return 0
+	mkdir -p "$TOP/roots" || return 1
+	if [ -e "$part" ]; then purge "$part" || return 1; fi
+	"$TOOL" snapshot "$TOP/images/$1" "$TOP/roots" "$name.part" --rw >&2 ||
+		{ fail "factory: cannot make $2 from images/$1"; return 1; }
+	# 바뀐 곳(2026-12-13 기기 공장 초기화가 여기서 멈춤): busybox cp -a는 이미 있는 링크를 덮지 못한다("File exists"). 이미지에도
+	# 같은 이름이 있는 링크(update-alternatives의 regulatory.db 따위)가 firmware/에 있으면 실패했다. firmware/의 것이 이기게 덮는다
+	if ! { mkdir -p "$part/usr/lib/firmware" && cp -af "$TOP/firmware/files/." "$part/usr/lib/firmware/"; }; then
+		fail "factory: cannot copy the firmware"
+		return 1
+	fi
+	# 바뀐 곳(2026-12-12): initramfs는 맨 위의 @home을 새 루트의 /home에 붙이고, 못 붙이면 루트로 넘어가지 않는다. /home이 없는
+	# 이미지로 초기화하면 옛 루트를 다 지운 뒤에 켜지지 않으므로(맥 VM QEMU에서 드러났다) 붙일 자리를 만들어 둔다
+	mkdir -p "$part/home" || { fail "factory: cannot make /home in the new root"; return 1; }
+	if [ -f "$TOP/factory.keys" ] && ! {
+		mkdir -p "$part/root/.ssh" && chmod 700 "$part/root/.ssh" &&
+			cp "$TOP/factory.keys" "$part/root/.ssh/authorized_keys" && chmod 600 "$part/root/.ssh/authorized_keys"
+	}; then
+		fail "factory: cannot carry the developer SSH keys"
+		return 1
+	fi
+	# 지금 커널이 이미지의 커널과 다르면, 부트 이미지를 바꾸기 전까지 켜져도 모듈이 있게 지금 커널의 모듈을 잠깐 옮겨 둔다
+	# (부트 이미지 쓰기가 실패하면 그대로 남아 지금 커널로 켜진다)
+	krel=$(image_kernel "$1")
+	if [ "$3" != "$krel" ] && [ -n "$4" ] && [ -d "$TOP/$4/usr/lib/modules/$3" ] && [ ! -e "$part/usr/lib/modules/$3" ]; then
+		cp -a "$TOP/$4/usr/lib/modules/$3" "$part/usr/lib/modules/" ||
+			{ fail "factory: cannot copy the modules of kernel $3"; return 1; }
+	fi
+	sync
+	mv "$part" "$TOP/$2" || { fail "factory: cannot name the new root $2"; return 1; }
+	sync
+}
+
+# 맨 위에서 남길 것(boot.conf, firmware/, images/의 그 판, roots/의 새 루트, 표시 파일) 밖의 것을 모두 지우고 빈 @home을
+# 만든다. $1 새 루트, $2 이미지
+factory_clean() {
+	local e i name keep
+	for e in "$TOP"/* "$TOP"/.[!.]* "$TOP"/..?*; do
+		[ -e "$e" ] || [ -L "$e" ] || continue
+		name=${e##*/}
+		case $name in
+		boot.conf | firmware | factory.pending | factory.kernel | factory.keys) continue ;;
+		images | roots)
+			if [ "$name" = images ]; then keep=$2; else keep=${1#roots/}; fi
+			if [ -d "$e" ] && [ ! -L "$e" ] && ! is_subvol "$e"; then
+				for i in "$e"/* "$e"/.[!.]* "$e"/..?*; do
+					[ -e "$i" ] || [ -L "$i" ] || continue
+					[ "${i##*/}" = "$keep" ] && continue
+					purge "$i" || return 1
+				done
+				continue
+			fi
+			;;
+		esac
+		purge "$e" || return 1
+	done
+	is_subvol "$TOP/@home" || "$TOOL" subvol-create "$TOP" @home >&2 || { fail "factory: cannot create @home"; return 1; }
+}
+
+# 새 루트의 부트 이미지를 boot_<슬롯>에 맞춘다(factory.kernel). 이미 같으면 쓰지 않는다. 쓰고 다시 읽어 맞대고, 다르면
+# 원래 것을 되쓴다. 되쓰기까지 되면 지금 커널로 켜지게 두고(옮겨 둔 모듈이 있다) 0, 되쓰기도 못 하면 1
+factory_kernel() {
+	local f="$TOP/factory.kernel" img root profile krel rel src size want got save="$RUN/boot-before-factory.img"
+	img=$(info "$f" image) root=$(info "$f" root) profile=$(info "$f" profile) rel=$(info "$f" release)
+	krel=$(image_kernel "$img") || krel=''
+	src="$TOP/$root/usr/lib/buntos/boot/$krel/boot-$profile.img"
+	if [ -z "$krel" ] || [ ! -s "$src" ]; then
+		say "factory: no boot-$profile.img for the image kernel; keeping kernel $rel"
+		rm -f "$f"
+		return 0
+	fi
+	size=$(stat -c %s "$src")
+	want=$(sha256sum <"$src" | cut -d' ' -f1)
+	got=$(head -c "$size" "$boot" | sha256sum | cut -d' ' -f1)
+	if [ "$got" != "$want" ]; then
+		if ! dd if="$boot" of="$save" bs=1M 2>/dev/null; then
+			rm -f "$save"
+			say "factory: cannot save boot_$slot; keeping kernel $rel"
+			rm -f "$f"
+			return 0
+		fi
+		dd if="$src" of="$boot" bs=1M conv=notrunc,fsync 2>/dev/null
+		got=$(head -c "$size" "$boot" | sha256sum | cut -d' ' -f1)
+		if [ "$got" != "$want" ]; then
+			dd if="$save" of="$boot" bs=1M conv=notrunc,fsync 2>/dev/null
+			if ! cmp -s "$save" "$boot"; then
+				fail "factory: boot_$slot did not read back and could not be restored"
+				return 1
+			fi
+			rm -f "$save" "$f"
+			say "factory: boot_$slot did not read back; restored it and kept kernel $rel"
+			return 0
+		fi
+		rm -f "$save"
+		say "factory: boot_$slot now has the image kernel $krel ($profile)"
+	fi
+	# 옮겨 둔 지금 커널의 모듈은 이제 쓰지 않는다(이미지에 원래 있던 것이면 둔다)
+	if [ -n "$rel" ] && [ "$rel" != "$krel" ] && [ ! -d "$TOP/images/$img/usr/lib/modules/$rel" ]; then
+		rm -rf "${TOP:?}/$root/usr/lib/modules/$rel"
+	fi
+	rm -f "$f"
+	sync
+}
+
+do_factory() {
+	local f="$TOP/factory.pending" img root profile rel old='' n
+	top_mount rw || die "cannot mount the top of ${root_dev:-the root} read-write"
+	if [ -f "$f" ]; then
+		img=$(info "$f" image) root=$(info "$f" root) profile=$(info "$f" profile)
+		rel=$(info "$f" release) old=$(info "$f" old)
+		if ! factory_name_ok "$img" || ! factory_name_ok "${root#roots/}" || [ "roots/${root#roots/}" != "$root" ] ||
+			! is_subvol "$TOP/images/$img" || ! factory_name_ok "$rel"; then
+			mv -f "$f" "$f.bad"
+			top_umount
+			die "factory.pending is not usable (kept as factory.pending.bad)"
+		fi
+		say "factory: continuing images/$img -> $root"
+	elif [ ! -f "$TOP/factory.kernel" ]; then
+		img=$(factory_image) || {
+			top_umount
+			die "no usable image in images/ (read-only, with its kernel modules and boot image)"
+		}
+		firmware_ok || {
+			top_umount
+			die "no usable firmware/ for the new system (buntos-factory firmware)"
+		}
+		profile=$(running_profile)
+		rel=$RELEASE
+		old=$(root_sub) || old=''
+		root=roots/$img-$(date +%Y%m%d-%H%M%S)
+		# 개발용이면 root의 SSH 공개 키를 옮겨 맥에서 다시 들어올 수 있게 한다. 출시용은 아무것도 옮기지 않는다
+		rm -f "$TOP/factory.keys"
+		if [ "$profile" = dev ] && [ -n "$old" ] && [ -s "$TOP/$old/root/.ssh/authorized_keys" ]; then
+			if ! { cp "$TOP/$old/root/.ssh/authorized_keys" "$TOP/factory.keys.new" &&
+				mv -f "$TOP/factory.keys.new" "$TOP/factory.keys"; }; then
+				top_umount
+				die "cannot keep the developer SSH keys"
+			fi
+		fi
+		mark "$f" "image=$img" "root=$root" "profile=$profile" "release=$rel" "old=$old" ||
+			{ top_umount; die "cannot write factory.pending"; }
+		say "factory: images/$img -> $root ($profile, kernel $rel)"
+	fi
+	echo changed=1
+	if [ -f "$f" ]; then
+		if ! factory_root "$img" "$root" "$rel" "$old"; then
+			top_umount
+			exit 1
+		fi
+		bootconf_read "$TOP/boot.conf" || :
+		bc_default=$root bc_try='' bc_tries='' bc_pending=0
+		if ! bootconf_write "$TOP/boot.conf"; then
+			top_umount
+			die "factory: cannot write boot.conf"
+		fi
+		if ! factory_clean "$root" "$img"; then
+			top_umount
+			exit 1
+		fi
+		# 지운 서브볼륨의 블록은 btrfs가 뒤에서 풀므로 여기서 돌려주는 것은 그때까지 빈 자리다. 장치가 몰라도 이어 간다
+		if n=$("$TOOL" trim "$TOP" 2>&1); then say "factory: $n"; else say "factory: no trim ($n)"; fi
+		mark "$TOP/factory.kernel" "image=$img" "root=$root" "profile=$profile" "release=$rel" ||
+			{ top_umount; die "cannot write factory.kernel"; }
+		rm -f "$f" "$TOP/factory.keys"
+		sync
+		say "factory: $root is the system; everything else at the top is gone"
+	fi
+	if ! factory_kernel; then
+		top_umount
+		exit 1
+	fi
+	top_umount
+	leave_recovery_mode
+	echo next=reboot
+}
+
 # --- 일 ------------------------------------------------------------------------------------------------------------
 
 do_probe() {
@@ -237,6 +477,8 @@ do_probe() {
 		fi
 		[ -d "$TOP/$sub/home" ] && echo export=1
 	fi
+	# 바뀐 곳(2026-12-12, 설계안 4.1b절): 이미지와 펌웨어가 있어야 공장 초기화를 보인다
+	factory_image >/dev/null && firmware_ok && echo factory=1
 	top_umount
 }
 
@@ -555,6 +797,6 @@ android) do_android ;;
 keep-slot) do_keep_slot ;;
 terminal) do_terminal ;;
 terminal-stop) do_terminal_stop ;;
-factory) die "factory reset needs the images/ layout (not on this device yet)" ;;
-*) die "usage: recovery-action probe|retry|prev-system|prev-kernel|export|export-stop|android|keep-slot|terminal|terminal-stop" ;;
+factory) do_factory ;;
+*) die "usage: recovery-action probe|retry|prev-system|prev-kernel|export|export-stop|android|keep-slot|terminal|terminal-stop|factory" ;;
 esac

@@ -18,6 +18,9 @@
 #    으로 들어가 이전 시스템, 안드로이드, 파일 꺼내기를 고르고 디스크가 바뀐 것을 본다. 바뀐 곳(2026-12-12): 스냅숏에 지금
 #    커널의 모듈이 없으면 이전 시스템이 아무것도 바꾸지 않고 멈추는지, 그 뒤 메뉴로 돌아와 다시 시도하기가 되는지도 본다
 #    (경우 rec-nomods). 디스크 일 자체는 recovery-action-test.sh가 진짜 btrfs에서 더 자세히 본다
+# 3b'. 공장 초기화(2026-12-12, 설계안 4.1b절): 메뉴에서 고르고 전원 키를 3초 누르기, 끊긴 초기화를 루트로 넘어가지 않고
+#    마저 하기, 메뉴 없이 마저 하기, 꺼진 채 충전에서는 손대지 않기. 다음 부팅에서 새 루트, 맨 위에 남은 것, boot_b를 본다
+#    (경우 이름 factory. mkfs.btrfs의 --subvol ro:가 있어야 한다, btrfs-progs 6.12 이상)
 # 4. --root를 주면 그 루트 파티션 파일(mkosi의 buntos.root-arm64.raw, test-image/mkosi.conf)로 systemd까지 간다. /run/buntos
 #    기록, 디스크 안전, 파일 시스템 늘리기, 가짜 UDC 위의 USB 가젯(호스트 쪽 ttyACM 셸, DHCP, SSH)을 본다
 # 사용법: test.sh [--deb 파일] [--root raw 파일] [--work 디렉터리] [--only 경우 이름...] [--keep]
@@ -324,8 +327,10 @@ case_fail() {
 	echo "경우 $name: $append"
 	start "$name" "$disk" "$append buntos.wait=3"
 	if wait_for 'shells on:' "$t" && wait_for 'tb375fc:/# ' 15; then ok "패닉 없이 셸이 떴다"; else bad "셸이 뜨지 않았다"; fi
-	# 애플릿 이름이 명령 줄의 메아리와 섞이지 않게 표지를 계산해서 찍는다
-	send "sed 's/^/LOG: /' /run/buntos/boot.log; mount | sed 's/^/MNT: /'; ps | sed 's/^/PS: /'; grep ttyGS0 /etc/inittab | sed 's/^/TAB: /'; echo DONE\$((40 + 2))"
+	# 애플릿 이름이 명령 줄의 메아리와 섞이지 않게 표지를 계산해서 찍는다.
+	# 바뀐 곳(2026-12-12): 커널 기록(가짜 UDC의 USB 줄)이 찍는 줄 한가운데 끼어 무늬가 어긋났다(init-nolib, 맥 VM). 먼저 콘솔
+	# 기록 수준을 낮춘다(bc_stay와 같다)
+	send "dmesg -n 1; sed 's/^/LOG: /' /run/buntos/boot.log; mount | sed 's/^/MNT: /'; ps | sed 's/^/PS: /'; grep ttyGS0 /etc/inittab | sed 's/^/TAB: /'; echo DONE\$((40 + 2))"
 	wait_for 'DONE42' 15 || bad "셸이 답하지 않았다"
 	send 'poweroff -f'
 	stop
@@ -927,6 +932,186 @@ else
 	send 'poweroff -f'
 	stop
 	hasnt "메뉴를 띄우지 않았다" 'recovery: menu'
+fi
+
+# 공장 초기화 ----------------------------------------------------------------------------------------------------------
+# 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1b절). recovery-action-test.sh가 디스크 일을 진짜 btrfs에서 자세히 보므로, 여기서는
+# initramfs가 그 일을 부르는 길만 본다: 메뉴에서 고르고 전원 키를 3초 누르기, 끊긴 초기화를 루트로 넘어가지 않고 마저 하기
+# (메뉴의 --entry factory), 메뉴 없이(buntos.recovery=0) 마저 하기, 꺼진 채 충전에서는 손대지 않기. 그다음 부팅에서
+# 새 루트가 켜지고 맨 위에 남길 것만 남았는지, boot_b에 그 판의 부트 이미지가 들어갔는지 본다.
+# 파티션 8(bconf)의 맨 위: buntos-full(FULL, 안에 서브볼륨 swap과 root의 SSH 키, 지금 커널의 모듈), apt-guard 스냅숏, 옛 루트
+# roots/before, 옛 평평한 트리(usr/), 옛 홈이 든 @home, 읽기 전용 이미지 images/$fac_img(IMG, 다른 커널 판의 모듈과 두
+# 프로필의 부트 이미지), firmware/. 이미지의 init은 펌웨어·SSH 키·모듈 목록도 찍는다
+fac_img=20261212-a74e934
+fac_krel=7.2.12-tb375fc-999
+# 이미지 루트의 init에 펌웨어·키·모듈 목록과 맨 위 roots/·images/ 안을 찍는 줄을 더한다. $1 루트
+fac_init_facts() {
+	local f="$1/sbin/init"
+	grep -vx -e 'echo BC-END' -e 'poweroff -f' "$f" >"$f.new"
+	cat >>"$f.new" <<-'EOF'
+		ls /usr/lib/firmware | tr '\n' ' ' | sed 's/^/BC fw: /'; echo
+		cat /root/.ssh/authorized_keys 2>/dev/null | sed 's/^/BC keys: /'
+		ls /usr/lib/modules | tr '\n' ' ' | sed 's/^/BC mods: /'; echo
+		if mount -t btrfs -o subvolid=5 /dev/vda8 /tmp/top; then
+			ls -a /tmp/top/roots | tr '\n' ' ' | sed 's/^/BC roots: /'; echo
+			ls -a /tmp/top/images | tr '\n' ' ' | sed 's/^/BC images: /'; echo
+			umount /tmp/top
+		fi
+		echo BC-END
+		poweroff -f
+	EOF
+	mv "$f.new" "$f"
+	chmod 755 "$f"
+}
+# 이미지 루트의 판 정보·모듈·부트 이미지. $1 루트
+fac_image_files() {
+	mkdir -p "$1/usr/lib/buntos/boot/$fac_krel" "$1/usr/lib/modules/$fac_krel"
+	printf 'version=%s\ncommit=a74e934\nkernel=%s\n' "$fac_img" "$fac_krel" >"$1/usr/lib/buntos/image.info"
+	cp "$work/fac-boot-dev.img" "$1/usr/lib/buntos/boot/$fac_krel/boot-dev.img"
+	cp "$work/fac-boot-release.img" "$1/usr/lib/buntos/boot/$fac_krel/boot-release.img"
+	echo dep >"$1/usr/lib/modules/$fac_krel/modules.dep"
+	fac_init_facts "$1"
+}
+# $1: before(초기화 전 그대로) 또는 cleaned(지우기까지 끝나고 부트 이미지만 남은 맨 위). 나머지: 맨 위에 둘 "경로=내용" 파일
+# (내용의 ;는 줄바꿈)
+mk_fac() {
+	local t="$work/fac" kind=$1 sub=(--subvol "ro:images/$fac_img") kv
+	shift
+	rm -rf "$t"
+	mkdir -p "$t/images" "$t/roots" "$t/firmware/files/mediatek" "$t/@home"
+	mkroot_bc "$t/images/$fac_img" IMG
+	fac_image_files "$t/images/$fac_img"
+	echo fw-a >"$t/firmware/files/fw-a.bin"
+	echo fw-b >"$t/firmware/files/mediatek/fw-b.bin"
+	(cd "$t/firmware/files" && sha256sum fw-a.bin mediatek/fw-b.bin) >"$t/firmware/SHA256SUMS"
+	if [[ $kind == before ]]; then
+		mkroot_bc "$t/buntos-full" FULL
+		# 바뀐 곳(2026-12-12): @home을 붙일 자리. 이미지(IMG)에는 일부러 두지 않는다: 초기화가 새 루트에 만들어야 한다
+		mkdir -p "$t/buntos-full/home"
+		mkdir -p "$t/buntos-full/swap" "$t/buntos-full/root/.ssh" "$t/buntos-full/usr/lib/modules/$rel"
+		echo 'ssh-ed25519 AAAA test@mac' >"$t/buntos-full/root/.ssh/authorized_keys"
+		mkdir -p "$t/snapshots"
+		mkroot_bc "$t/snapshots/apt-20261201-031500" SNAP
+		mkroot_bc "$t/roots/before" BEFORE
+		mkdir -p "$t/usr/lib"
+		echo old-flat >"$t/usr/lib/old-file"
+		mkdir -p "$t/@home/user"
+		echo HOME-OLD >"$t/@home/user/marker"
+		echo default=buntos-full >"$t/boot.conf"
+		sub+=(--subvol buntos-full --subvol buntos-full/swap --subvol snapshots/apt-20261201-031500 --subvol roots/before)
+	else
+		# 새 루트는 이미지의 쓰기 가능한 사본에 펌웨어를 넣고 지금 커널의 모듈을 잠깐 옮겨 둔 것이다
+		cp -a "$t/images/$fac_img" "$t/roots/$fac_img-20261212-120000"
+		mkdir -p "$t/roots/$fac_img-20261212-120000/usr/lib/modules/$rel" "$t/roots/$fac_img-20261212-120000/home"
+		cp -a "$t/firmware/files/." "$t/roots/$fac_img-20261212-120000/usr/lib/firmware/"
+		echo "default=roots/$fac_img-20261212-120000" >"$t/boot.conf"
+		sub+=(--subvol "roots/$fac_img-20261212-120000")
+	fi
+	sub+=(--subvol @home)
+	for kv in "$@"; do
+		mkdir -p "$(dirname "$t/${kv%%=*}")"
+		printf '%s\n' "${kv#*=}" | tr ';' '\n' >"$t/${kv%%=*}"
+	done
+	truncate -s 200M "$work/bc.btrfs"
+	mkfs.btrfs -q -f -m single -r "$t" "${sub[@]}" "$work/bc.btrfs"
+	put "$disk" 8 "$work/bc.btrfs"
+	# boot_b는 경우마다 비운다
+	fallocate -p -o $(($(part_start "$disk" 10) * 4096)) -l $(($(part_size "$disk" 10) * 4096)) "$disk"
+}
+# boot_b 앞쪽이 $1 파일과 같은가
+boot_b_is() {
+	[[ $(dd if="$disk" bs=4096 skip="$(part_start "$disk" 10)" count=$(($(stat -c %s "$1") / 4096)) status=none |
+		sha256sum | cut -d' ' -f1) == $(sha256sum <"$1" | cut -d' ' -f1) ]]
+}
+# 초기화 뒤의 부팅: 새 루트(IMG)가 켜지고 맨 위에 남길 것만 있다. $1 이름, $2 새 루트 이름의 무늬.
+# 바뀐 곳(2026-12-12): 직렬 줄은 \r\n으로 끝나므로(맥 VM) 줄 끝은 [[:space:]]*$로 맞댄다
+fac_after() {
+	bc_boot "$1" ""
+	has "새 루트(이미지의 사본)로 켰다" '^BC root=IMG'
+	has "boot.conf의 default가 새 루트다" "BC conf: default=roots/$2 pending=1[[:space:]]*\$"
+	has "맨 위에는 남길 것만 있다" 'BC top: @home boot\.conf firmware images roots[[:space:]]*$'
+	has "roots/에는 새 루트만 있다(옛 루트와 .part는 지웠다)" "BC roots: \\. \\.\\. ${2}[[:space:]]*\$"
+	has "images/의 판은 그대로다" "BC images: \\. \\.\\. ${fac_img}[[:space:]]*\$"
+	has "새 루트에 펌웨어가 들어갔다" 'BC fw: fw-a\.bin mediatek[[:space:]]*$'
+	has "옮겨 둔 지금 커널의 모듈은 치웠다" "BC mods: ${fac_krel}[[:space:]]*\$"
+	has "빈 @home을 /home에 붙였다" 'BC mount: [0-9]+ [0-9]+ [0-9:]+ /@home /home rw'
+	hasnt "옛 홈은 남지 않았다" 'BC marker: '
+	hasnt "패닉이 없다" 'Kernel panic|Attempted to kill init'
+}
+
+if [[ ${#only[@]} -gt 0 ]] && ! want factory; then
+	:
+elif ! mkfs.btrfs --help 2>&1 | grep -- '--subvol' >/dev/null; then
+	echo "공장 초기화: mkfs.btrfs에 --subvol이 없어 건너뛴다 (btrfs-progs 6.12 이상)"
+elif [[ ! -x $work/buntos-recovery ]]; then
+	bad "공장 초기화: initramfs에 buntos-recovery가 없다"
+else
+	echo "공장 초기화 (경우 이름 factory)"
+	head -c 65536 /dev/urandom >"$work/fac-boot-dev.img"
+	head -c 65536 /dev/urandom >"$work/fac-boot-release.img"
+
+	# 메뉴: LK 복구 모드 → 공장 초기화 줄이 보인다 → 위로 두 번(다시 시도하기 → 터미널 → 공장 초기화) → 전원 키 → 확인 화면에서
+	# 전원 키를 3초 넘게 누른다 → 출시용 부트 이미지를 쓰고 다시 켠다. 출시용이라 root의 SSH 키는 옮기지 않는다
+	mk_fac before
+	rec_facts prev_system=2026-12-01 prev_system_home=keep factory=1
+	rec_start fac-menu "buntos.lk_bootmode=2"
+	if wait_for 'bunt-init: recovery: menu \(bootloader\)' 90; then ok "LK 복구 모드에서 메뉴를 띄웠다"; else bad "메뉴를 띄우지 않았다"; fi
+	if screen_is menu-bootloader "$work/facts" 30; then ok "공장 초기화 줄이 있는 메뉴가 preview와 같다"; else bad "화면이 preview와 다르다"; fi
+	press volumeup
+	press volumeup
+	press power
+	sleep 1
+	shot "$work/log/fac-menu-confirm.ppm" || true
+	rm -f "$work/keys.stop"
+	hold_key power "$work/keys.stop" >"$work/log/fac-menu-keys.log" 2>&1 &
+	keys=$!
+	sleep 5
+	touch "$work/keys.stop"
+	# 초기화가 끝나 다시 켜면(-no-reboot라 QEMU가 끝난다) 아직 누르고 있던 QMP 연결이 끊긴다. 여기서는 그것이 정상이고,
+	# 결과는 아래 줄들이 본다
+	wait "$keys" || true
+	if wait_for 'bunt-init: recovery: rebooting' 120; then ok "초기화하고 다시 켠다"; else bad "다시 켜지 않았다"; fi
+	stop
+	if boot_b_is "$work/fac-boot-release.img"; then ok "boot_b에 그 판의 출시용 부트 이미지를 썼다"; else bad "boot_b가 그 판의 출시용 부트 이미지가 아니다"; fi
+	if [[ $(disk_hash "$disk") == "$disk_sum" ]]; then ok "GPT와 안드로이드 파티션이 그대로다"; else bad "GPT나 안드로이드 파티션이 바뀌었다"; fi
+	fac_after fac-menu-after "$fac_img-[0-9]{8}-[0-9]{6}"
+	hasnt "출시용은 SSH 키를 옮기지 않았다" 'BC keys: '
+
+	# 끊긴 초기화(새 루트를 만들다 꺼졌다): 보통으로 켜도 루트로 넘어가지 않고 진행 화면부터 마저 한다. 같은 루트 이름,
+	# 적어 둔 프로필(개발용)의 부트 이미지, 적어 둔 SSH 키
+	mk_fac before "factory.pending=image=$fac_img;root=roots/$fac_img-20261212-120000;profile=dev;release=$rel;old=buntos-full" \
+		"factory.keys=ssh-ed25519 AAAA test@mac" "roots/$fac_img-20261212-120000.part/usr/half-done=x"
+	rec_start fac-resume "buntos.profile=dev"
+	if wait_for 'bunt-init: recovery: menu \(factory\)' 90; then ok "끊긴 초기화를 보고 메뉴(진행 화면)로 갔다"; else bad "메뉴로 가지 않았다"; fi
+	if wait_for 'bunt-init: recovery: rebooting' 120; then ok "키 없이 마저 하고 다시 켠다"; else bad "다시 켜지 않았다"; fi
+	stop
+	has "루트로 넘어가지 않는다고 알렸다" 'bunt-init: boot: a factory reset did not finish, finishing it'
+	hasnt "그 부팅은 루트로 넘어가지 않았다" '^BC root='
+	if boot_b_is "$work/fac-boot-dev.img"; then ok "boot_b에 적어 둔 프로필(개발용)의 부트 이미지를 썼다"; else bad "boot_b가 개발용 부트 이미지가 아니다"; fi
+	fac_after fac-resume-after "$fac_img-20261212-120000"
+	has "개발용은 적어 둔 SSH 키를 옮겼다" 'BC keys: ssh-ed25519 AAAA test@mac'
+
+	# 메뉴 없이(buntos.recovery=0): 지우기까지 끝나고 부트 이미지 맞추기만 남았다(factory.kernel)
+	mk_fac cleaned "factory.kernel=image=$fac_img;root=roots/$fac_img-20261212-120000;profile=release;release=$rel"
+	start fac-headless "$disk" "$rec_args buntos.recovery=0"
+	if wait_for 'bunt-init: recovery: factory reset finished without the menu, rebooting' 90; then
+		ok "메뉴 없이 마저 하고 다시 켠다"
+	else
+		bad "메뉴 없이 마저 하지 않았다"
+	fi
+	stop
+	if boot_b_is "$work/fac-boot-release.img"; then ok "boot_b에 출시용 부트 이미지를 썼다"; else bad "boot_b에 부트 이미지를 쓰지 않았다"; fi
+	fac_after fac-headless-after "$fac_img-20261212-120000"
+
+	# 꺼진 채 충전: 끊긴 초기화가 있어도 손대지 않고 충전만 한다(옛 루트로 켜고 표시 파일은 남는다)
+	mk_fac before "factory.pending=image=$fac_img;root=roots/$fac_img-20261212-120000;profile=release;release=$rel;old=buntos-full"
+	bc_boot fac-charger "buntos.lk_bootmode=8"
+	has "충전만 한다고 알렸다" 'BC log: boot: a factory reset is not finished; charging only'
+	has "옛 루트로 켰다" '^BC root=FULL'
+	has "맨 위를 지우지 않았고 표시 파일이 남았다" 'BC top: .*buntos-full .*factory\.pending .*snapshots '
+	has "옛 홈이 그대로다" 'BC marker: HOME-OLD'
+	if boot_b_is "$work/fac-boot-release.img"; then bad "boot_b를 썼다"; else ok "boot_b를 쓰지 않았다"; fi
+	if [[ $(disk_hash "$disk") == "$disk_sum" ]]; then ok "GPT와 안드로이드 파티션이 그대로다"; else bad "GPT나 안드로이드 파티션이 바뀌었다"; fi
 fi
 
 # systemd까지 가는 경우 ---------------------------------------------------------------------------------------------

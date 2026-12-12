@@ -31,9 +31,14 @@ use app::{App, Effect, Entry, Exit, Input, Screen};
 use facts::{Facts, Item};
 
 const USAGE: &str = "\
-usage: buntos-recovery menu --entry auto|manual|bootloader [--action PATH]
+usage: buntos-recovery menu --entry auto|manual|bootloader|factory [--action PATH]
        buntos-recovery keys-held
        buntos-recovery snapshot SRC DSTDIR NAME [--rw]
+       buntos-recovery subvol-create DIR NAME
+       buntos-recovery subvol-delete PATH
+       buntos-recovery subvol-ro PATH
+       buntos-recovery purge PATH
+       buntos-recovery trim MOUNT
        buntos-recovery slot MISC a|b
        buntos-recovery slot-keep MISC
        buntos-recovery clear-recovery MISC
@@ -66,6 +71,20 @@ fn main() -> ExitCode {
             disk::snapshot(Path::new(src), Path::new(dst), name, rest.is_empty())
                 .map_err(|e| format!("snapshot: {e}"))
         }
+        // 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1b절): 공장 초기화의 서브볼륨 만들기·지우기·읽기 전용 보기와 fstrim
+        ["subvol-create", dir, name] => {
+            disk::create_subvolume(Path::new(dir), name).map_err(|e| format!("subvol-create: {e}"))
+        }
+        ["subvol-delete", path] => {
+            disk::delete_subvolume(Path::new(path)).map_err(|e| format!("subvol-delete: {e}"))
+        }
+        ["subvol-ro", path] => disk::is_readonly(Path::new(path))
+            .map(|ro| println!("ro={}", u8::from(ro)))
+            .map_err(|e| format!("subvol-ro: {e}")),
+        ["purge", path] => disk::purge(Path::new(path)).map_err(|e| format!("purge: {e}")),
+        ["trim", mount] => disk::trim(Path::new(mount))
+            .map(|n| println!("trimmed={n}"))
+            .map_err(|e| format!("trim: {e}")),
         ["slot", misc, which] => set_slot(misc, which),
         ["slot-keep", misc] => keep_slot(misc),
         ["clear-recovery", misc] => disk::clear_recovery_command(Path::new(misc)).map(|cleared| {
@@ -146,13 +165,19 @@ fn menu(rest: &[&str]) -> Result<(), String> {
         Some("auto") => Entry::Auto,
         Some("manual") => Entry::Manual,
         Some("bootloader") => Entry::Bootloader,
-        other => return Err(format!("--entry auto|manual|bootloader, not {other:?}")),
+        Some("factory") => Entry::Factory,
+        other => {
+            return Err(format!(
+                "--entry auto|manual|bootloader|factory, not {other:?}"
+            ));
+        }
     };
     let action = opt(rest, "--action")?.unwrap_or(DEFAULT_ACTION).to_string();
     let entry_word = match entry {
         Entry::Auto => "auto",
         Entry::Manual => "manual",
         Entry::Bootloader => "bootloader",
+        Entry::Factory => "factory",
     };
     // 화면, 키, 글꼴 가운데 하나라도 없으면 init이 셸 복구로 넘어간다
     let mut fonts = font::Fonts::load()?;
@@ -176,6 +201,10 @@ fn menu(rest: &[&str]) -> Result<(), String> {
     let facts = actions.probe();
     let mut app = App::new(facts, entry, start.elapsed());
     let mut job: Option<(runner::Job, Item, bool)> = None;
+    // 바뀐 곳(2026-12-12): 이어 하는 공장 초기화는 진행 화면으로 시작해 곧바로 돌린다
+    if entry == Entry::Factory {
+        let _ = apply(Effect::Run(Item::Factory), &mut app, &mut job, &actions);
+    }
     let mut link_up = usb_link_up();
     let mut next_link_poll = start.elapsed();
     let mut dirty = true;

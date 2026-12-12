@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 처음 켜기 설정의 마지막 단계(얼굴 인식)를 첫 로그인 때 한 번 띄운다 (설치기·복구 설계안 6.6절 ④). 컴포지터가
+# 셸 다음에 실행한다(comp.toml의 [session] startup).
+#
+# 표시는 처음 켜기에서 계정을 만들 때 buntd-setup이 새 홈에 남긴다(greeter/src/setup.rs의 FACE_MARK). 띄우기 전에
+# 지워서, 카드가 죽거나 사용자가 닫아도 다음 로그인 때 다시 뜨지 않는다. 얼굴 서비스가 없거나 이미 등록했으면 카드는
+# 스스로 아무것도 띄우지 않고 끝난다(settings/src/first_run_face.rs)
+
+mark="$HOME/.local/state/buntos/first-run-face"
+[ -f "$mark" ] || exit 0
+rm -f "$mark" || exit 0
+exec bunt-settings --first-run-face

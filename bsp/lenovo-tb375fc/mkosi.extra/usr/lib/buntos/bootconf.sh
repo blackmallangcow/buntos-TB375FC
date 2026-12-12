@@ -11,12 +11,16 @@
 #   try=roots/2027.01          시험 중인 루트. 있으면 tries만큼 먼저 켜 본다
 #   tries=2                    try를 켜 볼 남은 횟수
 #   pending=1                  default로 켰는데 아직 잘 켜졌다는 표시(boot-ok)를 받지 못한 횟수
+#   trial=1                    try가 잘 켜져도 default로 올리지 않고 try만 지운다(한 번 켜 보기, buntos-factory try).
+#                              try와 함께만 쓴다
 # 켜기마다 initramfs가 횟수를 먼저 줄이거나 늘려 적고 넘어간다. 잘 켜지면 루트의 boot-ok가 try를 default로 올리고
 # pending을 0으로 되돌린다(systemd의 자동 부팅 평가와 같은 뜻). 그래서 패닉, 멈춤, 강제로 끈 부팅은 모두 실패로 남는다.
 # - try의 횟수를 다 쓰면 try를 지우고 default로 켠다
 # - default도 BOOTCONF_LIMIT번 이어서 잘 켜지지 않으면 복구 화면으로 간다
 # - 꺼진 채 충전(LK 부팅 모드 8·9)은 default로 켜되 횟수를 세지 않는다. 충전 화면만 띄우고 로그인 화면을 띄우지 않는다
 # 모르는 줄(key=value)은 그대로 남겨 쓴다. 뒤에 나올 도구가 더한 값을 지우지 않으려는 것이다.
+# 바뀐 곳(2026-12-12, 설계안 4.1b절): trial을 더했다. 그것을 모르는 옛 boot-ok는 모르는 줄로 남기고 try를 default로 올리므로,
+# 한 번 켜 볼 루트에는 이 판의 boot-ok가 있어야 한다(buntos-factory try가 본다).
 
 BOOTCONF_LIMIT=3
 
@@ -43,10 +47,10 @@ bootconf_is_subvol() {
 	[ -d "$1/$2" ] && [ "$(stat -c %i "$1/$2" 2>/dev/null)" = 256 ]
 }
 
-# 파일($1)을 읽어 bc_default, bc_try, bc_tries, bc_pending, bc_extra(모르는 줄)에 담는다. 파일이 없으면 1
+# 파일($1)을 읽어 bc_default, bc_try, bc_tries, bc_trial, bc_pending, bc_extra(모르는 줄)에 담는다. 파일이 없으면 1
 bootconf_read() {
 	local line key
-	bc_default='' bc_try='' bc_tries='' bc_pending='' bc_extra=''
+	bc_default='' bc_try='' bc_tries='' bc_trial='' bc_pending='' bc_extra=''
 	[ -f "$1" ] || return 1
 	while IFS= read -r line || [ -n "$line" ]; do
 		case $line in
@@ -59,6 +63,7 @@ bootconf_read() {
 		default) bc_default=${line#*=} ;;
 		try) bc_try=${line#*=} ;;
 		tries) bc_tries=${line#*=} ;;
+		trial) bc_trial=${line#*=} ;;
 		pending) bc_pending=${line#*=} ;;
 		*) bc_extra="$bc_extra$line
 " ;;
@@ -68,7 +73,7 @@ bootconf_read() {
 }
 
 # bc_* 값을 파일($1)에 쓴다. 새 파일에 쓰고 디스크에 내린 뒤 이름을 바꾼다(전원이 나가도 옛것이나 새것 하나가 온전하다).
-# 쓸 값이 올바르지 않으면 쓰지 않는다
+# 쓸 값이 올바르지 않으면 쓰지 않는다. trial은 try가 있고 값이 1일 때만 쓴다(try를 지운 쪽이 trial을 따로 지우지 않아도 된다)
 bootconf_write() {
 	local f="$1"
 	bootconf_name_ok "$bc_default" || return 1
@@ -81,6 +86,7 @@ bootconf_write() {
 		if [ -n "$bc_try" ]; then
 			echo "try=$bc_try"
 			echo "tries=$bc_tries"
+			[ "${bc_trial:-}" != 1 ] || echo "trial=1"
 		fi
 		echo "pending=$bc_pending"
 		printf '%s' "$bc_extra"
@@ -138,7 +144,7 @@ bootconf_choose() {
 			bc_note="${bc_note:+$bc_note
 }try '$bc_try' did not come up in its tries, back to default"
 		fi
-		bc_try='' bc_tries=''
+		bc_try='' bc_tries='' bc_trial=''
 		bc_changed=1
 	fi
 	if [ "$bc_pending" -ge "$BOOTCONF_LIMIT" ]; then
@@ -153,14 +159,17 @@ bootconf_choose() {
 }
 
 # 잘 켜졌다고 적는다(루트의 boot-ok). $1 켠 서브볼륨, $2 켠 길(try|default). bc_*를 읽은 뒤에 부른다.
-# 바꿀 것이 있으면 0, 없으면(이미 적었거나 boot.conf가 그새 바뀌었으면) 1
+# 바꿀 것이 있으면 0, 없으면(이미 적었거나 boot.conf가 그새 바뀌었으면) 1.
+# trial=1인 try는 default로 올리지 않고 지우기만 한다. default의 pending도 그대로 둔다(그 루트로 켠 것이 아니다)
 bootconf_bless() {
 	case $2 in
 	try)
 		[ -n "$bc_try" ] && [ "$bc_try" = "$1" ] || return 1
-		bc_default=$1
-		bc_try='' bc_tries=''
-		bc_pending=0
+		if [ "${bc_trial:-}" != 1 ]; then
+			bc_default=$1
+			bc_pending=0
+		fi
+		bc_try='' bc_tries='' bc_trial=''
 		;;
 	default)
 		[ "$bc_default" = "$1" ] || return 1
@@ -169,6 +178,12 @@ bootconf_bless() {
 		;;
 	*) return 1 ;;
 	esac
+}
+
+# 다음 켜기 한 번만 $1을 켜 보고, 잘 켜져도 default로 올리지 않게 한다(buntos-factory try). bc_*를 읽은 뒤에 부르고
+# bootconf_write로 쓴다. 이 함수가 있는지로 부르는 쪽이 trial을 아는 판인지 본다
+bootconf_set_trial() {
+	bc_try=$1 bc_tries=1 bc_trial=1
 }
 
 # rootflags($1)에서 subvol=·subvolid=를 빼고 subvol=$2를 더한다

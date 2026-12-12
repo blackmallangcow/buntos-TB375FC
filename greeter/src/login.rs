@@ -50,7 +50,7 @@ struct Login {
 }
 
 pub fn build(shared: &Rc<Shared>, users: Vec<User>) -> gtk::Widget {
-    let tr = &shared.tr;
+    let tr = &shared.tr();
     let view = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .css_classes(["greeter-login"])
@@ -227,7 +227,7 @@ impl Login {
             args.set("name", name.clone());
             self.entry
                 .update_property(&[gtk::accessible::Property::Label(
-                    &self.shared.tr.get_with("login-password-for", &args),
+                    &self.shared.tr().get_with("login-password-for", &args),
                 )]);
         }
         self.entry.set_text("");
@@ -334,13 +334,13 @@ impl Login {
             LoginError::Auth => {
                 eprintln!("bunt-greeter: authentication failed");
                 self.shake();
-                self.show_message(&self.shared.tr.get("login-wrong-password"));
+                self.show_message(&self.shared.tr().get("login-wrong-password"));
             }
             LoginError::Failed(description) => {
                 eprintln!("bunt-greeter: login failed: {description}");
                 let mut args = FluentArgs::new();
                 args.set("error", description);
-                self.show_message(&self.shared.tr.get_with("login-failed", &args));
+                self.show_message(&self.shared.tr().get_with("login-failed", &args));
             }
         }
     }
@@ -425,7 +425,7 @@ impl Login {
                 args.set("name", name.clone());
                 self.entry
                     .update_property(&[gtk::accessible::Property::Label(
-                        &self.shared.tr.get_with("login-password-for", &args),
+                        &self.shared.tr().get_with("login-password-for", &args),
                     )]);
             }
         }
@@ -441,7 +441,7 @@ fn loading_bar(shared: &Shared) -> gtk::ProgressBar {
         .css_classes(["greeter-loading"])
         .build();
     bar.update_property(&[gtk::accessible::Property::Label(
-        &shared.tr.get("setup-signing-in"),
+        &shared.tr().get("setup-signing-in"),
     )]);
     bar
 }
@@ -452,7 +452,7 @@ pub fn show_signing_in(shared: &Rc<Shared>, name: &str) {
         .orientation(gtk::Orientation::Vertical)
         .css_classes(["greeter-login"])
         .build();
-    view.append(&clock(&shared.tr));
+    view.append(&clock(&shared.tr()));
     view.append(&gtk::Box::builder().vexpand(true).build());
     let account = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -503,7 +503,7 @@ fn power_buttons(shared: &Rc<Shared>) -> gtk::Box {
         ("system-reboot-symbolic", "power-restart", "Reboot"),
         ("system-shutdown-symbolic", "power-off", "PowerOff"),
     ] {
-        let text = shared.tr.get(label);
+        let text = shared.tr().get(label);
         let button = gtk::Button::builder()
             .icon_name(icon)
             .halign(gtk::Align::Center)

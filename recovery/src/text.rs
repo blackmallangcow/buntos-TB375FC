@@ -57,18 +57,21 @@ pub const FACTORY_BODY_1: &str =
 pub const FACTORY_BODY_BOLD: &str = "파일 꺼내기";
 pub const FACTORY_BODY_2: &str = "로 옮기십시오.";
 pub const ERASES: &str = "지우는 것";
-pub const ERASES_LIST: [&str; 4] = [
+// 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1b절, 사용자 승인한 시안 v2): 공장 초기화는 시스템을 마지막으로 설치한 판으로
+// 돌리고 옛 시스템과 되돌리기 지점까지 지운다. 그래서 지우는 것의 넷째 줄(설치한 앱의 설정)을 바꾸고, 남기는 것에서
+// 시스템과 커널 줄을 설치한 판 줄로 바꾸고 이전 시스템 줄을 뺐다. (mkfont.py가 큰따옴표 사이 글자를 글꼴에 넣으므로
+// 주석에는 큰따옴표를 쓰지 않는다)
+pub const ERASES_LIST: &[&str] = &[
     "사용자 계정과 암호",
     "홈 폴더의 모든 파일",
     "Wi-Fi 암호, 얼굴 정보",
-    "설치한 앱의 설정",
+    "설치한 앱과 받은 업데이트",
 ];
 pub const KEEPS: &str = "남기는 것";
-pub const KEEPS_LIST: [&str; 4] = [
-    "buntOS 시스템과 커널",
+pub const KEEPS_LIST: &[&str] = &[
+    "buntOS(마지막으로 설치한 판)",
     "펌웨어",
     "안드로이드(슬롯 a)",
-    "이전 시스템 하나",
 ];
 pub const HOLD_CAPTION: [&str; 2] = ["전원 키를 3초 동안", "누르고 있으면 지웁니다"];
 pub const HOLD_TO_ERASE: &str = "3초 누름: 지우기";

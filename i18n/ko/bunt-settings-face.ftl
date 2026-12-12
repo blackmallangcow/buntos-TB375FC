@@ -9,6 +9,8 @@ face-footnote = 얼굴 사진은 저장하지 않습니다. 얼굴에서 뽑은 
 face-not-enrolled = 얼굴을 등록하지 않았습니다
 face-not-enrolled-description = 얼굴을 등록하면 카메라를 바라보는 것으로 화면 잠금을 풀 수 있습니다.
 face-enroll = 얼굴 등록…
+# 처음 켜기의 얼굴 인식 카드(first_run_face.rs)에서 등록하지 않고 끝내기
+face-first-run-later = 나중에 하기
 face-base = 기본 모습
 face-extra = 추가 모습 { $index }
 face-date = { $month }월 { $day }일

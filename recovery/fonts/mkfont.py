@@ -77,6 +77,9 @@ def main():
     chars = {chr(c) for c in range(0x20, 0x7F)} | text_chars()
     for weight in WEIGHTS:
         font = TTFont(src / f'Pretendard-{weight}.otf')
+        # 바뀐 곳(2026-12-12): 저장할 때 head의 고친 시각을 지금으로 바꾸지 않고 원본 것을 둔다. 같은 글과 같은 원본이면
+        # 바이트까지 같은 글꼴이 나와, 글을 고친 커밋에서 글꼴이 바뀐 까닭이 글자뿐인지 볼 수 있다
+        font.recalcTimestamp = False
         opts = subset.Options()
         # 화면 프로그램(fontdue)은 모양 다듬기와 GPOS 커닝을 하지 않는다. 배치 표를 다 뺀다
         opts.layout_features = []
