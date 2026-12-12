@@ -42,6 +42,31 @@ setup-error-password-invalid = 암호에는 줄바꿈을 넣을 수 없고, 너�
 setup-error-password-mismatch = 암호가 일치하지 않습니다. 다시 입력하십시오.
 setup-error-failed = 계정을 만들지 못했습니다: { $error }
 
+# 처음 켜기의 앞 단계 (greeter/src/first_run.rs). 계정 만들기 카드와 같은 꼴이다
+setup-back = 뒤로
+setup-later = 나중에
+# 카드 아래 점의 접근성 이름
+setup-step = { $total }단계 중 { $step }단계
+setup-language-title = 언어와 지역
+setup-language-display = 표시 언어
+setup-timezone = 시간대
+setup-input-sources = 입력 소스
+setup-input-abc = ABC
+setup-input-hangul = 두벌식
+setup-language-error = 언어를 바꾸지 못했습니다: { $error }
+setup-timezone-error = 시간대를 바꾸지 못했습니다: { $error }
+setup-wifi-title = Wi-Fi 네트워크 고르기
+setup-wifi-searching = 네트워크를 찾는 중…
+setup-wifi-password = 암호
+setup-wifi-join = 연결
+setup-wifi-joining = 연결 중…
+setup-wifi-connected = 연결됨
+# 자물쇠 그림의 접근성 이름
+setup-wifi-secured = 암호 필요
+setup-wifi-wrong-password = “{ $name }”에 연결하지 못했습니다. 암호를 확인하십시오.
+setup-wifi-error = 연결하지 못했습니다: { $error }
+setup-wifi-enterprise = 회사·학교용(802.1X) 네트워크는 아직 지원하지 않습니다.
+
 # 잠금 화면 (bunt-lock, macOS의 화면 잠금). 시각, 암호 칸, 틀린 암호 안내는 위의 로그인 화면 문구를 함께 쓴다
 # 여러 번 틀려 기다려야 할 때. $count: 남은 초나 분
 lock-retry-seconds = { $count }초 후에 다시 시도하십시오.
