@@ -58,10 +58,13 @@ impl Fcitx {
             let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
                 return;
             };
+            // fcitx5는 컴포지터가 띄운다. 없을 때 D-Bus가 띄우게 두면(프록시를 만들 때와 부를 때) 그 fcitx5는 입력기
+            // 프로토콜을 받지 못한 채 이름을 쥐어, 컴포지터가 띄운 fcitx5가 이름을 얻지 못한다. 주인은 프록시가 따라간다
             let Ok(proxy) = gio::DBusProxy::new_future(
                 &bus,
                 gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES
-                    | gio::DBusProxyFlags::DO_NOT_CONNECT_SIGNALS,
+                    | gio::DBusProxyFlags::DO_NOT_CONNECT_SIGNALS
+                    | gio::DBusProxyFlags::DO_NOT_AUTO_START,
                 None,
                 Some(FCITX),
                 CONTROLLER_PATH,

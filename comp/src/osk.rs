@@ -822,7 +822,7 @@ impl BuntState {
             .text_input()
             .focus()
             .and_then(|focus| self.surface_origin(&focus));
-        if let Some((origin, _)) = origin {
+        if let Some(origin) = origin {
             let rect = Rectangle::new((origin.x + x, origin.y + y).into(), (width, height).into());
             self.osk.tap.cursor(rect, Instant::now());
         }

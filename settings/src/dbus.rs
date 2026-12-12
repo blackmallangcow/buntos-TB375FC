@@ -37,6 +37,7 @@ pub struct Remote {
     pub bus: gio::DBusConnection,
     pub name: &'static str,
     pub path: String,
+    flags: gio::DBusCallFlags,
 }
 
 impl Remote {
@@ -45,12 +46,23 @@ impl Remote {
             bus: bus.clone(),
             name,
             path: path.into(),
+            flags: gio::DBusCallFlags::NONE,
         }
+    }
+
+    /// 이름의 주인이 없을 때 D-Bus가 서비스를 띄우지 않게 부른다. 컴포지터가 직접 띄우는 서비스(입력기 fcitx5)에 쓴다:
+    /// D-Bus가 띄운 것은 컴포지터의 연결을 받지 못해 제 일을 못 하면서 이름을 쥔다
+    pub fn without_auto_start(mut self) -> Self {
+        self.flags = gio::DBusCallFlags::NO_AUTO_START;
+        self
     }
 
     /// 같은 서비스의 다른 객체
     pub fn at(&self, path: impl Into<String>) -> Self {
-        Self::new(&self.bus, self.name, path)
+        Self {
+            path: path.into(),
+            ..self.clone()
+        }
     }
 
     pub async fn call(
@@ -78,7 +90,7 @@ impl Remote {
                 method,
                 args.as_ref(),
                 None,
-                gio::DBusCallFlags::NONE,
+                self.flags,
                 timeout_ms,
             )
             .await
