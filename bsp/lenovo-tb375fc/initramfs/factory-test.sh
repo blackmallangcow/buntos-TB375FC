@@ -351,9 +351,13 @@ check "try: 다음 켜기는 그 루트, 잘 켜져도 그다음은 buntos-full"
 	'[ "$first" = "try $T" ] && [ "$second" = "default buntos-full" ] && ! grep -q "^tr" "$top/boot.conf"'
 printf 'default=buntos-full\npending=0\n' >"$top/boot.conf"
 echo scratch >"$top/$T/scratch"
+# 켜 본 루트가 처음 켤 때 만드는 /swap 서브볼륨(swapfile)과 그 안의 서브볼륨
+btrfs -q subvolume create "$top/$T/swap"
+btrfs -q subvolume create "$top/$T/swap/inner"
 cp "$w/cmdline.release" "$w/cmdline"
 run try
-check "try: 다시 하면 지난 try 루트를 새로 뜬다" '[ $rc = 0 ] && [ ! -e "$top/$T/scratch" ] && grep -qx trial=1 "$top/boot.conf"'
+check "try: 다시 하면 지난 try 루트를(안의 서브볼륨까지) 지우고 새로 뜬다" \
+	'[ $rc = 0 ] && [ ! -e "$top/$T/scratch" ] && [ ! -e "$top/$T/swap/inner" ] && grep -qx trial=1 "$top/boot.conf"'
 check "try(release): SSH 키를 옮기지 않는다" '[ ! -e "$top/$T/root/.ssh/authorized_keys" ]'
 first=$(boot_once bad)
 second=$(boot_once bad)

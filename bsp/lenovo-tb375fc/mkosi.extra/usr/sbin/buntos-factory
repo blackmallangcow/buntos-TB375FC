@@ -176,9 +176,14 @@ firmware_check() {
 	fw_count=$(wc -l <"$d/SHA256SUMS")
 }
 
-# 경로 하나를 지운다. 서브볼륨은 btrfs로, 아니면 rm -rf로(안에 서브볼륨이 있으면 rm이 실패한다)
+# 경로 하나를 지운다. 안의 서브볼륨(켜 본 루트가 처음 켤 때 만든 /swap 따위)을 안쪽부터 지우고, 서브볼륨은 btrfs로,
+# 아니면 rm -rf로 지운다. btrfs-progs 6.12 전의 subvolume delete에는 --recursive가 없다
 remove() {
 	[ -e "$1" ] || [ -L "$1" ] || return 0
+	if [ -d "$1" ] && [ ! -L "$1" ]; then
+		find "$1" -mindepth 1 -depth -type d -inum 256 -print0 | xargs -0 -r btrfs subvolume delete >/dev/null ||
+			return 1
+	fi
 	if is_subvol "$1"; then
 		btrfs subvolume delete "$1" >/dev/null
 	else
