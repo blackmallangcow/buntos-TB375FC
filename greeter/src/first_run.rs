@@ -96,6 +96,14 @@ pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
         .vhomogeneous(false)
         .interpolate_size(true)
         .build();
+    // 바뀐 곳(2026-12-12 맥 VM 시험): GTK 4.20부터 스택은 넘기는 동안 overflow를 hidden으로 두고, 넘김이 끝까지
+    // 가면 되돌리지 않는다(gtk_stack_transition_cb). 그래서 넘겨 온 카드(Wi-Fi, 계정)의 그림자가 스택 가장자리에서
+    // 잘려 카드 뒤로 옅은 사각형이 남았다. 넘김이 끝나면 되돌린다
+    stack.connect_transition_running_notify(|stack| {
+        if !stack.is_transition_running() {
+            stack.set_overflow(gtk::Overflow::Visible);
+        }
+    });
     let dots = gtk::Box::builder()
         .spacing(10)
         .halign(gtk::Align::Center)
