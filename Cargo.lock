@@ -277,6 +277,7 @@ dependencies = [
 name = "bunt-greeter"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "bunt-face-glyph",
  "bunt-i18n",
  "bunt-keyboard",

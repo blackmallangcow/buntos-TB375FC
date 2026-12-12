@@ -24,6 +24,8 @@ name = "bunt-lock"
 path = "src/lock/main.rs"
 
 [dependencies]
+# buntd-setup: Wi-Fi 연결을 기다리는 타이머. zbus가 이미 쓰는 실행기의 것이라 새 크레이트가 들지 않는다
+async-io = "2"
 # 잠금 화면의 얼굴 인식: 셸과 시스템 설정이 쓰는 것과 같은 얼굴 기호
 bunt-face-glyph = { path = "../face/glyph" }
 bunt-i18n = { path = "../i18n" }
