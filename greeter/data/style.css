@@ -206,6 +206,13 @@ button.greeter-power:hover {
   font-size: var(--text-title3);
 }
 
+/* 바뀐 곳(2026-12-12 기기에서 켜 보며 찾음): 简体中文은 한자가 없는 Pretendard 대신 Noto Sans CJK SC로 그리는데, 그
+ * 글꼴의 줄 높이(글자 크기의 약 1.45배)가 Pretendard(약 1.19배)보다 커서 그 언어를 고르면 카드가 10px쯤 커지고
+ * 위아래 여백이 달라졌다. 줄 높이를 글꼴이 아니라 글자 크기에 묶어(길이 값) 어느 언어든 카드 크기가 같다 */
+.setup-card label {
+  line-height: 1.2em;
+}
+
 .setup-badge {
   border-radius: var(--radius-capsule);
   background-image: linear-gradient(to bottom, color-mix(in srgb, var(--gray) 70%, white), var(--gray));
