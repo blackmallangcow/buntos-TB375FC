@@ -228,6 +228,56 @@ fn take_inhibitor(connection: &blocking::Connection) -> Option<OwnedFd> {
     }
 }
 
+/// 잠자기를 청한다 (Suspend). 쓰지 않을 때 배터리로 쓰는 중이면 부른다 (idle.rs). 청했으면 true
+pub fn suspend() -> bool {
+    let Ok(connection) = blocking::Connection::system()
+        .inspect_err(|err| tracing::warn!("no system bus to suspend: {err}"))
+    else {
+        return false;
+    };
+    match connection.call_method(
+        Some(LOGIN1),
+        MANAGER_PATH,
+        Some(MANAGER),
+        "Suspend",
+        &(false,),
+    ) {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::warn!("logind refused to suspend: {err}");
+            false
+        }
+    }
+}
+
+/// 전원 키를 logind가 다루지 않게 막는 잠금 (HandlePowerKey). 파일을 닫으면 풀린다. 쓰지 않을 때 화면을 끈 동안
+/// 전원 키는 화면만 깨워야 한다: logind가 받으면 깨우는 그 누름으로 잠들어, 한 번 더 눌러야 화면이 켜졌다
+/// (idle.rs). 로그인 화면에는 logind 스레드가 없으므로 시스템 버스에 따로 붙는다. 화면을 끌 때만 부른다
+pub fn block_power_key() -> Option<OwnedFd> {
+    let connection = blocking::Connection::system()
+        .inspect_err(|err| tracing::warn!("no system bus to take the power key: {err}"))
+        .ok()?;
+    let reply = connection.call_method(
+        Some(LOGIN1),
+        MANAGER_PATH,
+        Some(MANAGER),
+        "Inhibit",
+        &(
+            "handle-power-key",
+            "bunt-comp",
+            "The power key wakes the idle screen",
+            "block",
+        ),
+    );
+    match reply.and_then(|reply| reply.body().deserialize::<zvariant::OwnedFd>()) {
+        Ok(fd) => Some(fd.into()),
+        Err(err) => {
+            tracing::warn!("cannot take the power key from logind while the screen is idle: {err}");
+            None
+        }
+    }
+}
+
 /// logind의 신호 하나를 받아 이벤트 루프로 넘기는 스레드
 fn listen(
     connection: &blocking::Connection,
