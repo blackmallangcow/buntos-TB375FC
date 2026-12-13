@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 buntOS contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- 깨어 있기: 비스듬한 알약 (반은 채우고 반은 테두리) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <g transform="rotate(-45 8 8)">
+    <path fill="#000" d="M8 4.5H5.25a3.5 3.5 0 0 0 0 7H8Z"/>
+    <path fill="#000" d="M8 4.5h2.75a3.5 3.5 0 0 1 0 7H8v-1.5h2.75a2 2 0 0 0 0-4H8Z"/>
+  </g>
+</svg>

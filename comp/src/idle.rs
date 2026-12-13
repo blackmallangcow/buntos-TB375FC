@@ -11,6 +11,9 @@
 //! - 시계는 사람의 입력(libinput)만 센다. 덮개 스위치와 잠자기에서 깨어난 것도 입력으로 센다
 //! - 화면이 꺼진 동안 전원 키는 화면만 깨운다: 그동안 logind의 전원 키 처리(HandlePowerKey)를 막는다
 //!   (logind.rs의 `block_power_key`). 막지 않으면 깨우려고 누른 키로 잠들었다
+//! - 깨어 있기(제어 센터, 시스템 설정의 배터리)를 켜 두면 쓰지 않아도 화면을 끄거나 잠들지 않고, 전원 키는 잠들지
+//!   않고 화면만 끈다(그동안 logind의 전원 키 처리를 늘 막는다). AI 에이전트나 내려받기가 화면을 끈 채 계속 돈다.
+//!   화면 끄기·잠자기 시간은 그대로 두고 그동안 쓰지 않을 뿐이다. 다음 로그인에도 그대로다(prefs.stay_awake)
 //! - 0초이면 끄지 않는다. 배터리가 없는 기기(데스크톱, 가상 기기)는 설정이 없으면 끄지 않는다: 늘 꽂혀 있고,
 //!   사람 입력 없이 에이전트로 오래 도는 e2e 시험이 꺼진 잠금 화면에 막히지 않게 한다. 환경 변수
 //!   `BUNT_IDLE_BLANK_SECS`가 설정보다 앞선다 (시험용)
@@ -43,6 +46,9 @@ pub const TICK: Duration = Duration::from_secs(1);
 
 /// 깨운 뒤 전원 키를 logind에 돌려주기까지 기다리는 시간. 깨운 누름을 logind가 늦게 읽어도 잠들지 않게 한다
 pub const POWER_KEY_GRACE: Duration = Duration::from_millis(1500);
+
+/// 전원 키의 evdev 코드 (KEY_POWER)
+pub const KEY_POWER: u32 = 116;
 
 /// 시험용 환경 변수
 pub const ENV: &str = "BUNT_IDLE_BLANK_SECS";
@@ -189,6 +195,25 @@ pub struct Idle {
     pub power_key_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     /// logind의 전원 키 처리를 막는 잠금. 닫으면 풀린다
     pub power_key: Option<std::os::fd::OwnedFd>,
+    /// 깨어 있기: 쓰지 않아도 화면을 끄거나 잠들지 않고, 전원 키는 화면만 끈다
+    pub stay_awake: bool,
+    /// 시작한 뒤 전원 키를 한 번 맞췄다 (지난 로그인의 깨어 있기)
+    pub power_key_synced: bool,
+}
+
+impl Idle {
+    /// 지난 로그인의 깨어 있기를 그대로 두고 시작한다 (prefs.stay_awake)
+    pub fn with_stay_awake(stay_awake: bool) -> Self {
+        Self {
+            stay_awake,
+            ..Self::default()
+        }
+    }
+
+    /// 지금 logind의 전원 키 처리를 막아야 하는가: 화면이 꺼져 있거나, 깨운 누름을 기다리거나, 깨어 있기
+    pub fn wants_power_key(&self) -> bool {
+        self.stay_awake || self.blanked || self.power_key_timer.is_some()
+    }
 }
 
 impl Default for Idle {
@@ -202,6 +227,8 @@ impl Default for Idle {
             sleep_requested: false,
             power_key_timer: None,
             power_key: None,
+            stay_awake: false,
+            power_key_synced: false,
         }
     }
 }
@@ -398,6 +425,24 @@ mod tests {
         assert!(has_battery_in(&root));
         assert!(on_battery_in(&root));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stay_awake_keeps_the_power_key_and_starts_from_the_saved_state() {
+        let idle = Idle::default();
+        assert!(!idle.stay_awake);
+        assert!(!idle.wants_power_key());
+        let idle = Idle::with_stay_awake(true);
+        assert!(idle.stay_awake);
+        assert!(idle.wants_power_key());
+        let idle = Idle {
+            blanked: true,
+            ..Idle::default()
+        };
+        assert!(
+            idle.wants_power_key(),
+            "a blank screen wakes on the power key"
+        );
     }
 
     #[test]

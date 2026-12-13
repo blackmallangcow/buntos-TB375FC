@@ -25,6 +25,7 @@ const ICON: &str = "org.buntos.ControlCenter-symbolic";
 const FOCUS_ICON: &str = "org.buntos.Focus-symbolic";
 const APPEARANCE_ICON: &str = "org.buntos.Appearance-symbolic";
 const LOW_POWER_ICON: &str = "org.buntos.LowPower-symbolic";
+const STAY_AWAKE_ICON: &str = "org.buntos.StayAwake-symbolic";
 /// 알림 배너를 보일지 (끄면 방해 금지). GNOME 공용 설정이라 다른 데스크톱 도구와 같은 값이다
 const NOTIFICATIONS_SCHEMA: &str = "org.gnome.desktop.notifications";
 
@@ -116,6 +117,41 @@ impl Backlight {
     }
 }
 
+/// 깨어 있기. 상태는 컴포지터 하나에 있고(GetStayAwake, SetStayAwake) 시스템 설정의 배터리와 같은 스위치다.
+/// 켜도 화면 끄기·잠자기 시간은 그대로다(컴포지터가 그동안 쓰지 않는다)
+struct StayAwake;
+
+impl StayAwake {
+    const NAME: &'static str = "org.buntos.Compositor";
+    const PATH: &'static str = "/org/buntos/Compositor";
+    const INTERFACE: &'static str = "org.buntos.Compositor1";
+
+    /// 켜져 있는지. 컴포지터가 GetStayAwake를 모르면(예전 컴포지터) None
+    fn current() -> Option<bool> {
+        Some(Self::call("GetStayAwake", None)?.get::<(bool,)>()?.0)
+    }
+
+    fn call(method: &str, args: Option<gtk::glib::Variant>) -> Option<gtk::glib::Variant> {
+        let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()?;
+        bus.call_sync(
+            Some(Self::NAME),
+            Self::PATH,
+            Self::INTERFACE,
+            method,
+            args.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+        )
+        .ok()
+    }
+
+    fn set(on: bool) {
+        Self::call("SetStayAwake", Some((on,).to_variant()));
+    }
+}
+
 fn read_number(path: PathBuf) -> Option<u32> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
@@ -127,6 +163,8 @@ enum Shape {
     Row,
     /// 동그라미 아래에 이름 (작은 모듈)
     Tile,
+    /// 넓은 줄: 동그라미 오른쪽에 이름과 긴 설명 (깨어 있기)
+    Wide,
 }
 
 /// 누르면 켜고 끄는 칸. macOS 제어 센터처럼 동그라미뿐 아니라 칸 어디를 눌러도 된다.
@@ -149,12 +187,13 @@ fn toggle(
             .label(if on { on_text } else { off_text })
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
-            .max_width_chars(12)
+            .max_width_chars(if matches!(shape, Shape::Wide) { 40 } else { 12 })
+            .wrap(matches!(shape, Shape::Wide))
             .css_classes(["cc-status"])
             .build()
     });
     let content = match shape {
-        Shape::Row => {
+        Shape::Row | Shape::Wide => {
             let text = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
                 .valign(gtk::Align::Center)
@@ -320,8 +359,22 @@ fn fill(menu: &Menu, tr: &Rc<Translations>, services: &Services) {
         grid.attach(&module_button(low_power, true), 3, 1, 1, 1);
     }
 
-    // 디스플레이 밝기 (내장 화면만)
+    // 깨어 있기: 켜 두면 저절로 화면이 꺼지거나 잠들지 않고, 전원 버튼은 화면만 끈다 (AI, 내려받기가 계속 돈다)
     let mut row = 2;
+    if let Some(awake) = StayAwake::current() {
+        let stay_awake = toggle(
+            STAY_AWAKE_ICON,
+            &tr.get("cc-stay-awake"),
+            Some((tr.get("cc-stay-awake-on"), tr.get("cc-stay-awake-off"))),
+            awake,
+            Shape::Wide,
+            StayAwake::set,
+        );
+        grid.attach(&module_button(stay_awake, false), 0, row, 4, 1);
+        row += 1;
+    }
+
+    // 디스플레이 밝기 (내장 화면만)
     if let Some(backlight) = Backlight::find() {
         let display = module();
         display.append(

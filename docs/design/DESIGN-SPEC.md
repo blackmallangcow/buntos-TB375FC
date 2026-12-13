@@ -1049,7 +1049,7 @@ macOS 26 시스템 설정을 따른다. 코드는 `settings/src/window.rs`(틀),
 ## 13. 아이콘
 
 - **기호 아이콘.** Adwaita 기호 아이콘(adwaita-icon-theme 51)을 먼저 쓴다.
-- **직접 만든 아이콘.** 없는 것은 `shell/data/icons/`에 16×16 기호 SVG(채움만, 검정)로 만들고 이름에 `org.buntos.` 접두사를 단다. 지금 있는 것: Logo, Apps, ControlCenter, Focus(방해 금지), Appearance(다크 모드), LowPower, Agent(AI 에이전트: 포인터와 반짝임), CaptureScreen·CaptureWindow·CaptureSelection(⇧⌘5 도구 막대의 꽉 찬 화면, 제목 막대가 있는 창, 점선 사각형), RecordScreen·RecordSelection(⇧⌘5 도구 막대의 화면 테두리·점선 사각형과 오른쪽 아래의 기록 점), KeyShift·KeyShiftOn·KeyCapsLock(화면 키보드의 Shift 끔, 한 번, Caps Lock), KeyDelete, KeyReturn, KeyGlobe(지구본), KeyboardHide(키보드 가리기), KeyCut·KeyCopy·KeyPaste(화면 키보드 단축 줄의 가위, 겹친 종이, 클립보드).
+- **직접 만든 아이콘.** 없는 것은 `shell/data/icons/`에 16×16 기호 SVG(채움만, 검정)로 만들고 이름에 `org.buntos.` 접두사를 단다. 지금 있는 것: Logo, Apps, ControlCenter, Focus(방해 금지), Appearance(다크 모드), LowPower, StayAwake(깨어 있기: 비스듬한 알약), Agent(AI 에이전트: 포인터와 반짝임), CaptureScreen·CaptureWindow·CaptureSelection(⇧⌘5 도구 막대의 꽉 찬 화면, 제목 막대가 있는 창, 점선 사각형), RecordScreen·RecordSelection(⇧⌘5 도구 막대의 화면 테두리·점선 사각형과 오른쪽 아래의 기록 점), KeyShift·KeyShiftOn·KeyCapsLock(화면 키보드의 Shift 끔, 한 번, Caps Lock), KeyDelete, KeyReturn, KeyGlobe(지구본), KeyboardHide(키보드 가리기), KeyCut·KeyCopy·KeyPaste(화면 키보드 단축 줄의 가위, 겹친 종이, 클립보드).
 - **앱 아이콘.** 컬러다(Dock 48px, 모든 앱 64px, 알림 32px). 패키지 매니저(`org.buntos.PackageManager`, `packages/data/`)는 파란 바탕에 열린 상자와 내려오는 화살표다. 아이콘이 없는 패키지도 이 그림으로 보인다.
 
 ## 14. UI를 바꿀 때 체크리스트
