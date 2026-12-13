@@ -118,6 +118,10 @@ power-duration = { $hours ->
        *[other] { $hours } hr { $minutes } min
     }
 }
+# Low battery notifications (20, 10, 5 %)
+power-low-title = Low Battery
+power-low-body = { $percent }% battery left. Connect the charger.
+power-low-critical-body = { $percent }% battery left. The tablet turns off at 2%. Save your work now and connect the charger.
 power-mode = Power Mode
 power-mode-low = Low Power Mode
 power-mode-automatic = Automatic

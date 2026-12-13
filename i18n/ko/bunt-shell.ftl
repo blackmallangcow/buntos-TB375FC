@@ -118,6 +118,10 @@ power-duration = { $hours ->
        *[other] { $hours }시간 { $minutes }분
     }
 }
+# 배터리 부족 알림 (20, 10, 5 %)
+power-low-title = 배터리 부족
+power-low-body = 배터리가 { $percent }% 남았습니다. 충전기를 연결하세요.
+power-low-critical-body = 배터리가 { $percent }% 남았습니다. 2%가 되면 전원이 꺼집니다. 지금 작업을 저장하고 충전기를 연결하세요.
 power-mode = 전원 모드
 power-mode-low = 저전력 모드
 power-mode-automatic = 자동
