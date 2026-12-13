@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 시스템 설정의 배터리가 pkexec로 부르는 도우미 (polkit 동작 org.buntos.sleep-power-off).
+# 배터리로 이만큼(시간) 잠들어 있으면 전원을 끈다. 0은 끄지 않는다. charge-sleep이 다음 잠자기부터 읽는다
+set -e
+case "$1" in 0|12|24|48) ;; *) echo "hours must be 0, 12, 24 or 48" >&2; exit 2 ;; esac
+mkdir -p /etc/buntos
+printf 'after_hours=%s\n' "$1" > /etc/buntos/sleep-power-off.new
+mv -f /etc/buntos/sleep-power-off.new /etc/buntos/sleep-power-off

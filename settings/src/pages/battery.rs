@@ -98,6 +98,7 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
     column.append(&content);
     // 메뉴 막대 묶음은 다시 그리지 않으므로 따로 둔다
     menu_bar_group(context, &column);
+    sleep_group(context, &column);
 
     let page = Rc::new(BatteryPage {
         context: context.clone(),
@@ -416,6 +417,119 @@ async fn read_profiles(bus: &gio::DBusConnection) -> Option<Profiles> {
     None
 }
 
+const SLEEP_OFF_HELPER: &str = "/usr/libexec/buntos/bunt-sleep-power-off";
+const SLEEP_OFF_CONFIG: &str = "/etc/buntos/sleep-power-off";
+/// 배터리로 잠든 뒤 전원을 끄는 시간 칸: 안 함(0), 12, 24, 48시간
+const SLEEP_OFF_HOURS: [u32; 4] = [0, 12, 24, 48];
+
+/// 잠든 동안: 배터리로 오래 잠들어 있으면 전원 끄기. 기기 BSP가 도우미(bunt-sleep-power-off)를 둘 때만 보인다.
+/// 기본은 「안 함」이다. 거의 빈 배터리에서 끄는 것은 이 값과 따로 늘 한다(TB375FC의 charge-sleep)
+fn sleep_group(context: &Rc<Context>, column: &gtk::Box) {
+    if !std::path::Path::new(SLEEP_OFF_HELPER).exists() {
+        return;
+    }
+    let tr = &context.tr;
+    let list = widgets::group(
+        column,
+        Some(&tr.get("battery-sleep")),
+        Some(&tr.get("battery-sleep-description")),
+    );
+    let labels: Vec<String> = SLEEP_OFF_HOURS
+        .iter()
+        .map(|&hours| {
+            if hours == 0 {
+                tr.get("battery-sleep-power-off-never")
+            } else {
+                duration_text(tr, i64::from(hours) * 3600)
+            }
+        })
+        .collect();
+    let current = sleep_off_hours(&std::fs::read_to_string(SLEEP_OFF_CONFIG).unwrap_or_default());
+    let index = SLEEP_OFF_HOURS
+        .iter()
+        .position(|&hours| hours == current)
+        .unwrap_or(0);
+    list.append(&helper_choice_row(
+        context,
+        "battery-sleep-power-off",
+        "battery-sleep-power-off-error",
+        SLEEP_OFF_HELPER,
+        &labels,
+        &SLEEP_OFF_HOURS,
+        index,
+    ));
+}
+
+/// sleep-power-off 파일의 after_hours. 없거나 읽지 못하면 0(안 함)
+fn sleep_off_hours(text: &str) -> u32 {
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(key, _)| key.trim() == "after_hours")
+        .and_then(|(_, value)| value.trim().parse::<f64>().ok())
+        .map_or(0, |hours| hours.max(0.0).round() as u32)
+}
+
+/// 고른 값을 관리자 인증을 거쳐(pkexec) helper에 넘기는 드롭다운 줄. 실패하거나 인증 창을 닫으면 앞의 값으로
+/// 돌린다
+fn helper_choice_row(
+    context: &Rc<Context>,
+    label: &str,
+    error: &'static str,
+    helper: &'static str,
+    labels: &[String],
+    values: &[u32],
+    index: usize,
+) -> gtk::ListBoxRow {
+    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let dropdown = gtk::DropDown::from_strings(&refs);
+    dropdown.set_selected(index as u32);
+    let applied = Rc::new(std::cell::Cell::new(index as u32));
+    let context_ = context.clone();
+    let values = values.to_vec();
+    dropdown.connect_selected_notify(move |dropdown| {
+        let selected = dropdown.selected();
+        if selected == applied.get() {
+            return;
+        }
+        let Some(value) = values.get(selected as usize) else {
+            return;
+        };
+        let (context, applied, dropdown) = (context_.clone(), applied.clone(), dropdown.clone());
+        let value = value.to_string();
+        glib::spawn_future_local(async move {
+            let argv = [
+                std::ffi::OsStr::new("pkexec"),
+                std::ffi::OsStr::new(helper),
+                std::ffi::OsStr::new(&value),
+            ];
+            let outcome = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDERR_PIPE) {
+                Ok(process) => match process.communicate_utf8_future(None).await {
+                    Ok(_) if process.exit_status() == 0 => Ok(()),
+                    // 126: 인증 창을 닫았다
+                    Ok(_) if process.exit_status() == 126 => Err(None),
+                    Ok((_, stderr)) => Err(Some(
+                        stderr
+                            .map(|text| text.trim().to_owned())
+                            .unwrap_or_default(),
+                    )),
+                    Err(err) => Err(Some(err.to_string())),
+                },
+                Err(err) => Err(Some(err.to_string())),
+            };
+            match outcome {
+                Ok(()) => applied.set(selected),
+                Err(message) => {
+                    if let Some(message) = message {
+                        context.notify_error(error, message);
+                    }
+                    dropdown.set_selected(applied.get());
+                }
+            }
+        });
+    });
+    widgets::row(&context.tr.get(label), &dropdown)
+}
+
 fn level_icon(battery: &Battery) -> &'static str {
     let charging = battery.state == STATE_CHARGING;
     match (battery.percentage as u32, charging) {
@@ -561,5 +675,28 @@ mod tests {
             level_icon(&battery(100.0, STATE_FULL)),
             "battery-full-charged-symbolic"
         );
+    }
+
+    #[test]
+    fn sleep_power_off_reads_the_hours() {
+        assert_eq!(sleep_off_hours(""), 0);
+        assert_eq!(sleep_off_hours("after_hours=24\n"), 24);
+        assert_eq!(sleep_off_hours("below_percent=3\n after_hours = 12 \n"), 12);
+        assert_eq!(sleep_off_hours("after_hours=nope\n"), 0);
+        assert_eq!(sleep_off_hours("after_hours=-5\n"), 0);
+        for (lang, source) in [("ko", KO), ("en", EN)] {
+            let tr = Translations::from_source(lang, source);
+            for id in [
+                "battery-sleep",
+                "battery-sleep-description",
+                "battery-sleep-power-off",
+                "battery-sleep-power-off-never",
+                "battery-sleep-power-off-error",
+            ] {
+                assert_ne!(tr.get(id), id, "{lang}");
+            }
+        }
+        let tr = Translations::from_source("ko", KO);
+        assert_eq!(duration_text(&tr, 48 * 3600), "48시간");
     }
 }

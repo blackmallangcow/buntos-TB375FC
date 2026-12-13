@@ -49,13 +49,18 @@ RTC to look at the battery, more often near the cutoff, and powers off at 3 % (r
 twice), so the cell is not run flat while nobody looks. logind refuses a power off while
 its own suspend runs, so poweroff.target is started directly.
 
+Powering off after a long sleep on battery is an option, off unless chosen in the Battery
+settings: /etc/buntos/sleep-power-off (bunt-sleep-power-off) holds after_hours=, and
+below_percent= moves the cutoff above; 0 turns either off.
+
 Without the RTC alarm, or with a charger but without the driver parameter, it is one plain
 systemd-sleep, guarded the same way.
 
 /run/buntos/charge-sleep-test (JSON) is for unattended tests: "until" (epoch seconds)
 ends the job at that time, and "writes" ([{"cycle": n, "path": p, "value": v}]) writes
-values to files at the given check. On battery "battery_look_s" replaces the look
-interval and "dry_power_off" only logs the power off.
+values to files at the given check. On battery "battery_look_s" and "off_after_s" replace
+the look interval and the time asleep before powering off, and "dry_power_off" only logs
+the power off.
 """
 
 import json
@@ -116,8 +121,12 @@ SLEEP_SIGNAL = ("type='signal',sender='org.freedesktop.login1',"
                 "path='/org/freedesktop/login1',"
                 "interface='org.freedesktop.login1.Manager',member='PrepareForSleep'")
 
-# Asleep on battery: look at the battery this often, and power off at this charge
+# Asleep on battery: look at the battery this often, and power off at this charge or, when
+# chosen, after this long asleep. /etc/buntos/sleep-power-off (bunt-sleep-power-off) may set
+# after_hours= and below_percent= (0 turns that one off)
 BATTERY_LOOK_S = 2 * 3600
+OFF_CONF = "/etc/buntos/sleep-power-off"
+OFF_AFTER_HOURS = 0
 OFF_BELOW_PERCENT = 3
 # A wake by something else than the power key, a charger or the alarm: let its driver
 # finish, then sleep again
@@ -400,6 +409,22 @@ def boottime():
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
+def off_settings(test):
+    """(seconds asleep, percent) at which a sleep on battery powers off; None turns one off"""
+    after_h, below = OFF_AFTER_HOURS, OFF_BELOW_PERCENT
+    for line in read(OFF_CONF).splitlines():
+        key, _, value = line.partition("=")
+        try:
+            if key.strip() == "after_hours":
+                after_h = float(value)
+            elif key.strip() == "below_percent":
+                below = int(value)
+        except ValueError:
+            log(f"{OFF_CONF}: ignored {line.strip()!r}")
+    after = test.get("off_after_s", after_h * 3600)
+    return (after if after > 0 else None), (below if below > 0 else None)
+
+
 def capacity():
     try:
         return int(read(GAUGE + "/capacity"))
@@ -420,8 +445,9 @@ def battery(keys):
     """Asleep on battery until the power key or a charger. Returns why it ended; "power
     off" when the tablet is to be powered off"""
     test = load_test()
-    below = OFF_BELOW_PERCENT
+    after, below = off_settings(test)
     look = test.get("battery_look_s", BATTERY_LOOK_S)
+    start = boottime()
     quiet = []
     log("battery: start " + state())
     while True:
@@ -432,18 +458,22 @@ def battery(keys):
         if charger_in():
             return "plugged in"
         cap = capacity()
-        if cap is not None and cap <= below:
+        if below is not None and cap is not None and cap <= below:
             time.sleep(LOW_RECHECK_S)
             again = capacity()
             if again is not None and again <= below:
                 log(f"battery: {again} % left, powering off")
                 return "power off"
-        if cap is not None:
+        left = None if after is None else start + after - boottime()
+        if left is not None and left <= 0:
+            log(f"battery: asleep {after / 3600:.1f} h, powering off")
+            return "power off"
+        if below is not None and cap is not None:
             for margin, often in LOW_LOOKS:
                 if cap <= below + margin:
                     look = min(look, often)
                     break
-        wait = max(1, int(look))
+        wait = max(1, int(look if left is None else min(look, left)))
         if not arm(wait):
             return plain(keys)
         due = time.time() + wait

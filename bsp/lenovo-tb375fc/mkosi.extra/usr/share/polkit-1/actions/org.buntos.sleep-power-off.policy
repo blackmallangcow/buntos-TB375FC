@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+SPDX-FileCopyrightText: 2026 buntOS contributors
+SPDX-License-Identifier: GPL-3.0-or-later
+
+배터리로 오래 잠들면 전원을 끄는 시간을 바꾸는 동작. 시스템 설정의 배터리가 pkexec로 bunt-sleep-power-off를
+실행할 때 쓰인다. 앞에 앉은 사용자(allow_active)는 암호 없이 바꾼다: 값이 네 가지(안 함, 12, 24, 48시간)로
+정해져 있다. 원격 세션과 비활성 세션은 관리자 인증을 받는다.
+-->
+<policyconfig>
+  <action id="org.buntos.sleep-power-off">
+    <description>Change when the tablet powers off while asleep</description>
+    <message>Authentication is required to change when the tablet powers off while asleep</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/buntos/bunt-sleep-power-off</annotate>
+  </action>
+</policyconfig>
