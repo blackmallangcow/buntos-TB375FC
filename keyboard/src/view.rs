@@ -731,7 +731,7 @@ impl Inner {
             let mut column = 0u8;
             for slot in row {
                 if let Slot::Key(key) = slot {
-                    let slot_widget = self.key_widget(key);
+                    let slot_widget = self.key_widget(key, false);
                     self.grid.attach(
                         &slot_widget,
                         i32::from(column),
@@ -762,10 +762,11 @@ impl Inner {
             bar.remove(&child);
         }
         let mut column = 0u8;
-        for slot in layout::bar(self.commands.get()) {
+        let ctrl = self.board.borrow().ctrl();
+        for slot in layout::bar(self.commands.get(), ctrl) {
             let widget = match &slot {
                 Slot::Key(key) => {
-                    let widget = self.key_widget(key);
+                    let widget = self.key_widget(key, true);
                     placed.push(Placed {
                         slot: widget.clone(),
                         key: key.clone(),
@@ -787,9 +788,8 @@ impl Inner {
         }
     }
 
-    /// 칸 하나: 누를 자리이고 접근성 단추인 칸 안에 보이는 키. 단축 줄의 단추는 키의 바탕이 없다
-    fn key_widget(&self, key: &Key) -> gtk::Box {
-        let on_bar = matches!(key.action, Action::Command(_));
+    /// 칸 하나: 누를 자리이고 접근성 단추인 칸 안에 보이는 키. 단축 줄(`on_bar`)의 단추는 키의 바탕이 없다
+    fn key_widget(&self, key: &Key, on_bar: bool) -> gtk::Box {
         let mut classes = vec![if on_bar { "osk-bar-button" } else { "osk-key" }];
         if key.function && !on_bar {
             classes.push("function");
