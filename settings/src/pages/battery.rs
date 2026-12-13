@@ -96,7 +96,8 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         .spacing(20)
         .build();
     column.append(&content);
-    // 메뉴 막대 묶음은 다시 그리지 않으므로 따로 둔다
+    // 메뉴 막대와 앱별 사용 묶음은 다시 그리지 않으므로 따로 둔다
+    super::app_usage::group_widget(context, &column);
     menu_bar_group(context, &column);
 
     let page = Rc::new(BatteryPage {

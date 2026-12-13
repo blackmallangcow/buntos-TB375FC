@@ -408,3 +408,10 @@ keyboard-language-korean = Korean
 keyboard-language-english = English
 keyboard-language-japanese = Japanese
 keyboard-language-chinese = Chinese
+
+battery-apps = Apps
+battery-apps-description = Apps using the most CPU right now. Checked every 3 seconds only while this page is on screen, so it costs no battery. Quit lets the app save and close.
+battery-apps-now = Now { $percent }% · { $total } in all
+battery-apps-total = { $total } in all
+battery-apps-system = { $name } (system)
+battery-apps-quit = Quit

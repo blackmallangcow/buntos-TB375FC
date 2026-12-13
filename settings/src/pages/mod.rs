@@ -7,6 +7,7 @@ mod about;
 mod agent;
 
 pub use agent::ClientChoice;
+mod app_usage;
 mod appearance;
 mod battery;
 mod bluetooth;

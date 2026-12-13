@@ -422,3 +422,10 @@ keyboard-language-korean = 한국어
 keyboard-language-english = 영어
 keyboard-language-japanese = 일본어
 keyboard-language-chinese = 중국어
+
+battery-apps = 앱별 사용
+battery-apps-description = 지금 CPU를 많이 쓰는 앱입니다. 이 화면이 보이는 동안에만 3초마다 확인하고, 다른 화면으로 가면 멈춰 배터리를 더 쓰지 않습니다. 끄면 앱이 저장하고 닫힙니다.
+battery-apps-now = 지금 { $percent }% · 모두 { $total }
+battery-apps-total = 모두 { $total }
+battery-apps-system = { $name } (시스템)
+battery-apps-quit = 끄기
