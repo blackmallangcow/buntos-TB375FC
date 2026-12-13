@@ -13,6 +13,11 @@ layout = "us"
 repeat-delay = 400
 repeat-rate = 25
 
+[display]
+# 기기 화면(eDP, LVDS, DSI)에 쓸 가장 높은 주사율(Hz). 이보다 빠른 모드는 고를 수 없고 시스템 설정에도 보이지
+# 않는다. 0이면 제한하지 않는다. 패널은 빠른 모드를 내지만 GPU가 그 프레임을 지키지 못하는 기기에서 쓴다
+builtin-max-hz = 0
+
 [effects]
 # 셸 유리(메뉴, 제어 센터, Dock, 모든 앱 패널) 뒤를 흐리게 그린다. 셸 표면의 알파가 0.5 이상인 곳만
 blur = true

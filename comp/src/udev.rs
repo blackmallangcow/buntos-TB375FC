@@ -946,7 +946,8 @@ impl BuntState {
                 .values()
                 .map(|surface| surface.output.name()),
         );
-        let modes = sorted_modes(&info);
+        let builtin = is_builtin(&info);
+        let modes = sorted_modes(&info, builtin.then_some(self.config.display.builtin_max_hz));
         // 사용자가 고정한 모드가 있으면 그것을, 없으면 화면이 권하는 모드를 쓴다
         let saved = self.prefs.output(&name).cloned();
         let saved_rotation = saved.as_ref().and_then(|prefs| prefs.rotation);
@@ -957,12 +958,6 @@ impl BuntState {
             .unwrap_or(modes[0]);
         let wl_mode = WlMode::from(drm_mode);
         let (width_mm, height_mm) = info.size().unwrap_or((0, 0));
-        let builtin = matches!(
-            info.interface(),
-            connector::Interface::EmbeddedDisplayPort
-                | connector::Interface::LVDS
-                | connector::Interface::DSI
-        );
         let preferred_scale = recommended_scale(
             WlMode::from(modes[0]).size,
             (width_mm as i32, height_mm as i32),
@@ -1110,7 +1105,8 @@ impl BuntState {
                     continue;
                 }
             };
-            let modes = sorted_modes(&info);
+            let cap = is_builtin(&info).then_some(self.config.display.builtin_max_hz);
+            let modes = sorted_modes(&info, cap);
             let surface = self.backend.outputs.get_mut(&crtc).unwrap();
             if modes
                 .iter()
@@ -3095,10 +3091,28 @@ fn find_mode(modes: &[DrmMode], pin: ModePref) -> Option<DrmMode> {
         .copied()
 }
 
+/// 기기에 붙은 화면인가 (eDP, LVDS, DSI)
+fn is_builtin(info: &connector::Info) -> bool {
+    matches!(
+        info.interface(),
+        connector::Interface::EmbeddedDisplayPort
+            | connector::Interface::LVDS
+            | connector::Interface::DSI
+    )
+}
+
 /// 커넥터의 모드를 화면이 권하는 것부터, 그다음 큰 해상도와 높은 주사율 순으로 늘어놓는다.
-/// 크기와 주사율이 같은 모드가 여럿이면 앞의 것만 둔다
-fn sorted_modes(info: &connector::Info) -> Vec<DrmMode> {
+/// 크기와 주사율이 같은 모드가 여럿이면 앞의 것만 둔다. `max_hz`(0이 아닌 것)보다 빠른 모드는 뺀다: 화면이 권하는
+/// 모드가 빠지면 남은 것 가운데 큰 해상도와 높은 주사율이 앞이다. 다 빠지면 그대로 둔다
+fn sorted_modes(info: &connector::Info, max_hz: Option<u32>) -> Vec<DrmMode> {
     let mut modes = info.modes().to_vec();
+    if let Some(max_hz) = max_hz.filter(|hz| *hz > 0) {
+        // mHz. 반올림 오차(119.9 Hz 따위)를 넘기게 0.5 Hz를 더 준다
+        let limit = i64::from(max_hz) * 1000 + 500;
+        if modes.iter().any(|mode| i64::from(mode_key(mode).2) <= limit) {
+            modes.retain(|mode| i64::from(mode_key(mode).2) <= limit);
+        }
+    }
     modes.sort_by_key(|mode| {
         let (width, height) = mode.size();
         (

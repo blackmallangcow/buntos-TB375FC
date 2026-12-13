@@ -31,6 +31,19 @@ pub struct Config {
     /// GPU의 프레임 바닥 (frame_floor.rs). 없으면 기본값이다
     #[serde(default)]
     pub gpu: Gpu,
+    /// 화면 (udev.rs). 없으면 기본값이다
+    #[serde(default)]
+    pub display: Display,
+}
+
+/// 화면
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Display {
+    /// 기기 화면(eDP, LVDS, DSI)에 쓸 가장 높은 주사율 (Hz). 이보다 빠른 모드는 고를 수 없고 시스템 설정에도
+    /// 보이지 않는다. 0이면 제한하지 않는다
+    #[serde(default)]
+    pub builtin_max_hz: u32,
 }
 
 /// GPU (frame_floor.rs)
@@ -216,6 +229,8 @@ mod tests {
         assert_eq!(config.input.mode, ModeSetting::Auto);
         // 사람이 화면을 움직이는 동안 60프레임을 지키고, GPU의 최고 클럭까지 올린다
         assert_eq!(config.gpu.min_fps, 60);
+        // 기기 화면의 주사율은 제한하지 않는다
+        assert_eq!(config.display.builtin_max_hz, 0);
         assert_eq!(config.gpu.min_fps_max_mhz, 0);
         // [gpu]가 없는 옛 설정 파일도 같은 값이다
         let old: Config = toml::from_str(&DEFAULT.replace("[gpu]", "[gpu-unknown]")).unwrap();
