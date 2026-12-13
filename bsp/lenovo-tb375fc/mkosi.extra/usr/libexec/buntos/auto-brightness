@@ -1,0 +1,122 @@
+#!/usr/bin/python3 -I
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Auto-brightness from the SCP light sensor (tb375fc-als).
+
+Runs as a user service while ~/.config/buntos/auto-brightness exists. Once a second it reads lux,
+maps it to 5-90 % of the backlight maximum (never fully dark, never full), and fades the backlight there one step at
+a time. Light is read only every 5 s and small changes are ignored. A change it did not make is the user's preference: it becomes a
+lasting offset on the curve (saved in ~/.config/buntos/auto-brightness). Nothing is done while
+the backlight is 0 (screen off) or the session is not active.
+"""
+import glob, math, os, subprocess, time
+
+CONF = os.path.expanduser("~/.config/buntos/auto-brightness")
+FLOOR, CEIL = 0.05, 0.90
+CHECK = 5.0   # seconds between light readings
+FADE = 3.0    # longest fade, seconds
+STEP_LOG = 0.3  # a change of about 2x in light before the screen follows
+SETTLE = 2      # ... seen on this many readings in a row
+
+def sensor():
+    for name in glob.glob("/sys/bus/iio/devices/*/name"):
+        if open(name).read().strip() == "tb375fc-als":
+            return os.path.dirname(name)
+    return None
+
+def backlight():
+    dev = sorted(glob.glob("/sys/class/backlight/*"))[0]
+    return dev, os.path.basename(dev), int(open(dev + "/max_brightness").read())
+
+def session():
+    out = subprocess.run(["busctl", "get-property", "org.freedesktop.login1",
+                          "/org/freedesktop/login1/user/self", "org.freedesktop.login1.User",
+                          "Display"], capture_output=True, text=True).stdout.split()
+    out = out[-1].strip('"') if len(out) >= 3 else ""
+    return out if out.startswith("/") else None
+
+def curve(lux, offset):
+    # log scale: ~1 lux dark room -> low end, ~3000 lux bright indoor/window -> top
+    f = math.log10(max(lux, 0) + 1) / math.log10(3001)
+    return min(1.0, max(0.0, f + offset))
+
+def read_offset():
+    try:
+        return float(open(CONF).read().strip() or 0)
+    except (OSError, ValueError):
+        return 0.0
+
+def main():
+    dev, name, mx = backlight()
+    offset, anchor, moved, ours, path = read_offset(), None, 0, None, None
+    while os.path.exists(CONF):
+        time.sleep(CHECK)
+        als = sensor()
+        if not als:
+            continue
+        try:
+            lux = int(open(als + "/in_illuminance_raw").read())
+            cur = int(open(dev + "/brightness").read())
+        except (OSError, ValueError):
+            continue
+        if cur == 0:
+            ours = None
+            continue
+        if ours is not None and abs(cur - ours) >= 2:
+            # the user moved the slider: keep that as the new offset at this light level
+            frac = (cur / mx - FLOOR) / (CEIL - FLOOR)
+            offset = max(-0.6, min(0.6, frac - curve(lux, 0)))
+            with open(CONF, "w") as f:
+                f.write(f"{offset:.3f}\n")
+            ours, anchor, moved = cur, lux, 0
+            time.sleep(10)
+            continue
+        # Hysteresis: the screen's own light, a hand or a passing shadow moves the reading a
+        # lot for a short while. Follow only a change of about 2x from the light the brightness
+        # was last set for, seen on SETTLE readings in a row (10 s).
+        if anchor is None:
+            anchor = lux
+        elif abs(math.log10(lux + 1) - math.log10(anchor + 1)) >= STEP_LOG:
+            moved += 1
+            if moved < SETTLE:
+                continue
+            anchor, moved = lux, 0
+        else:
+            moved = 0
+            if ours is not None:
+                continue
+        want = max(1, round((FLOOR + curve(anchor, offset) * (CEIL - FLOOR)) * mx))
+        # a dead band so small changes in light never move the screen
+        if abs(want - cur) < 3 and ours is not None:
+            continue
+        path = path or session()
+        if not path:
+            continue
+        # fade one step at a time, at most FADE seconds in all. Already there (after a resume
+        # the first reading can land on the same level): take it as ours and do nothing
+        steps = abs(want - cur)
+        if steps == 0:
+            ours = cur
+            continue
+        pause = min(FADE / steps, 0.12)
+        sign = 1 if want > cur else -1
+        new = cur
+        for _ in range(steps):
+            new += sign
+            r = subprocess.run(["busctl", "call", "org.freedesktop.login1", path,
+                                "org.freedesktop.login1.Session", "SetBrightness", "ssu",
+                                "backlight", name, str(new)], capture_output=True)
+            if r.returncode:
+                path = None
+                break
+            ours = new
+            time.sleep(pause)
+            # the user took over during the fade
+            try:
+                if abs(int(open(dev + "/brightness").read()) - new) >= 2:
+                    break
+            except (OSError, ValueError):
+                break
+
+if __name__ == "__main__":
+    main()

@@ -372,6 +372,48 @@ fn backlight() -> Option<(String, u32, u32)> {
     ))
 }
 
+/// 자동 밝기: 조도 센서(tb375fc-als)와 사용자 서비스 buntos-auto-brightness가 있을 때만 보인다
+const AUTO_BRIGHTNESS_UNIT: &str = "buntos-auto-brightness.service";
+
+fn auto_brightness_available() -> bool {
+    std::path::Path::new("/usr/lib/systemd/user")
+        .join(AUTO_BRIGHTNESS_UNIT)
+        .exists()
+        && std::fs::read_dir("/sys/bus/iio/devices").is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                std::fs::read_to_string(entry.path().join("name"))
+                    .is_ok_and(|name| name.trim() == "tb375fc-als")
+            })
+        })
+}
+
+/// 켜져 있다는 표시이자 사용자가 맞춘 밝기 보정값(서비스가 쓴다)
+fn auto_brightness_config() -> std::path::PathBuf {
+    glib::user_config_dir()
+        .join("buntos")
+        .join("auto-brightness")
+}
+
+fn set_auto_brightness(on: bool) {
+    let config = auto_brightness_config();
+    if on {
+        if !config.exists() {
+            if let Some(dir) = config.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&config, "0\n");
+        }
+    } else {
+        let _ = std::fs::remove_file(&config);
+    }
+    // enable이라야 다음 로그인에도 뜬다. 끄면 표시 파일이 없어 ConditionPathExists로도 뜨지 않는다
+    let verb = if on { "enable" } else { "disable" };
+    let argv = ["systemctl", "--user", verb, "--now", AUTO_BRIGHTNESS_UNIT].map(std::ffi::OsStr::new);
+    if let Err(err) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+        eprintln!("bunt-settings: auto-brightness {verb}: {err}");
+    }
+}
+
 struct DisplayPage {
     context: Rc<Context>,
     content: gtk::Box,
@@ -1179,6 +1221,15 @@ impl DisplayPage {
         let (row, accessories) = widgets::rich_row(Some(low.upcast_ref()), "", None);
         accessories.append(&scale);
         list.append(&row);
+        if auto_brightness_available() {
+            let (row, switch) = widgets::switch_row(
+                &tr.get("display-auto-brightness"),
+                Some(&tr.get("display-auto-brightness-description")),
+            );
+            switch.set_active(auto_brightness_config().exists());
+            switch.connect_active_notify(|switch| set_auto_brightness(switch.is_active()));
+            list.append(&row);
+        }
     }
 
     /// 「다음으로 사용」과 「미러링 중지」의 요청을 차례대로 보낸다. 앞의 것이 실패하면 멈추고 알린 뒤 다시 읽는다.
