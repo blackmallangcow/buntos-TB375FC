@@ -16,6 +16,11 @@
 //! - 깨어 있기(제어 센터, 시스템 설정의 배터리)를 켜 두면 쓰지 않아도 화면을 끄거나 잠들지 않고, 전원 키는 잠들지
 //!   않고 화면만 끈다(그동안 logind의 전원 키 처리를 늘 막는다). AI 에이전트나 내려받기가 화면을 끈 채 계속 돈다.
 //!   화면 끄기·잠자기 시간은 그대로 두고 그동안 쓰지 않을 뿐이다. 다음 로그인에도 그대로다(prefs.stay_awake)
+//! - logind가 전원 키의 짧은 누름으로 잠드는 기기(HandlePowerKey=suspend, TB375FC)에서는 세션 동안 전원 키를
+//!   컴포지터가 가진다. [`POWER_MENU_HOLD`]만큼 누르고 있으면 셸이 전원 메뉴(시스템 종료, 다시 시작, 잠자기)를
+//!   띄우고, 그보다 짧게 떼면 logind처럼 잠든다(깨어 있기면 화면만 끈다). 잠긴 화면에서는 메뉴 없이 0186처럼
+//!   [`POWER_CLICK_MAX`] 안에 떼면 잠든다. 다른 동작을 고른 기기(PC의 기본은 poweroff)에서는 짧은 누름을
+//!   logind에 그대로 둔다. 길게 잡아 끄는 것은 커널(패치 0186)이 그대로 한다
 //! - 0초이면 끄지 않는다. 배터리가 없는 기기(데스크톱, 가상 기기)는 설정이 없으면 끄지 않는다: 늘 꽂혀 있고,
 //!   사람 입력 없이 에이전트로 오래 도는 e2e 시험이 꺼진 잠금 화면에 막히지 않게 한다. 환경 변수
 //!   `BUNT_IDLE_BLANK_SECS`가 설정보다 앞선다 (시험용)
@@ -51,6 +56,25 @@ pub const POWER_KEY_GRACE: Duration = Duration::from_millis(1500);
 
 /// 전원 키의 evdev 코드 (KEY_POWER)
 pub const KEY_POWER: u32 = 116;
+/// 전원 키를 이만큼 누르고 있으면 전원 메뉴(시스템 종료, 다시 시작, 잠자기)를 띄운다. 휴대폰과 같다
+pub const POWER_MENU_HOLD: Duration = Duration::from_millis(800);
+/// 이보다 오래 누르다 뗀 것은 짧은 누름이 아니다: 커널의 강제 종료(10초)를 하려다 그만둔 것이다. 패치 0186이
+/// 클릭으로 알리지 않는 길이(MTK_PMIC_CLICK_MAX_MS)와 같다
+pub const POWER_CLICK_MAX: Duration = Duration::from_secs(2);
+/// 잠자기에서 깬 뒤 이만큼은 전원 키 누름을 깨우는 누름으로만 본다. 기기 BSP가 전원 키를 누를 때와 뗄 때 바로
+/// 알리게 하면(power_key_report) 깨운 누름이 깬 뒤에 온다: 화면 끄기·잠자기로 세면 바로 다시 잠든다. logind의
+/// 깸 알림(PrepareForSleep)과 키 중 무엇이 먼저 올지는 정해져 있지 않다
+pub const WAKE_PRESS_GRACE: Duration = Duration::from_millis(2000);
+
+/// 이 전원 키 누름이 기기를 깨운 누름인가: 잠드는 중이거나 깬 지 [`WAKE_PRESS_GRACE`]가 지나지 않았다
+pub fn wake_press(sleeping: bool, resumed_at: Option<Instant>, now: Instant) -> bool {
+    sleeping || resumed_at.is_some_and(|at| now.saturating_duration_since(at) < WAKE_PRESS_GRACE)
+}
+
+/// 뗀 전원 키가 짧은 누름(잠자기나 화면 끄기)인가. 메뉴를 띄웠거나 너무 오래 눌렀으면 아니다
+pub fn short_press(held: Duration, menu_shown: bool) -> bool {
+    !menu_shown && held <= POWER_CLICK_MAX
+}
 
 /// 화면이 꺼진 뒤 언제 잠그나
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,8 +245,21 @@ pub struct Idle {
     pub stay_awake: bool,
     /// 화면이 꺼진 뒤 잠글 타이머
     pub lock_timer: Option<smithay::reexports::calloop::RegistrationToken>,
-    /// 시작한 뒤 전원 키를 한 번 맞췄다 (지난 로그인의 깨어 있기)
+    /// 시작한 뒤 전원 키를 한 번 맞췄다 (지난 로그인의 깨어 있기, 전원 메뉴)
     pub power_key_synced: bool,
+    /// logind가 전원 키의 짧은 누름으로 잠든다(HandlePowerKey=suspend): 컴포지터가 전원 키를 늘 가지고 길게
+    /// 누르면 전원 메뉴를 띄운다
+    pub power_menu: bool,
+    /// 전원 키를 길게 누르는지 재는 타이머 (POWER_MENU_HOLD)
+    pub power_hold_timer: Option<smithay::reexports::calloop::RegistrationToken>,
+    /// 켜진 화면에서 전원 키를 누른 때: 짧게 떼면 잠자기나 화면 끄기다
+    pub power_pressed_at: Option<Instant>,
+    /// 이번 누름으로 전원 메뉴를 띄웠다: 떼어도 아무것도 하지 않는다
+    pub power_menu_shown: bool,
+    /// logind가 잠들려 한다(PrepareForSleep(true))부터 깰 때까지
+    pub sleeping: bool,
+    /// 마지막으로 잠자기에서 깬 때
+    pub resumed_at: Option<Instant>,
 }
 
 impl Idle {
@@ -234,9 +271,10 @@ impl Idle {
         }
     }
 
-    /// 지금 logind의 전원 키 처리를 막아야 하는가: 화면이 꺼져 있거나, 깨운 누름을 기다리거나, 깨어 있기
+    /// 지금 logind의 전원 키 처리를 막아야 하는가: 전원 메뉴를 쓰거나, 화면이 꺼져 있거나, 깨운 누름을 기다리거나,
+    /// 깨어 있기
     pub fn wants_power_key(&self) -> bool {
-        self.stay_awake || self.blanked || self.power_key_timer.is_some()
+        self.power_menu || self.stay_awake || self.blanked || self.power_key_timer.is_some()
     }
 }
 
@@ -254,6 +292,12 @@ impl Default for Idle {
             stay_awake: false,
             power_key_synced: false,
             lock_timer: None,
+            power_menu: false,
+            power_hold_timer: None,
+            power_pressed_at: None,
+            power_menu_shown: false,
+            sleeping: false,
+            resumed_at: None,
         }
     }
 }
@@ -479,6 +523,42 @@ mod tests {
             LockDelay::After(Duration::from_secs(300))
         );
         assert_eq!(lock_delay(Some(u32::MAX)), LockDelay::Never);
+    }
+
+    #[test]
+    fn the_power_menu_keeps_the_power_key_for_the_session() {
+        let idle = Idle {
+            power_menu: true,
+            ..Idle::default()
+        };
+        assert!(idle.wants_power_key());
+    }
+
+    #[test]
+    fn a_press_right_after_waking_only_wakes() {
+        let now = Instant::now();
+        assert!(wake_press(true, None, now), "still going to sleep");
+        assert!(wake_press(
+            false,
+            Some(now),
+            now + Duration::from_millis(1999)
+        ));
+        assert!(!wake_press(false, Some(now), now + WAKE_PRESS_GRACE));
+        assert!(!wake_press(false, None, now));
+    }
+
+    #[test]
+    fn only_a_short_press_without_the_menu_sleeps() {
+        assert!(short_press(Duration::from_millis(100), false));
+        assert!(short_press(POWER_CLICK_MAX, false));
+        assert!(
+            !short_press(Duration::from_millis(900), true),
+            "the menu is up"
+        );
+        assert!(
+            !short_press(Duration::from_secs(5), false),
+            "a power off given up on"
+        );
     }
 
     #[test]

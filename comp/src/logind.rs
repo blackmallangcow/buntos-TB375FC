@@ -278,6 +278,27 @@ pub fn block_power_key() -> Option<OwnedFd> {
     }
 }
 
+/// logind가 전원 키의 짧은 누름으로 잠드는가 (logind.conf의 HandlePowerKey가 suspend). TB375FC가 그렇다(BSP의
+/// logind.conf.d). 읽지 못하면 false: 컴포지터는 그때 짧은 누름을 logind에 그대로 둔다 (idle.rs)
+pub fn power_key_suspends() -> bool {
+    let Ok(connection) = blocking::Connection::system() else {
+        return false;
+    };
+    let action = connection
+        .call_method(
+            Some(LOGIN1),
+            MANAGER_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(MANAGER, "HandlePowerKey"),
+        )
+        .and_then(|reply| Ok(reply.body().deserialize::<zvariant::OwnedValue>()?))
+        .ok()
+        .and_then(|value| String::try_from(value).ok());
+    tracing::info!("logind handles the power key with {action:?}");
+    action.as_deref() == Some("suspend")
+}
+
 /// logind의 신호 하나를 받아 이벤트 루프로 넘기는 스레드
 fn listen(
     connection: &blocking::Connection,

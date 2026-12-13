@@ -12,6 +12,8 @@ menu-power-off = Shut Down…
 restart-confirm = Restart now?
 power-off-confirm = Shut down now?
 dialog-cancel = Cancel
+# 전원 키를 길게 눌렀을 때의 메뉴 제목
+power-menu-title = Power
 dialog-restart = Restart
 dialog-power-off = Shut Down
 

@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# TB375FC: 전원 키가 누를 때와 뗄 때를 바로 알리게 한다(패치 0257의 power_key_report). 드라이버는 기본으로 뗄 때의
+# "클릭"만 알려, 컴포지터가 길게 누르기(전원 메뉴)를 알 수 없었다. 세션 동안은 컴포지터가 전원 키를 logind에게서
+# 가지고(handle-power-key 억제), 깨운 누름이 깬 뒤에 오는 것도 컴포지터가 거른다(comp/src/idle.rs WAKE_PRESS_GRACE).
+# 10초 누르면 꺼지는 드라이버의 안전장치는 이 값과 상관없이 그대로다.
+# 컴포지터가 없는 동안(뜨기 전, 죽은 뒤, 억제를 받지 못했을 때)은 logind가 누름을 바로 받아 잠든다: 0186이 막던
+# 대로 깨운 누름에 다시 잠들 수 있다. 충전 화면과 복구 메뉴는 전처럼 이 값을 스스로 press로 둔다
+ACTION=="add", SUBSYSTEM=="platform", DRIVER=="mtk-pmic-keys", ATTR{power_key_report}="press"
