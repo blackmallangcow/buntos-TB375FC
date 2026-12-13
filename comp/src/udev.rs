@@ -2295,6 +2295,52 @@ impl BuntState {
             self.dbus
                 .send(crate::dbus::Command::StayAwakeChanged(stay_awake));
         }
+        let lock_after = self.prefs.lock_after_blank_secs.unwrap_or(0);
+        if self.dbus.snapshot(|snapshot| snapshot.lock_after) != lock_after {
+            self.dbus
+                .update(|snapshot| snapshot.lock_after = lock_after);
+        }
+    }
+
+    /// 시스템 설정의 화면이 꺼진 뒤 잠그기까지의 초. 다음 로그인에도 쓴다
+    pub fn set_lock_after(&mut self, secs: u32) {
+        self.prefs.lock_after_blank_secs = Some(secs);
+        self.prefs.save();
+        tracing::info!("idle: lock {secs} s after the screen turns off");
+        self.publish_idle();
+    }
+
+    /// 화면이 꺼진 뒤 정한 시간(lock_after_blank_secs, 기본 바로)이 지나도록 꺼져 있으면 잠근다. 그 전에 화면을
+    /// 켜면 잠그지 않는다(idle_wake가 타이머를 지운다). 잠그기 전까지 앱은 꺼진 화면 뒤에서 그대로 돈다
+    fn lock_when_blanked(&mut self) {
+        if let Some(token) = self.idle.lock_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        let delay = match crate::idle::lock_delay(self.prefs.lock_after_blank_secs) {
+            crate::idle::LockDelay::Never => return,
+            crate::idle::LockDelay::Now => {
+                self.lock_screen("the screen turned off");
+                return;
+            }
+            crate::idle::LockDelay::After(delay) => delay,
+        };
+        let token = self
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), |_, _, state| {
+                state.idle.lock_timer = None;
+                if state.idle.blanked {
+                    state.lock_screen("the screen was off for a while");
+                }
+                TimeoutAction::Drop
+            });
+        match token {
+            Ok(token) => self.idle.lock_timer = Some(token),
+            Err(err) => {
+                // 타이머를 못 걸면 잠그지 않은 채 두지 않는다
+                tracing::warn!("failed to time the lock: {}", err.error);
+                self.lock_screen("the screen turned off");
+            }
+        }
     }
 
     /// 깨어 있기를 켜거나 끈다. 전원 키를 지금 맞추고, 제어 센터와 시스템 설정에 알린다. 다음 로그인에도 쓴다
@@ -2370,7 +2416,7 @@ impl BuntState {
         }
     }
 
-    /// 켜진 화면을 모두 끄고 잠근다. 덮개가 끈 화면과 같은 길(set_output_power)이다
+    /// 켜진 화면을 모두 끄고, 정한 시간이 지나면 잠근다(lock_when_blanked). 덮개가 끈 화면과 같은 길(set_output_power)이다
     fn idle_blank(&mut self) {
         let crtcs: Vec<CrtcId> = self
             .backend
@@ -2396,13 +2442,16 @@ impl BuntState {
         self.idle.blanked = true;
         // 화면에 닿아 있던 손가락은 앱에서 거둔다
         self.cancel_touches();
-        self.lock_screen("the screen turned off");
+        self.lock_when_blanked();
     }
 
     /// 쓰지 않을 때 끈 화면을 켠다. 덮개가 닫혀 있으면 내장 화면은 켜지 않는다 (lid.rs가 정한다)
     pub(crate) fn idle_wake(&mut self) {
         self.idle.last_input = Instant::now();
         self.idle.sleep_requested = false;
+        if let Some(token) = self.idle.lock_timer.take() {
+            self.loop_handle.remove(token);
+        }
         if !std::mem::take(&mut self.idle.blanked) {
             return;
         }

@@ -2529,6 +2529,7 @@ impl BuntState {
             Request::Clamshell(enabled) => self.set_clamshell(enabled),
             Request::Idle { blank, sleep } => self.set_idle_times(blank, sleep),
             Request::StayAwake(on) => self.set_stay_awake(on),
+            Request::LockAfter(secs) => self.set_lock_after(secs),
             Request::KeyboardRepeat { delay, rate } => self.set_keyboard_repeat(delay, rate),
             Request::ToggleCapsLock => self.toggle_caps_lock(),
             Request::Panels(panels) => self.set_panels(panels),

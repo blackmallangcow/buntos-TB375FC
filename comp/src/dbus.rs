@@ -197,6 +197,8 @@ pub struct Snapshot {
     pub idle: (u32, u32),
     /// 깨어 있기 (idle.rs)
     pub stay_awake: bool,
+    /// 화면이 꺼진 뒤 잠그기까지의 초. u32::MAX면 잠그지 않는다 (idle.rs)
+    pub lock_after: u32,
 }
 
 /// 에이전트가 보는 창 하나 (GetWindows)
@@ -643,6 +645,8 @@ pub enum Request {
     },
     /// 제어 센터와 시스템 설정의 깨어 있기
     StayAwake(bool),
+    /// 시스템 설정의 화면이 꺼진 뒤 잠그기까지의 초. u32::MAX면 잠그지 않는다
+    LockAfter(u32),
 }
 
 /// 컴포지터가 D-Bus 스레드에 시키는 일
@@ -1206,6 +1210,17 @@ impl Api {
     /// 깨어 있기를 켜거나 끈다. 다음 로그인에도 쓴다
     fn set_stay_awake(&self, on: bool) -> fdo::Result<()> {
         self.request(Request::StayAwake(on))
+    }
+
+    /// 화면이 꺼진 뒤(쓰지 않아서, 전원 키로) 잠그기까지의 초. 0이면 바로, u32::MAX(4294967295)면 잠그지 않는다.
+    /// 잠들 때는 잠그지 않음(u32::MAX)이 아니면 늘 잠근다
+    fn get_lock_after(&self) -> u32 {
+        self.snapshot.lock().unwrap().lock_after
+    }
+
+    /// 화면이 꺼진 뒤 잠그기까지의 초를 정한다. 다음 로그인에도 쓴다
+    fn set_lock_after(&self, secs: u32) -> fdo::Result<()> {
+        self.request(Request::LockAfter(secs))
     }
 
     /// 깨어 있기를 켜거나 끈 뒤 보낸다

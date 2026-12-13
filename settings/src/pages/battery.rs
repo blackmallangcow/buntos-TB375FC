@@ -4,7 +4,7 @@
 //! 배터리: 남은 양과 충전 상태(UPower), 에너지 모드(power-profiles-daemon), 메뉴 막대의 배터리 표시.
 //! 배터리가 없는 기기(데스크톱, 가상 머신)는 전원 어댑터와 에너지 모드만 보인다.
 //! 쓰지 않을 때: 화면을 끄기까지와 배터리일 때 잠들기까지의 시간(컴포지터의 GetIdle·SetIdle, comp/src/idle.rs)과
-//! 깨어 있기(GetStayAwake·SetStayAwake, 제어 센터와 같은 스위치)
+//! 깨어 있기(GetStayAwake·SetStayAwake, 제어 센터와 같은 스위치), 화면이 꺼진 뒤 잠그기까지(GetLockAfter·SetLockAfter)
 
 use std::{
     cell::{Cell, RefCell},
@@ -153,6 +153,7 @@ fn idle_group(context: &Rc<Context>, column: &gtk::Box) {
     let sleep = idle_choice(tr, &SLEEP_CHOICES);
     list.append(&widgets::row(&tr.get("battery-idle-screen-off"), &blank));
     list.append(&widgets::row(&tr.get("battery-idle-sleep"), &sleep));
+    lock_row(context, &list);
     let context = context.clone();
     glib::spawn_future_local(async move {
         let Ok(bus) = dbus::session().await else {
@@ -284,6 +285,76 @@ async fn stay_awake_row(
     row.connect_destroy(move |_| {
         holder.take();
     });
+}
+
+/// 화면이 꺼진 뒤 잠그기까지: 바로, 1분, 5분, 15분, 잠그지 않음(u32::MAX, 잠들 때도)
+const LOCK_CHOICES: [u32; 5] = [0, 60, 300, 900, u32::MAX];
+
+/// 잠그기까지의 줄. 예전 컴포지터(GetLockAfter가 없다)에서는 숨긴다
+fn lock_row(context: &Rc<Context>, list: &gtk::ListBox) {
+    let tr = &context.tr;
+    let labels: Vec<String> = LOCK_CHOICES
+        .iter()
+        .map(|&secs| lock_label(tr, secs))
+        .collect();
+    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let dropdown = gtk::DropDown::from_strings(&refs);
+    let row = widgets::row(&tr.get("battery-lock"), &dropdown);
+    row.set_visible(false);
+    list.append(&row);
+    let context = context.clone();
+    glib::spawn_future_local(async move {
+        let Ok(bus) = dbus::session().await else {
+            return;
+        };
+        let compositor = Remote::new(&bus, COMPOSITOR, COMPOSITOR_PATH);
+        let Some((current,)) = compositor
+            .call(COMPOSITOR_INTERFACE, "GetLockAfter", None)
+            .await
+            .ok()
+            .and_then(|reply| reply.get::<(u32,)>())
+        else {
+            return;
+        };
+        let index = LOCK_CHOICES
+            .iter()
+            .position(|&secs| secs == current)
+            .unwrap_or(0);
+        dropdown.set_selected(index as u32);
+        row.set_visible(true);
+        dropdown.connect_selected_notify(move |dropdown| {
+            let secs = LOCK_CHOICES
+                .get(dropdown.selected() as usize)
+                .copied()
+                .unwrap_or(0);
+            let (compositor, context) = (compositor.clone(), context.clone());
+            glib::spawn_future_local(async move {
+                if let Err(err) = compositor
+                    .call(
+                        COMPOSITOR_INTERFACE,
+                        "SetLockAfter",
+                        Some((secs,).to_variant()),
+                    )
+                    .await
+                {
+                    context.notify_error("battery-idle-error", dbus::message(&err));
+                }
+            });
+        });
+    });
+}
+
+/// 잠그기까지 칸의 글
+fn lock_label(tr: &Translations, secs: u32) -> String {
+    match secs {
+        0 => tr.get("battery-lock-now"),
+        u32::MAX => tr.get("battery-lock-never"),
+        secs => {
+            let mut args = FluentArgs::new();
+            args.set("minutes", secs / 60);
+            tr.get_with("battery-lock-minutes", &args)
+        }
+    }
 }
 
 /// 시간 목록의 드롭다운. 0은 「안 함」
@@ -678,6 +749,19 @@ mod tests {
         assert_eq!(idle_label(&tr, 3600), "1시간");
         let tr = Translations::from_source("en", EN);
         assert_eq!(idle_label(&tr, 0), "Never");
+    }
+
+    #[test]
+    fn lock_choices_read_naturally() {
+        let tr = Translations::from_source("ko", KO);
+        let labels: Vec<String> = LOCK_CHOICES.iter().map(|&s| lock_label(&tr, s)).collect();
+        assert_eq!(
+            labels,
+            ["바로", "1분 뒤", "5분 뒤", "15분 뒤", "잠그지 않음"]
+        );
+        let tr = Translations::from_source("en", EN);
+        assert_eq!(lock_label(&tr, 300), "After 5 min");
+        assert_eq!(lock_label(&tr, u32::MAX), "Never");
     }
 
     #[test]
