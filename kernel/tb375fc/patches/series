@@ -374,3 +374,5 @@
 0272-regulator-tps65132-write-the-voltage-again-after-each-enable.patch
 0273-phy-mediatek-xsphy-set-the-U2-HS-disconnect-threshold-from-the-device-tree.patch
 0274-Input-mt6779-keypad-report-the-keys-held-at-probe.patch
+# 0276: SCP 센서 허브의 빛 센서(IIO tb375fc-als). 화면 밝기 자동 조절이 쓴다
+0276-iio-light-add-the-Lenovo-TB375FC-SCP-sensor-hub-ambient-light.patch
