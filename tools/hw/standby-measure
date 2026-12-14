@@ -36,12 +36,21 @@ Setups (--setups, in order, a name may repeat):
   connsys-off  Wi-Fi and Bluetooth drivers unloaded (connsys rails off, checklist 9.2),
                taken down and brought back with the steps of wifi-boot-kick
   awake        no sleep: stays awake for the segment (screen as the compositor has it)
+
+Setups that need the test kernel of #56 (tools/hw/standby-test-kernel), each undone after
+its segment:
+  plls-off     the PLLs the boot loader leaves on and no driver uses (SPARE_PLLS) turned
+               off through debugfs: what clk_ignore_unused keeps on
+  display-off  the always-on domains (patch 0188: mm-infra and the display) may power off
+               in the sleep. The display may stay gray after the wake-up and the system
+               may restart (0188), so it has to be the last segment; restart after it
 """
 
 import argparse
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -58,6 +67,16 @@ MIN_CAPACITY = 15
 MIN_SLEEP_S = 60
 # How long past the alarm to wait for the resume before giving up on a sleep
 RESUME_GRACE_S = 180
+
+# Test kernel of #56: lets the always-on domains power off in a sleep
+TEST_SLEEP_OFF = "/sys/module/mtk_pm_domains/parameters/test_sleep_off"
+CLK_DEBUG = "/sys/kernel/debug/clk"
+# On with no user on the TB375FC (snapshot 2026-12-14). imgpll and tvdpll are on as well but
+# go through the hardware voter, which does not always finish a release (patch 0187).
+SPARE_PLLS = ("apll1", "apll2", "adsppll", "msdcpll")
+# Kernel lines worth keeping from a segment of the test setups
+KERNEL_RE = re.compile(r"test #56|HW Voter|did not release|scpsys|power-controller|mtk-pm|pmdomain"
+                       r"|genpd|clk:|timed? ?out|Oops|BUG|WARNING|panic", re.I)
 
 log_file = None
 key_baseline = None
@@ -245,12 +264,76 @@ def connsys_on():
         sh("modprobe", "btmtkbeif")
 
 
+plls = {"off": []}
+
+
+def clk_line(name):
+    """The line of clk_summary for a clock: counts, rate and whether the hardware runs it"""
+    try:
+        with open(CLK_DEBUG + "/clk_summary") as f:
+            for line in f:
+                parts = line.split()
+                if parts and parts[0] == name:
+                    return " ".join(parts)
+    except OSError:
+        pass
+    return None
+
+
+def plls_off():
+    plls["off"] = []
+    for name in SPARE_PLLS:
+        d = f"{CLK_DEBUG}/{name}"
+        before = clk_line(name)
+        # Only a PLL that no driver holds. Enable then disable: the disable reaches the hardware
+        if read(d + "/clk_prepare_count") != "0" or read(d + "/clk_enable_count") != "0":
+            event("pll_skipped", name=name, line=before)
+            continue
+        if write(d + "/clk_prepare_enable", 1) and write(d + "/clk_prepare_enable", 0):
+            plls["off"].append(name)
+        event("pll_off", name=name, before=before, after=clk_line(name))
+
+
+def plls_on():
+    # Back on; debugfs then holds one reference, which is fine until the restart
+    for name in plls["off"]:
+        write(f"{CLK_DEBUG}/{name}/clk_prepare_enable", 1)
+        event("pll_on", name=name, after=clk_line(name))
+
+
+def display_off():
+    write(TEST_SLEEP_OFF, "Y")
+    event("test_sleep_off", value=read(TEST_SLEEP_OFF))
+
+
+def display_on():
+    write(TEST_SLEEP_OFF, "N")
+    event("test_sleep_off", value=read(TEST_SLEEP_OFF))
+
+
 SETUPS = {
     "base": (None, None),
     "radio-off": (radio_off, radio_on),
     "connsys-off": (connsys_off, connsys_on),
     "awake": (None, None),
+    "plls-off": (plls_off, plls_on),
+    "display-off": (display_off, display_on),
 }
+
+# What a setup needs before the run starts
+NEEDS = {
+    "plls-off": [f"{CLK_DEBUG}/{n}/clk_prepare_enable" for n in SPARE_PLLS],
+    "display-off": [TEST_SLEEP_OFF],
+}
+TEST_SETUPS = ("plls-off", "display-off")
+
+
+def kernel_lines(since):
+    """Kernel lines since a time (journald), only those that match KERNEL_RE"""
+    r = subprocess.run(["journalctl", "-k", "--no-pager", "-o", "short-iso", "--since", f"@{int(since)}"],
+                       capture_output=True, text=True)
+    lines = [l for l in r.stdout.splitlines() if KERNEL_RE.search(l)]
+    return lines[-80:]
 
 
 def sleep_once(seconds):
@@ -346,6 +429,8 @@ def segment(name, minutes):
               asleep_pct=round(100 * slept_s / (t1 - t0), 1) if name != "awake" else 0,
               sleeps=sleeps, early_wakes=early, start=g0, end=g1,
               idle=idle_d, irqs=top(irq_d, 25), stopped=stop)
+        if name in TEST_SETUPS:
+            event("kernel", name=name, lines=kernel_lines(t0 - SETTLE_S - 5))
         return stop
     finally:
         if undo:
@@ -365,6 +450,11 @@ def main():
     for s in setups:
         if s not in SETUPS:
             sys.exit(f"unknown setup {s}; known: {', '.join(SETUPS)}")
+        missing = [n for n in NEEDS.get(s, []) if not os.path.exists(n)]
+        if missing:
+            sys.exit(f"{s} needs the test kernel of #56: no {', '.join(missing)}")
+    if "display-off" in setups[:-1]:
+        sys.exit("display-off has to be the last setup: the display may not come back after it")
     if os.geteuid() != 0:
         sys.exit("run as root")
     if not os.path.exists(GAUGE + "/charge_now"):
@@ -373,7 +463,7 @@ def main():
     run_dir = os.path.join(LOG_ROOT, time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(run_dir, exist_ok=True)
     log_file = open(os.path.join(run_dir, "run.jsonl"), "a")
-    event("start", version=2, setups=setups, minutes=a.minutes, kernel=os.uname().release,
+    event("start", version=3, setups=setups, minutes=a.minutes, kernel=os.uname().release,
           cmdline=read("/proc/cmdline"), mem_sleep=read("/sys/power/mem_sleep"))
 
     if not a.no_wait:

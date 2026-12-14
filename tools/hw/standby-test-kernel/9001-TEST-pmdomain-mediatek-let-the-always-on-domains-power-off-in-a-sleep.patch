@@ -1,0 +1,199 @@
+From: buntOS contributors
+Subject: [PATCH] TEST ONLY: pmdomain: mediatek: let the always-on domains power off in a sleep
+
+Not for the series (#56). Patch 0188 keeps mm-infra and the display domains
+always on, so they stay on while the system sleeps. To measure what that
+costs, the parameter test_sleep_off lets them power off in the next system
+sleeps: it clears GENPD_FLAG_ALWAYS_ON when a sleep starts and sets it again
+after it. While it is set, the hardware voter domains log the result of each
+power off and power on with their voter registers.
+
+0188 says why they are always on: after such a sleep the display may stay
+gray and the system may restart. Restart after the measurement.
+---
+ drivers/pmdomain/mediatek/mtk-pm-domains.c | 120 ++++++++++++++++++++++++++++-
+ 1 file changed, 116 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/pmdomain/mediatek/mtk-pm-domains.c b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+index 0f798ae..520e1a9 100644
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.c
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+@@ -9,6 +9,7 @@
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+ #include <linux/mfd/syscon.h>
++#include <linux/moduleparam.h>
+ #include <linux/of.h>
+ #include <linux/of_clk.h>
+ #include <linux/platform_device.h>
+@@ -17,6 +18,7 @@
+ #include <linux/regulator/consumer.h>
+ #include <linux/soc/mediatek/infracfg.h>
+ #include <linux/soc/mediatek/mtk_sip_svc.h>
++#include <linux/suspend.h>
+ 
+ #include "mt6735-pm-domains.h"
+ #include "mt6795-pm-domains.h"
+@@ -127,6 +129,100 @@ static bool scpsys_hwv_domain_is_enable_done(struct scpsys_domain *pd)
+ 	return (val[0] & mask) && (val[1] & mask) && !(val[2] & mask);
+ }
+ 
++/*
++ * Test only (#56, not in the series): with test_sleep_off set, the always-on
++ * domains (0188: mm-infra and the display) may power off in a system sleep,
++ * to measure what keeping them on costs. Patch 0188 says why they are always
++ * on: after such a sleep the display may stay gray and the system may restart.
++ * Reboot after the measurement.
++ */
++static bool test_sleep_off;
++module_param(test_sleep_off, bool, 0644);
++MODULE_PARM_DESC(test_sleep_off, "Test only: let the always-on domains power off in a system sleep");
++
++#define SCPSYS_TEST_MAX_PDS	8
++static struct scpsys_domain *scpsys_test_pds[SCPSYS_TEST_MAX_PDS];
++static unsigned int scpsys_test_num_pds;
++static bool scpsys_test_active;
++
++static void scpsys_test_log_hwv(struct scpsys_domain *pd, const char *what, int ret)
++{
++	const struct scpsys_hwv_domain_data *hwv = pd->hwv_data;
++	struct regmap *base = pd->scpsys->hwv_base;
++	u32 en = 0, done = 0, set_sta = 0, clr_sta = 0;
++
++	if (!READ_ONCE(scpsys_test_active))
++		return;
++
++	regmap_read(base, hwv->en, &en);
++	regmap_read(base, hwv->done, &done);
++	regmap_read(base, hwv->set_sta, &set_sta);
++	regmap_read(base, hwv->clr_sta, &clr_sta);
++	dev_info(pd->scpsys->dev,
++		 "test #56: power %s %s: %d (en %#x done %#x set_sta %#x clr_sta %#x)\n",
++		 what, pd->genpd.name, ret, en, done, set_sta, clr_sta);
++}
++
++static int scpsys_test_pm_notify(struct notifier_block *nb, unsigned long action,
++				 void *data)
++{
++	struct generic_pm_domain *genpd;
++	unsigned int i;
++
++	switch (action) {
++	case PM_SUSPEND_PREPARE:
++		if (!READ_ONCE(test_sleep_off))
++			break;
++		for (i = 0; i < scpsys_test_num_pds; i++)
++			scpsys_test_pds[i]->genpd.flags &= ~GENPD_FLAG_ALWAYS_ON;
++		WRITE_ONCE(scpsys_test_active, true);
++		pr_info("mtk-pm-domains: test #56: %u always-on domains may power off in this sleep\n",
++			scpsys_test_num_pds);
++		break;
++	case PM_POST_SUSPEND:
++		if (!READ_ONCE(scpsys_test_active))
++			break;
++		for (i = 0; i < scpsys_test_num_pds; i++) {
++			genpd = &scpsys_test_pds[i]->genpd;
++			genpd->flags |= GENPD_FLAG_ALWAYS_ON;
++			pr_info("mtk-pm-domains: test #56: %s is %s after the sleep\n",
++				genpd->name, genpd->status == GENPD_STATE_ON ? "on" : "off");
++		}
++		WRITE_ONCE(scpsys_test_active, false);
++		break;
++	}
++
++	return NOTIFY_OK;
++}
++
++static struct notifier_block scpsys_test_pm_nb = {
++	.notifier_call = scpsys_test_pm_notify,
++};
++
++static void scpsys_test_add_pd(struct scpsys_domain *pd)
++{
++	static bool registered;
++
++	if (scpsys_test_num_pds >= SCPSYS_TEST_MAX_PDS)
++		return;
++	if (!registered && !register_pm_notifier(&scpsys_test_pm_nb))
++		registered = true;
++	scpsys_test_pds[scpsys_test_num_pds++] = pd;
++}
++
++/* A probe that fails after adding domains frees them: forget them here */
++static void scpsys_test_remove_pd(struct scpsys_domain *pd)
++{
++	unsigned int i;
++
++	for (i = 0; i < scpsys_test_num_pds; i++) {
++		if (scpsys_test_pds[i] != pd)
++			continue;
++		scpsys_test_pds[i] = scpsys_test_pds[--scpsys_test_num_pds];
++		break;
++	}
++}
++
+ static int scpsys_sec_infra_power_on(bool on)
+ {
+ 	struct arm_smccc_res res;
+@@ -311,9 +407,8 @@ static int scpsys_regulator_disable(struct regulator *supply)
+ 	return supply ? regulator_disable(supply) : 0;
+ }
+ 
+-static int scpsys_hwv_power_on(struct generic_pm_domain *genpd)
++static int scpsys_hwv_power_on_internal(struct scpsys_domain *pd)
+ {
+-	struct scpsys_domain *pd = container_of(genpd, struct scpsys_domain, genpd);
+ 	const struct scpsys_hwv_domain_data *hwv = pd->hwv_data;
+ 	struct scpsys *scpsys = pd->scpsys;
+ 	u32 val;
+@@ -395,6 +490,16 @@ err_infra:
+ 	return ret;
+ };
+ 
++static int scpsys_hwv_power_on(struct generic_pm_domain *genpd)
++{
++	struct scpsys_domain *pd = container_of(genpd, struct scpsys_domain, genpd);
++	int ret;
++
++	ret = scpsys_hwv_power_on_internal(pd);
++	scpsys_test_log_hwv(pd, "on", ret);
++	return ret;
++}
++
+ static int scpsys_hwv_power_off_internal(struct scpsys_domain *pd)
+ {
+ 	const struct scpsys_hwv_domain_data *hwv = pd->hwv_data;
+@@ -468,8 +573,11 @@ err_infra:
+ static int scpsys_hwv_power_off(struct generic_pm_domain *genpd)
+ {
+ 	struct scpsys_domain *pd = container_of(genpd, struct scpsys_domain, genpd);
++	int ret;
+ 
+-	return scpsys_hwv_power_off_internal(pd);
++	ret = scpsys_hwv_power_off_internal(pd);
++	scpsys_test_log_hwv(pd, "off", ret);
++	return ret;
+ }
+ 
+ static int scpsys_ctl_pwrseq_on(struct scpsys_domain *pd)
+@@ -936,8 +1044,10 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
+ 			goto err_put_subsys_clocks;
+ 		}
+ 
+-		if (MTK_SCPD_CAPS(pd, MTK_SCPD_ALWAYS_ON))
++		if (MTK_SCPD_CAPS(pd, MTK_SCPD_ALWAYS_ON)) {
+ 			pd->genpd.flags |= GENPD_FLAG_ALWAYS_ON;
++			scpsys_test_add_pd(pd);
++		}
+ 	}
+ 
+ 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_ACTIVE_WAKEUP))
+@@ -1017,6 +1127,8 @@ static void scpsys_remove_one_domain(struct scpsys_domain *pd)
+ {
+ 	int ret;
+ 
++	scpsys_test_remove_pd(pd);
++
+ 	/*
+ 	 * We're in the error cleanup already, so we only complain,
+ 	 * but won't emit another error on top of the original one.
