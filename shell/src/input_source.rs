@@ -105,9 +105,12 @@ impl InputSources {
     fn open_controller(&self, connection: gio::DBusConnection) {
         let weak = Rc::downgrade(&self.0);
         glib::spawn_future_local(async move {
+            // fcitx5가 끝난 뒤 사라짐 알림보다 폴링이 먼저 불러도 D-Bus가 fcitx5를 띄우지 않게 한다. 그렇게 뜬 fcitx5는
+            // 컴포지터의 입력기 연결을 받지 못한 채 이름을 쥔다
             let Ok(proxy) = gio::DBusProxy::new_future(
                 &connection,
-                gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES,
+                gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES
+                    | gio::DBusProxyFlags::DO_NOT_AUTO_START,
                 None,
                 Some(FCITX),
                 CONTROLLER_PATH,
