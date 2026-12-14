@@ -12,6 +12,7 @@ menu-power-off = Shut Down…
 restart-confirm = Restart now?
 power-off-confirm = Shut down now?
 dialog-cancel = Cancel
+# 전원 키를 길게 눌렀을 때의 메뉴는 제목으로 power-off-confirm을 쓴다(macOS의 전원 키 창)
 dialog-restart = Restart
 dialog-power-off = Shut Down
 
@@ -118,6 +119,10 @@ power-duration = { $hours ->
        *[other] { $hours } hr { $minutes } min
     }
 }
+# Low battery notifications (20, 10, 5 %)
+power-low-title = Low Battery
+power-low-body = { $percent }% battery left. Connect the charger.
+power-low-critical-body = { $percent }% battery left. The tablet turns off at 2%. Save your work now and connect the charger.
 power-mode = Power Mode
 power-mode-low = Low Power Mode
 power-mode-automatic = Automatic
@@ -148,6 +153,9 @@ cc-unavailable = Unavailable
 cc-focus = Do Not Disturb
 cc-dark-mode = Dark Mode
 cc-low-power = Low Power Mode
+cc-stay-awake = Stay Awake
+cc-stay-awake-on = On · Never turns off or sleeps by itself. The power button only turns off the screen; work keeps running
+cc-stay-awake-off = Off · Screen off and sleep follow the Battery settings
 cc-display = Display
 cc-brightness = Brightness
 cc-edit = Menu Bar Settings…

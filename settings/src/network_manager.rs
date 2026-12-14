@@ -27,6 +27,8 @@ const IP4: &str = "org.freedesktop.NetworkManager.IP4Config";
 pub const TYPE_ETHERNET: u32 = 1;
 pub const TYPE_WIFI: u32 = 2;
 
+/// NMDeviceState: NetworkManager가 다루지 않는다
+const STATE_UNMANAGED: u32 = 10;
 /// NMDeviceState
 pub const STATE_DISCONNECTED: u32 = 30;
 pub const STATE_PREPARE: u32 = 40;
@@ -306,6 +308,11 @@ impl Manager {
             };
             let kind = props.u32("DeviceType");
             if kind != TYPE_ETHERNET && kind != TYPE_WIFI {
+                continue;
+            }
+            // NetworkManager가 다루지 않는 장치(NM_DEVICE_STATE_UNMANAGED)는 뺀다. 개발용 USB 가젯(usb0)은 udev 규칙으로
+            // 그렇게 두는데, 전에는 "케이블이 연결되지 않음"으로 보여 USB가 끊긴 줄 알았다(TB375FC, 2026-12-13)
+            if props.u32("State") == STATE_UNMANAGED {
                 continue;
             }
             let mut device = Device {

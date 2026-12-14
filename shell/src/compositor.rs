@@ -90,6 +90,7 @@ pub fn follow_shortcuts(
                         "launcher.show" => launcher.toggle(),
                         "screenshot.toolbar" => screenshot_toolbar.toggle(),
                         "session.log-out" => session.confirm_log_out(),
+                        "session.power-menu" => session.show_power_menu(),
                         "windows.force-quit" => session.show_force_quit(),
                         "sound.volume-up" => volume_hud.step(true),
                         "sound.volume-down" => volume_hud.step(false),

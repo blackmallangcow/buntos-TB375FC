@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 네트워크는 NetworkManager가 맡는다. 설정 없이 켜지는 systemd-networkd와 그 기다림 단위는 끈다.
+# 기다림 단위가 켜져 있으면 network-online.target을 부팅마다 2분 붙잡는다(TB375FC, 2026-12-13).
+# mkosi.postinst.chroot의 disable은 그 뒤에 도는 preset-all이 되돌리므로 여기서 정한다
+disable systemd-networkd.service
+disable systemd-networkd.socket
+disable systemd-networkd-wait-online.service
+disable systemd-networkd-varlink.socket
+disable systemd-networkd-varlink-metrics.socket
+disable systemd-networkd-resolve-hook.socket

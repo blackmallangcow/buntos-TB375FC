@@ -186,7 +186,7 @@ pub fn set_session_language(locale: &str) -> io::Result<()> {
     }
     std::fs::write(
         path,
-        format!("# 시스템 설정에서 고른 표시 언어. 다시 시작하면 적용된다\nLANG={locale}\n"),
+        format!("# 시스템 설정에서 고른 표시 언어. 다시 로그인하면 적용된다\nLANG={locale}\n"),
     )
 }
 

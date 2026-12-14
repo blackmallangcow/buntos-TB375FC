@@ -58,8 +58,10 @@ const LOWER_BACKOFF_MAX: Duration = Duration::from_secs(32);
 const PROBE_CHECK: Duration = HOLD;
 /// 풀기 전에 지켜지던 값을 기억하는 시간
 const HINT_FOR: Duration = Duration::from_secs(10);
-/// 프레임이 이만큼 나가지 않으면 움직임이 멈춘 것이다: 최소 클럭을 푼다
-pub const IDLE_RELEASE: Duration = Duration::from_millis(250);
+/// 프레임이 이만큼 나가지 않으면 움직임이 멈춘 것이다: 최소 클럭을 푼다.
+/// 바뀐 곳(2026-12-13, TB375FC): 250 ms였다. 손가락을 다시 대는 튕기기 사이에도 풀려, 다음 튕기기가 바닥 클럭에서
+/// 1초쯤 걸려 올라왔다(잰 값: 542 → 265 → 324 → 403 → 502 → 542 MHz). 1초면 이어 튕기는 동안은 그대로다
+pub const IDLE_RELEASE: Duration = Duration::from_millis(1000);
 /// 사람의 마지막 입력 뒤 이만큼은 사람이 화면을 움직이는 중으로 본다 (손을 뗀 뒤의 관성 스크롤)
 pub const INTERACTIVE_FOR: Duration = Duration::from_secs(3);
 
@@ -235,7 +237,9 @@ impl FrameFloor {
         let probed = self.probe.take().map(|(from, _)| from);
         let raised_from = self.raised_from.take();
         let floor = self.floor.take()?;
-        if self.held {
+        // 맨 위에서도 늦었으면 다음 움직임도 맨 위가 필요하다: 그것도 기억한다. 전에는 지켜졌을 때만 기억해, 바닥이
+        // 패널의 144이고 상한(542 MHz)에서 지켜지지 않는 화면에서는 튕길 때마다 바닥 클럭에서 다시 올라왔다
+        if self.held || floor >= self.top {
             self.hint = Some((probed.unwrap_or(floor), raised_from.unwrap_or(0), now));
         }
         self.held = false;
@@ -950,7 +954,10 @@ mod tests {
         let mut run = Run::new(542);
         run.play(&heavy_page(), ms(1500), true);
         assert_eq!(run.min_mhz(), 1013);
+        // 튕기기 사이의 짧은 멈춤에는 그대로다
         run.rest(ms(300));
+        assert_eq!(run.min_mhz(), 1013);
+        run.rest(ms(1100));
         assert_eq!(run.min_mhz(), 0);
         assert_eq!(run.floor.floor_hz(), None);
     }

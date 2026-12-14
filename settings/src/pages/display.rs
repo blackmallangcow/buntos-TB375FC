@@ -16,7 +16,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bunt_i18n::{FluentArgs, Translations};
@@ -38,6 +38,10 @@ const LOGIN: &str = "org.freedesktop.login1";
 const SESSION_PATH: &str = "/org/freedesktop/login1/session/auto";
 const SESSION: &str = "org.freedesktop.login1.Session";
 const BACKLIGHT_DIR: &str = "/sys/class/backlight";
+/// 밝기 막대가 밖에서 바뀐 밝기(자동 밝기, 제어 센터, 단축키)를 읽는 간격
+const BACKLIGHT_POLL: Duration = Duration::from_millis(100);
+/// 사람이 막대를 움직인 뒤 이만큼은 밖의 값으로 막대를 옮기지 않는다
+const BACKLIGHT_HOLD: Duration = Duration::from_millis(500);
 const ICON: &str = "video-display-symbolic";
 const REFRESH_DELAY: Duration = Duration::from_millis(300);
 /// 배치 판의 크기 (페이지, 정렬 시트)
@@ -370,6 +374,79 @@ fn backlight() -> Option<(String, u32, u32)> {
         read("brightness")?,
         read("max_brightness")?,
     ))
+}
+
+/// 페이지가 보이는 동안 밝기 막대가 밖에서 바뀐 밝기를 따라간다(자동 밝기가 천천히 바꾸는 것도 보인다). 막대를
+/// 옮길 때는 값을 다시 쓰지 않게 신호를 막고, 사람이 방금 움직였으면 기다린다. 막대가 사라지면 멈춘다
+fn follow_backlight(
+    scale: &gtk::Scale,
+    handler: glib::SignalHandlerId,
+    touched: Rc<Cell<Option<Instant>>>,
+) {
+    let weak = scale.downgrade();
+    glib::timeout_add_local(BACKLIGHT_POLL, move || {
+        let Some(scale) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if !scale.is_mapped()
+            || touched
+                .get()
+                .is_some_and(|at| at.elapsed() < BACKLIGHT_HOLD)
+        {
+            return glib::ControlFlow::Continue;
+        }
+        if let Some((_, current, _)) = backlight()
+            && (scale.value() - f64::from(current)).abs() >= 1.0
+        {
+            scale.block_signal(&handler);
+            scale.set_value(f64::from(current));
+            scale.unblock_signal(&handler);
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+/// 자동 밝기: 조도 센서(tb375fc-als)와 사용자 서비스 buntos-auto-brightness가 있을 때만 보인다
+const AUTO_BRIGHTNESS_UNIT: &str = "buntos-auto-brightness.service";
+
+fn auto_brightness_available() -> bool {
+    std::path::Path::new("/usr/lib/systemd/user")
+        .join(AUTO_BRIGHTNESS_UNIT)
+        .exists()
+        && std::fs::read_dir("/sys/bus/iio/devices").is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                std::fs::read_to_string(entry.path().join("name"))
+                    .is_ok_and(|name| name.trim() == "tb375fc-als")
+            })
+        })
+}
+
+/// 켜져 있다는 표시이자 사용자가 맞춘 밝기 보정값(서비스가 쓴다)
+fn auto_brightness_config() -> std::path::PathBuf {
+    glib::user_config_dir()
+        .join("buntos")
+        .join("auto-brightness")
+}
+
+fn set_auto_brightness(on: bool) {
+    let config = auto_brightness_config();
+    if on {
+        if !config.exists() {
+            if let Some(dir) = config.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&config, "0\n");
+        }
+    } else {
+        let _ = std::fs::remove_file(&config);
+    }
+    // enable이라야 다음 로그인에도 뜬다. 끄면 표시 파일이 없어 ConditionPathExists로도 뜨지 않는다
+    let verb = if on { "enable" } else { "disable" };
+    let argv =
+        ["systemctl", "--user", verb, "--now", AUTO_BRIGHTNESS_UNIT].map(std::ffi::OsStr::new);
+    if let Err(err) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+        eprintln!("bunt-settings: auto-brightness {verb}: {err}");
+    }
 }
 
 struct DisplayPage {
@@ -1154,7 +1231,10 @@ impl DisplayPage {
         scale.set_width_request(240);
         let context = self.context.clone();
         let debounce = Debounce::default();
-        scale.connect_value_changed(move |scale| {
+        let touched = Rc::new(Cell::new(None::<Instant>));
+        let user = touched.clone();
+        let handler = scale.connect_value_changed(move |scale| {
+            user.set(Some(Instant::now()));
             let weak = scale.downgrade();
             let (device, context) = (device.clone(), context.clone());
             // 끄는 동안 여러 번 불리므로 잠시 뒤 그때의 값을 쓴다
@@ -1175,10 +1255,20 @@ impl DisplayPage {
                 });
             });
         });
+        follow_backlight(&scale, handler, touched);
         let low = widgets::symbol("display-brightness-symbolic");
         let (row, accessories) = widgets::rich_row(Some(low.upcast_ref()), "", None);
         accessories.append(&scale);
         list.append(&row);
+        if auto_brightness_available() {
+            let (row, switch) = widgets::switch_row(
+                &tr.get("display-auto-brightness"),
+                Some(&tr.get("display-auto-brightness-description")),
+            );
+            switch.set_active(auto_brightness_config().exists());
+            switch.connect_active_notify(|switch| set_auto_brightness(switch.is_active()));
+            list.append(&row);
+        }
     }
 
     /// 「다음으로 사용」과 「미러링 중지」의 요청을 차례대로 보낸다. 앞의 것이 실패하면 멈추고 알린 뒤 다시 읽는다.
