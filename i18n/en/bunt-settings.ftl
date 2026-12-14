@@ -85,9 +85,9 @@ datetime-automatic = Set Time Automatically
 datetime-automatic-error = Could not change automatic time: { $error }
 datetime-24h = 24-Hour Time
 
-language-description = A new language takes effect after a restart
+language-description = A new language takes effect the next time you log in
 language-display = Display Language
-language-saved = { $language } will be used after a restart
+language-saved = { $language } will be used the next time you log in
 language-error = Could not save the language setting: { $error }
 
 wifi-description = Turn on Wi-Fi and choose a network to connect to the internet wirelessly.

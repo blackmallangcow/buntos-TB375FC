@@ -79,9 +79,9 @@ datetime-automatic = 自动设置时间
 datetime-automatic-error = 无法更改自动设置时间：{ $error }
 datetime-24h = 24 小时制
 
-language-description = 新语言将在重新启动后生效
+language-description = 新语言将在下次登录时生效
 language-display = 显示语言
-language-saved = 重新启动后将使用 { $language }
+language-saved = 下次登录时将使用 { $language }
 language-error = 无法保存语言设置：{ $error }
 
 wifi-description = 打开 Wi-Fi 并选择网络，即可无线连接互联网。
