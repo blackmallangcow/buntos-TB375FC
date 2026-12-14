@@ -722,8 +722,9 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
             if state.lid_event(&event) {
                 return;
             }
-            // 쓰지 않을 때 끈 화면을 깨우는 입력은 앱에 보내지 않는다 (idle.rs)
+            // 쓰지 않을 때 끈 화면을 깨우는 입력은 앱에 보내지 않는다 (idle.rs). 그래도 사람이 한 일이다
             if state.idle_event(&event) {
+                state.idle_swallowed_human(&event);
                 return;
             }
             state.process_input_event(event);
@@ -2254,6 +2255,39 @@ impl BuntState {
         true
     }
 
+    /// [`Self::idle_event`]가 앱에 보내지 않은 입력을 agent_guard에 사람의 입력으로 알린다. process_input_event가
+    /// 알리는 것과 같게 한다: 키는 keyboard_kind로 바꾼 코드로 적어야 뒤에 앱으로 가는 놓음이 눌린 키를 지운다
+    fn idle_swallowed_human(&mut self, event: &InputEvent<LibinputInputBackend>) {
+        use smithay::backend::input::{
+            ButtonState, Device as _, Event, KeyState, KeyboardKeyEvent, PointerButtonEvent,
+        };
+        let now = Instant::now();
+        match event {
+            InputEvent::Keyboard { event } => {
+                let code = self.keyboard_kinds.remap(
+                    || event.device().id(),
+                    event
+                        .key_code()
+                        .raw()
+                        .saturating_sub(keyboard_kind::EVDEV_OFFSET),
+                ) + keyboard_kind::EVDEV_OFFSET;
+                let pressed = event.state() == KeyState::Pressed;
+                self.agent_guard.human.key(code, pressed, false, now);
+            }
+            InputEvent::PointerButton { event } => {
+                let pressed = event.state() == ButtonState::Pressed;
+                self.agent_guard
+                    .human
+                    .button(event.button_code(), pressed, now);
+            }
+            InputEvent::TouchDown { .. } => self.agent_guard.human.touch_down(now),
+            InputEvent::TouchMotion { .. }
+            | InputEvent::TouchUp { .. }
+            | InputEvent::TouchCancel { .. } => self.agent_guard.human.pointer(now),
+            _ => {}
+        }
+    }
+
     /// 시스템 설정의 화면 끄기와 자동 잠자기 시간. 다음 로그인에도 쓴다
     pub fn set_idle_times(&mut self, blank: u32, sleep: u32) {
         self.prefs.idle_blank_secs = Some(blank);
@@ -2277,7 +2311,6 @@ impl BuntState {
             secs(crate::idle::timeout(
                 self.prefs.idle_blank_secs,
                 blank.as_deref(),
-                self.idle.battery,
             )),
             secs(crate::idle::sleep_timeout(
                 self.prefs.idle_sleep_secs,
@@ -2379,11 +2412,7 @@ impl BuntState {
         }
         let now = Instant::now();
         let env = std::env::var(crate::idle::ENV).ok();
-        let timeout = crate::idle::timeout(
-            self.prefs.idle_blank_secs,
-            env.as_deref(),
-            self.idle.battery,
-        );
+        let timeout = crate::idle::timeout(self.prefs.idle_blank_secs, env.as_deref());
         // 깨어 있기는 앱이 막는 것과 같다: 시계를 다시 시작하고 잠들지 않는다
         let inhibited = self.idle.inhibited() || self.idle.stay_awake;
         match crate::idle::step(

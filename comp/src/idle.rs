@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: 2026 buntOS contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 쓰지 않을 때 화면 끄기. 사람의 입력이 [`Prefs::idle_blank_secs`](crate::prefs::Prefs)초(기본 [`DEFAULT_SECS`]초)
-//! 동안 없으면 켜진 화면을 모두 끄고, 입력이 오면 다시 켠다. 끄고 켜는 길은 덮개가 화면을 끄는 길과 같다
+//! 쓰지 않을 때 화면 끄기. 사람의 입력이 [`Prefs::idle_blank_secs`](crate::prefs::Prefs)초 동안 없으면 켜진 화면을
+//! 모두 끄고, 입력이 오면 다시 켠다. 기본은 끄지 않음이다: 사용자가 시스템 설정의 배터리에서 고를 때만 끈다
+//! (화면 자동 끄기는 기본으로 하지 않는 제품 결정). 끄고 켜는 길은 덮개가 화면을 끄는 길과 같다
 //! (udev.rs의 `set_output_power`: CRTC를 끄고 그리지 않는다). 화면이 꺼진 뒤
 //! [`Prefs::lock_after_blank_secs`](crate::prefs::Prefs)초(기본 바로)가 지나도록 꺼져 있으면 잠근다. 「잠그지
 //! 않음」이면 잠들 때도 잠그지 않는다([`lock_delay`]).
 //!
 //! - 화면을 깨운 입력은 앱에 보내지 않는다. 꺼진 화면을 아무 데나 눌러 깨울 때 그 밑의 단추가 눌리면 안 된다.
-//!   깨운 손가락의 나머지 이벤트(움직임, 뗌)도 끝까지 버린다. 키와 단추는 누름만 버리고 놓음은 보낸다
+//!   깨운 손가락의 나머지 이벤트(움직임, 뗌)도 끝까지 버린다. 키와 단추는 누름만 버리고 놓음은 보낸다. 버린 입력도
+//!   사람이 한 일이므로 agent_guard에는 알린다 (udev.rs의 `idle_swallowed_human`)
 //! - 앱이 idle-inhibit 프로토콜로 막고 있는 동안(영상 재생, 발표)은 끄지 않는다. 막은 창이 죽으면 푼 것으로 본다
 //! - 시계는 사람의 입력(libinput)만 센다. 덮개 스위치와 잠자기에서 깨어난 것도 입력으로 센다
 //! - 화면이 꺼진 동안 전원 키는 화면만 깨운다: 그동안 logind의 전원 키 처리(HandlePowerKey)를 막는다
@@ -16,11 +18,9 @@
 //! - 깨어 있기(제어 센터, 시스템 설정의 배터리)를 켜 두면 쓰지 않아도 화면을 끄거나 잠들지 않고, 전원 키는 잠들지
 //!   않고 화면만 끈다(그동안 logind의 전원 키 처리를 늘 막는다). AI 에이전트나 내려받기가 화면을 끈 채 계속 돈다.
 //!   화면 끄기·잠자기 시간은 그대로 두고 그동안 쓰지 않을 뿐이다. 다음 로그인에도 그대로다(prefs.stay_awake)
-//! - 0초이면 끄지 않는다. 배터리가 없는 기기(데스크톱, 가상 기기)는 설정이 없으면 끄지 않는다: 늘 꽂혀 있고,
-//!   사람 입력 없이 에이전트로 오래 도는 e2e 시험이 꺼진 잠금 화면에 막히지 않게 한다. 환경 변수
-//!   `BUNT_IDLE_BLANK_SECS`가 설정보다 앞선다 (시험용)
-//! - 배터리로 쓰는 중이면 입력이 [`Prefs::idle_sleep_secs`](crate::prefs::Prefs)초(기본 [`DEFAULT_SLEEP_SECS`]초)
-//!   없을 때 logind에 잠자기를 청한다. 잠자기(s2idle)는 끄는 것이 아니다: 앱은 그대로 있고 전원 키로 바로 깬다.
+//! - 설정이 없거나 0초이면 끄지 않는다. 환경 변수 `BUNT_IDLE_BLANK_SECS`가 설정보다 앞선다 (시험용)
+//! - 배터리로 쓰는 중이면 입력이 [`Prefs::idle_sleep_secs`](crate::prefs::Prefs)초 없을 때 logind에 잠자기를
+//!   청한다. 이것도 기본은 하지 않음이다. 잠자기(s2idle)는 끄는 것이 아니다: 앱은 그대로 있고 전원 키로 바로 깬다.
 //!   충전기나 컴퓨터에 꽂혀 있으면 잠들지 않는다(노트북처럼 쓴다). 앱이 막고 있어도 잠들지 않는다.
 //!   환경 변수 `BUNT_IDLE_SLEEP_SECS`가 설정보다 앞선다 (시험용)
 //!
@@ -39,9 +39,6 @@ use smithay::{
 };
 
 use crate::state::BuntState;
-
-/// 설정이 없을 때 끄기까지 기다리는 시간 (초). 배터리가 있는 기기에만 쓴다
-pub const DEFAULT_SECS: u32 = 120;
 
 /// 시계를 보는 간격. 끄는 시각이 이 간격만큼 늦을 수 있다
 pub const TICK: Duration = Duration::from_secs(1);
@@ -75,18 +72,20 @@ pub fn lock_delay(setting: Option<u32>) -> LockDelay {
 /// 시험용 환경 변수
 pub const ENV: &str = "BUNT_IDLE_BLANK_SECS";
 
-/// 배터리로 쓸 때 잠들기까지 기다리는 시간의 기본값 (초). 화면이 꺼진 뒤 8분 더
-pub const DEFAULT_SLEEP_SECS: u32 = 600;
-
 /// 잠자기 시간의 시험용 환경 변수
 pub const SLEEP_ENV: &str = "BUNT_IDLE_SLEEP_SECS";
 
-/// 잠들기까지 기다리는 시간. 잠들지 않으면 None
+/// 잠들기까지 기다리는 시간. 잠들지 않으면 None. 환경 변수, 설정 순으로 보고 둘 다 없으면 잠들지 않는다
 pub fn sleep_timeout(setting: Option<u32>, env: Option<&str>) -> Option<Duration> {
+    seconds(setting, env)
+}
+
+/// 환경 변수(시험용), 설정 순으로 본 시간. 둘 다 없거나 0이면 None
+fn seconds(setting: Option<u32>, env: Option<&str>) -> Option<Duration> {
     let secs = env
         .and_then(|value| value.trim().parse::<u32>().ok())
         .or(setting)
-        .unwrap_or(DEFAULT_SLEEP_SECS);
+        .unwrap_or(0);
     (secs > 0).then(|| Duration::from_secs(u64::from(secs)))
 }
 
@@ -103,16 +102,6 @@ pub fn should_sleep(
         return false;
     };
     on_battery && !inhibited && !requested && now.saturating_duration_since(last_input) >= timeout
-}
-
-/// 배터리로 움직이는 기기인가 (노트북, 태블릿)
-pub fn has_battery() -> bool {
-    has_battery_in(std::path::Path::new("/sys/class/power_supply"))
-}
-
-fn has_battery_in(root: &std::path::Path) -> bool {
-    std::fs::read_dir(root)
-        .is_ok_and(|entries| entries.flatten().any(|entry| system_battery(&entry.path())))
 }
 
 /// 기기를 움직이는 배터리인가. 무선 마우스나 키보드의 배터리(scope가 Device)는 아니다
@@ -152,15 +141,9 @@ fn on_battery_in(root: &std::path::Path) -> bool {
     battery
 }
 
-/// 기다리는 시간. 끄지 않으면 None. 환경 변수, 설정, 기본값 순으로 본다. 기본값은 배터리가 있는 기기면
-/// [`DEFAULT_SECS`], 없으면 끄지 않음이다
-pub fn timeout(setting: Option<u32>, env: Option<&str>, battery: bool) -> Option<Duration> {
-    let fallback = if battery { DEFAULT_SECS } else { 0 };
-    let secs = env
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .or(setting)
-        .unwrap_or(fallback);
-    (secs > 0).then(|| Duration::from_secs(u64::from(secs)))
+/// 화면을 끄기까지 기다리는 시간. 끄지 않으면 None. 환경 변수, 설정 순으로 보고 둘 다 없으면 끄지 않는다
+pub fn timeout(setting: Option<u32>, env: Option<&str>) -> Option<Duration> {
+    seconds(setting, env)
 }
 
 /// 지금 할 일
@@ -205,8 +188,6 @@ pub struct Idle {
     pub last_input: Instant,
     /// 화면을 유휴로 꺼 두었다
     pub blanked: bool,
-    /// 배터리가 있는 기기다 (시작할 때 한 번 읽는다): 화면 끄기의 기본값을 정한다
-    pub battery: bool,
     /// 화면을 깨운 손가락. 이 손가락의 이벤트는 앱에 보내지 않는다
     pub swallowed: HashSet<TouchSlot>,
     /// idle-inhibit으로 끄지 말라는 창
@@ -245,7 +226,6 @@ impl Default for Idle {
         Self {
             last_input: Instant::now(),
             blanked: false,
-            battery: has_battery(),
             swallowed: HashSet::new(),
             inhibitors: Vec::new(),
             sleep_requested: false,
@@ -288,37 +268,26 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_two_minutes() {
-        assert_eq!(timeout(None, None, true), Some(Duration::from_secs(120)));
-    }
-
-    #[test]
-    fn without_a_battery_it_stays_on_unless_asked() {
-        assert_eq!(timeout(None, None, false), None);
-        assert_eq!(
-            timeout(Some(300), None, false),
-            Some(Duration::from_secs(300))
-        );
-        assert_eq!(
-            timeout(None, Some("15"), false),
-            Some(Duration::from_secs(15))
-        );
+    fn nothing_turns_off_unless_asked() {
+        assert_eq!(timeout(None, None), None);
+        assert_eq!(timeout(Some(300), None), Some(Duration::from_secs(300)));
+        assert_eq!(timeout(None, Some("15")), Some(Duration::from_secs(15)));
     }
 
     #[test]
     fn zero_turns_it_off() {
-        assert_eq!(timeout(Some(0), None, true), None);
-        assert_eq!(timeout(None, Some("0"), true), None);
+        assert_eq!(timeout(Some(0), None), None);
+        assert_eq!(timeout(None, Some("0")), None);
     }
 
     #[test]
     fn the_environment_beats_the_setting() {
         assert_eq!(
-            timeout(Some(300), Some("15"), true),
+            timeout(Some(300), Some("15")),
             Some(Duration::from_secs(15))
         );
         assert_eq!(
-            timeout(Some(300), Some(" 20 "), true),
+            timeout(Some(300), Some(" 20 ")),
             Some(Duration::from_secs(20))
         );
     }
@@ -326,13 +295,10 @@ mod tests {
     #[test]
     fn a_bad_environment_value_falls_back_to_the_setting() {
         assert_eq!(
-            timeout(Some(300), Some("soon"), true),
+            timeout(Some(300), Some("soon")),
             Some(Duration::from_secs(300))
         );
-        assert_eq!(
-            timeout(None, Some(""), true),
-            Some(Duration::from_secs(120))
-        );
+        assert_eq!(timeout(None, Some("")), None);
     }
 
     #[test]
@@ -367,8 +333,12 @@ mod tests {
     }
 
     #[test]
-    fn sleep_defaults_to_ten_minutes_and_zero_turns_it_off() {
-        assert_eq!(sleep_timeout(None, None), Some(Duration::from_secs(600)));
+    fn sleep_is_off_unless_asked_and_zero_turns_it_off() {
+        assert_eq!(sleep_timeout(None, None), None);
+        assert_eq!(
+            sleep_timeout(Some(600), None),
+            Some(Duration::from_secs(600))
+        );
         assert_eq!(sleep_timeout(Some(0), None), None);
         assert_eq!(
             sleep_timeout(Some(900), Some("30")),
@@ -427,10 +397,8 @@ mod tests {
         assert!(on_battery_in(&root));
         supply(&root, "mt6375-charger", "USB", Some("1"));
         assert!(!on_battery_in(&root));
-        assert!(has_battery_in(&root), "plugged in, still a battery");
         let _ = std::fs::remove_dir_all(&root);
         assert!(!on_battery_in(&root), "unknown counts as plugged in");
-        assert!(!has_battery_in(&root));
         let empty = root.join("none");
         std::fs::create_dir_all(&empty).unwrap();
         assert!(!on_battery_in(&empty), "no battery is not on battery");
@@ -443,11 +411,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         supply(&root, "hidpp_battery_0", "Battery", None);
         std::fs::write(root.join("hidpp_battery_0/scope"), "Device\n").unwrap();
-        assert!(!has_battery_in(&root));
         assert!(!on_battery_in(&root));
         supply(&root, "BAT0", "Battery", None);
         std::fs::write(root.join("BAT0/scope"), "System\n").unwrap();
-        assert!(has_battery_in(&root));
         assert!(on_battery_in(&root));
         let _ = std::fs::remove_dir_all(&root);
     }
