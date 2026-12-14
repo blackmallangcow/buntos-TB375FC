@@ -2198,23 +2198,58 @@ impl BuntState {
             }
             _ => {}
         }
-        // 깨어 있기면 전원 키를 컴포지터가 가진다(sync_power_key): 누르면 잠들지 않고 화면만 끈다. 그동안 AI나
-        // 내려받기는 Wi-Fi와 함께 계속 돈다. 화면을 끈 누름의 놓음은 뒤에 온다. 그때는 이미 꺼져 있어 아래의 활동으로
-        // 세면 화면을 바로 다시 켠다(끄고 켜기를 되풀이했다). 그래서 전원 키의 놓음은 늘 삼킨다. 꺼진 화면에서 누르면
-        // 다른 키처럼 깨운다
+        // 전원 메뉴를 쓰거나 깨어 있기면 전원 키를 컴포지터가 가진다(sync_power_key). 짧은 누름은 떼는 때에 한다:
+        // 누를 때 하면 길게 누르는지 알 수 없다. 깨어 있기면 잠들지 않고 화면만 끄고(그동안 AI나 내려받기가 Wi-Fi와
+        // 함께 계속 돈다), 아니면 logind처럼 잠든다. 0.8초 누르고 있으면 전원 메뉴(셸)를 띄운다. 놓음은 늘 삼킨다:
+        // 화면을 끈 누름의 놓음을 활동으로 세면 화면을 바로 다시 켰다. 꺼진 화면에서 누르면 다른 키처럼 깨우고, 계속
+        // 누르고 있으면 메뉴도 띄운다
         if let InputEvent::Keyboard { event } = event
             && event.key_code().raw().saturating_sub(8) == crate::idle::KEY_POWER
-            && self.idle.stay_awake
+            && (self.idle.power_menu || self.idle.stay_awake)
             && self.idle.power_key.is_some()
         {
             match event.state() {
-                KeyState::Pressed if !self.idle.blanked => {
-                    tracing::info!("power key: screen off, staying awake");
-                    self.idle_blank();
+                // 잠들거나 막 깬 때의 누름은 기기를 깨운 누름이다: 깨기만 한다(PrepareForSleep(false)가 화면을 켠다)
+                KeyState::Pressed
+                    if crate::idle::wake_press(
+                        self.idle.sleeping,
+                        self.idle.resumed_at,
+                        Instant::now(),
+                    ) =>
+                {
+                    tracing::info!("power key: the press that woke the device");
+                    self.idle.power_pressed_at = None;
                     return true;
                 }
-                KeyState::Pressed => {}
-                KeyState::Released => return true,
+                KeyState::Pressed => {
+                    self.start_power_hold();
+                    if !self.idle.blanked {
+                        self.idle.power_pressed_at = Some(Instant::now());
+                        return true;
+                    }
+                }
+                KeyState::Released => {
+                    if let Some(token) = self.idle.power_hold_timer.take() {
+                        self.loop_handle.remove(token);
+                    }
+                    let menu_shown = std::mem::take(&mut self.idle.power_menu_shown);
+                    let short = self
+                        .idle
+                        .power_pressed_at
+                        .take()
+                        .is_some_and(|at| crate::idle::short_press(at.elapsed(), menu_shown));
+                    if short && !self.idle.blanked {
+                        if self.idle.stay_awake {
+                            tracing::info!("power key: screen off, staying awake");
+                            self.idle_blank();
+                        } else {
+                            tracing::info!("power key: sleep");
+                            self.idle.sleep_requested = true;
+                            crate::logind::suspend();
+                        }
+                    }
+                    return true;
+                }
             }
         }
         // 활동이면 Some(누름인가). 누름만 버린다: 놓음은 눌린 채 남지 않게 보낸다
@@ -2391,6 +2426,40 @@ impl BuntState {
         self.dbus.send(crate::dbus::Command::StayAwakeChanged(on));
     }
 
+    /// 전원 키를 누른 때부터 길게 누르는지 잰다. 다 차면 셸에 전원 메뉴를 청하고(session.power-menu), 그 누름은
+    /// 떼도 짧은 누름이 아니다(short_press). 셸이 없으면(로그인 화면) 청한 것은 아무도 받지 않는다. 잠긴 화면 위에는
+    /// 셸의 창이 보이지 않아 메뉴를 청하지 않고, 0186처럼 2초 안에 떼면 짧은 누름이다. 메뉴가 없어도 10초 잡으면
+    /// 커널이 끈다(패치 0186)
+    fn start_power_hold(&mut self) {
+        if let Some(token) = self.idle.power_hold_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        self.idle.power_menu_shown = false;
+        if !self.idle.power_menu {
+            return;
+        }
+        let token = self.loop_handle.insert_source(
+            Timer::from_duration(crate::idle::POWER_MENU_HOLD),
+            |_, _, state| {
+                state.idle.power_hold_timer = None;
+                if state.session_lock.is_locked() {
+                    tracing::info!("power key held on the lock screen: no menu");
+                } else {
+                    tracing::info!("power key held: power menu");
+                    state.idle.power_menu_shown = true;
+                    state.dbus.send(crate::dbus::Command::ShortcutActivated(
+                        "session.power-menu",
+                    ));
+                }
+                TimeoutAction::Drop
+            },
+        );
+        match token {
+            Ok(token) => self.idle.power_hold_timer = Some(token),
+            Err(err) => tracing::warn!("failed to time the power key hold: {}", err.error),
+        }
+    }
+
     /// logind의 전원 키 처리를 지금 필요한 대로 막거나 돌려준다 (Idle::wants_power_key)
     fn sync_power_key(&mut self) {
         if !self.idle.wants_power_key() {
@@ -2406,8 +2475,10 @@ impl BuntState {
         if !self.backend.session.is_active() {
             return;
         }
-        // 지난 로그인에서 켠 깨어 있기면 처음 한 번 전원 키를 가진다
+        // 처음 한 번 전원 키를 맞춘다: logind가 짧은 누름으로 잠드는 기기면 전원 메뉴를 쓰고, 지난 로그인에서 켠
+        // 깨어 있기도 전원 키를 가진다
         if !std::mem::replace(&mut self.idle.power_key_synced, true) {
+            self.idle.power_menu = crate::logind::power_key_suspends();
             self.sync_power_key();
         }
         let now = Instant::now();
