@@ -199,6 +199,8 @@ pub struct Snapshot {
     pub stay_awake: bool,
     /// 화면이 꺼진 뒤 잠그기까지의 초. u32::MAX면 잠그지 않는다 (idle.rs)
     pub lock_after: u32,
+    /// 가장자리 스와이프로 뒤로·앞으로 (touch.rs)
+    pub edge_back: bool,
 }
 
 /// 에이전트가 보는 창 하나 (GetWindows)
@@ -647,6 +649,8 @@ pub enum Request {
     StayAwake(bool),
     /// 시스템 설정의 화면이 꺼진 뒤 잠그기까지의 초. u32::MAX면 잠그지 않는다
     LockAfter(u32),
+    /// 시스템 설정의 가장자리 스와이프로 뒤로 가기 (touch.rs)
+    EdgeBack(bool),
 }
 
 /// 컴포지터가 D-Bus 스레드에 시키는 일
@@ -1226,6 +1230,16 @@ impl Api {
     /// 깨어 있기를 켜거나 끈 뒤 보낸다
     #[zbus(signal)]
     async fn stay_awake_changed(emitter: &SignalEmitter<'_>, on: bool) -> zbus::Result<()>;
+
+    /// 터치 화면에서 창의 왼쪽 가장자리를 안쪽으로 밀면 뒤로(Alt+←), 오른쪽은 앞으로(Alt+→)
+    fn get_edge_back_swipe(&self) -> bool {
+        self.snapshot.lock().unwrap().edge_back
+    }
+
+    /// 가장자리 스와이프로 뒤로·앞으로 가기를 켜거나 끈다. 다음 로그인에도 쓴다
+    fn set_edge_back_swipe(&self, on: bool) -> fdo::Result<()> {
+        self.request(Request::EdgeBack(on))
+    }
 
     /// 출력 `name`을 출력 `source`의 미러(복제본)로 쓴다 (macOS의 「다음으로 사용: 미러링」). 복제본은 원본의 장면을
     /// 비율을 지켜 보이고, 메뉴 막대와 창은 원본에만 있다. `source`가 빈 문자열이면 미러를 끝낸다. 다음 로그인에도
