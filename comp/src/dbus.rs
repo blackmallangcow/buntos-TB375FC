@@ -195,6 +195,8 @@ pub struct Snapshot {
     pub clamshell: Clamshell,
     /// 화면을 끄기까지와 배터리일 때 잠들기까지의 초. 0이면 하지 않는다 (idle.rs)
     pub idle: (u32, u32),
+    /// 깨어 있기 (idle.rs)
+    pub stay_awake: bool,
 }
 
 /// 에이전트가 보는 창 하나 (GetWindows)
@@ -639,6 +641,8 @@ pub enum Request {
         blank: u32,
         sleep: u32,
     },
+    /// 제어 센터와 시스템 설정의 깨어 있기
+    StayAwake(bool),
 }
 
 /// 컴포지터가 D-Bus 스레드에 시키는 일
@@ -648,6 +652,8 @@ pub enum Command {
     OutputsChanged,
     /// ClamshellChanged 신호를 보낸다
     ClamshellChanged,
+    /// StayAwakeChanged 신호를 보낸다
+    StayAwakeChanged(bool),
     /// PointerDevicesChanged 신호를 보낸다
     PointerDevicesChanged,
     /// 입력 소스를 바꾼다 (한/영 전환)
@@ -740,6 +746,7 @@ fn run(api: Api, commands: mpsc::Receiver<Command>) {
         match command {
             Command::OutputsChanged => emit(&connection, "OutputsChanged", &()),
             Command::ClamshellChanged => emit(&connection, "ClamshellChanged", &()),
+            Command::StayAwakeChanged(on) => emit(&connection, "StayAwakeChanged", &(on,)),
             Command::PointerDevicesChanged => emit(&connection, "PointerDevicesChanged", &()),
             Command::ToggleInputMethod => toggle_input_method(&connection),
             Command::CapsLockTapped => {
@@ -1189,6 +1196,21 @@ impl Api {
     fn set_idle(&self, blank: u32, sleep: u32) -> fdo::Result<()> {
         self.request(Request::Idle { blank, sleep })
     }
+
+    /// 깨어 있기: 쓰지 않아도 화면을 끄거나 잠들지 않고, 전원 키는 화면만 끈다(앱, AI, 내려받기가 계속 돈다).
+    /// 화면 끄기·잠자기 시간(GetIdle)은 바꾸지 않는다. 바뀌면 StayAwakeChanged
+    fn get_stay_awake(&self) -> bool {
+        self.snapshot.lock().unwrap().stay_awake
+    }
+
+    /// 깨어 있기를 켜거나 끈다. 다음 로그인에도 쓴다
+    fn set_stay_awake(&self, on: bool) -> fdo::Result<()> {
+        self.request(Request::StayAwake(on))
+    }
+
+    /// 깨어 있기를 켜거나 끈 뒤 보낸다
+    #[zbus(signal)]
+    async fn stay_awake_changed(emitter: &SignalEmitter<'_>, on: bool) -> zbus::Result<()>;
 
     /// 출력 `name`을 출력 `source`의 미러(복제본)로 쓴다 (macOS의 「다음으로 사용: 미러링」). 복제본은 원본의 장면을
     /// 비율을 지켜 보이고, 메뉴 막대와 창은 원본에만 있다. `source`가 빈 문자열이면 미러를 끝낸다. 다음 로그인에도

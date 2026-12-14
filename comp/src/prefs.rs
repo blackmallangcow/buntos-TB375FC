@@ -28,6 +28,10 @@ pub struct Prefs {
     /// 충전기나 컴퓨터에 꽂혀 있으면 잠들지 않는다(노트북처럼 쓴다). 표보다 앞에 와야 한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_sleep_secs: Option<u32>,
+    /// 깨어 있기 (idle.rs). 로그아웃과 재부팅 뒤에도 그대로 둔다: 다시 로그인할 때마다 꺼지면 사람이 매번 다시
+    /// 켜야 한다. 없으면 꺼짐. 표보다 앞에 와야 한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stay_awake: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<KeyRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

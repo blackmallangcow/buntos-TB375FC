@@ -2197,6 +2197,25 @@ impl BuntState {
             }
             _ => {}
         }
+        // 깨어 있기면 전원 키를 컴포지터가 가진다(sync_power_key): 누르면 잠들지 않고 화면만 끈다. 그동안 AI나
+        // 내려받기는 Wi-Fi와 함께 계속 돈다. 화면을 끈 누름의 놓음은 뒤에 온다. 그때는 이미 꺼져 있어 아래의 활동으로
+        // 세면 화면을 바로 다시 켠다(끄고 켜기를 되풀이했다). 그래서 전원 키의 놓음은 늘 삼킨다. 꺼진 화면에서 누르면
+        // 다른 키처럼 깨운다
+        if let InputEvent::Keyboard { event } = event
+            && event.key_code().raw().saturating_sub(8) == crate::idle::KEY_POWER
+            && self.idle.stay_awake
+            && self.idle.power_key.is_some()
+        {
+            match event.state() {
+                KeyState::Pressed if !self.idle.blanked => {
+                    tracing::info!("power key: screen off, staying awake");
+                    self.idle_blank();
+                    return true;
+                }
+                KeyState::Pressed => {}
+                KeyState::Released => return true,
+            }
+        }
         // 활동이면 Some(누름인가). 누름만 버린다: 놓음은 눌린 채 남지 않게 보낸다
         let press = match event {
             InputEvent::Keyboard { event } => Some(event.state() == KeyState::Pressed),
@@ -2268,6 +2287,38 @@ impl BuntState {
         if self.dbus.snapshot(|snapshot| snapshot.idle) != state {
             self.dbus.update(|snapshot| snapshot.idle = state);
         }
+        // 지난 로그인에서 켠 깨어 있기를 셸과 시스템 설정에 알린다 (prefs.stay_awake)
+        let stay_awake = self.idle.stay_awake;
+        if self.dbus.snapshot(|snapshot| snapshot.stay_awake) != stay_awake {
+            self.dbus
+                .update(|snapshot| snapshot.stay_awake = stay_awake);
+            self.dbus
+                .send(crate::dbus::Command::StayAwakeChanged(stay_awake));
+        }
+    }
+
+    /// 깨어 있기를 켜거나 끈다. 전원 키를 지금 맞추고, 제어 센터와 시스템 설정에 알린다. 다음 로그인에도 쓴다
+    pub fn set_stay_awake(&mut self, on: bool) {
+        if self.idle.stay_awake == on {
+            return;
+        }
+        self.idle.stay_awake = on;
+        self.prefs.stay_awake = Some(on);
+        self.prefs.save();
+        tracing::info!("stay awake {}", if on { "on" } else { "off" });
+        self.idle.last_input = Instant::now();
+        self.sync_power_key();
+        self.dbus.update(|snapshot| snapshot.stay_awake = on);
+        self.dbus.send(crate::dbus::Command::StayAwakeChanged(on));
+    }
+
+    /// logind의 전원 키 처리를 지금 필요한 대로 막거나 돌려준다 (Idle::wants_power_key)
+    fn sync_power_key(&mut self) {
+        if !self.idle.wants_power_key() {
+            self.idle.power_key = None;
+        } else if self.idle.power_key.is_none() {
+            self.idle.power_key = crate::logind::block_power_key();
+        }
     }
 
     /// 시계를 한 번 본다 (idle.rs의 TICK마다)
@@ -2276,6 +2327,10 @@ impl BuntState {
         if !self.backend.session.is_active() {
             return;
         }
+        // 지난 로그인에서 켠 깨어 있기면 처음 한 번 전원 키를 가진다
+        if !std::mem::replace(&mut self.idle.power_key_synced, true) {
+            self.sync_power_key();
+        }
         let now = Instant::now();
         let env = std::env::var(crate::idle::ENV).ok();
         let timeout = crate::idle::timeout(
@@ -2283,7 +2338,8 @@ impl BuntState {
             env.as_deref(),
             self.idle.battery,
         );
-        let inhibited = self.idle.inhibited();
+        // 깨어 있기는 앱이 막는 것과 같다: 시계를 다시 시작하고 잠들지 않는다
+        let inhibited = self.idle.inhibited() || self.idle.stay_awake;
         match crate::idle::step(
             self.idle.last_input,
             now,
@@ -2370,9 +2426,8 @@ impl BuntState {
             Timer::from_duration(crate::idle::POWER_KEY_GRACE),
             |_, _, state| {
                 state.idle.power_key_timer = None;
-                if !state.idle.blanked {
-                    state.idle.power_key = None;
-                }
+                // 깨어 있기면 그대로 가진다
+                state.sync_power_key();
                 TimeoutAction::Drop
             },
         );

@@ -3,9 +3,14 @@
 
 //! 배터리: 남은 양과 충전 상태(UPower), 에너지 모드(power-profiles-daemon), 메뉴 막대의 배터리 표시.
 //! 배터리가 없는 기기(데스크톱, 가상 머신)는 전원 어댑터와 에너지 모드만 보인다.
-//! 쓰지 않을 때: 화면을 끄기까지와 배터리일 때 잠들기까지의 시간(컴포지터의 GetIdle·SetIdle, comp/src/idle.rs)
+//! 쓰지 않을 때: 화면을 끄기까지와 배터리일 때 잠들기까지의 시간(컴포지터의 GetIdle·SetIdle, comp/src/idle.rs)과
+//! 깨어 있기(GetStayAwake·SetStayAwake, 제어 센터와 같은 스위치)
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use bunt_i18n::{FluentArgs, Translations};
 use gtk4::{self as gtk, gio, glib, prelude::*};
@@ -164,6 +169,7 @@ fn idle_group(context: &Rc<Context>, column: &gtk::Box) {
         };
         blank.set_selected(closest(&BLANK_CHOICES, blank_secs));
         sleep.set_selected(closest(&SLEEP_CHOICES, sleep_secs));
+        stay_awake_row(&context, &bus, &compositor, &list, &[&blank, &sleep]).await;
         list.set_visible(true);
         let apply = {
             let blank = blank.downgrade();
@@ -196,6 +202,87 @@ fn idle_group(context: &Rc<Context>, column: &gtk::Box) {
             let apply = apply.clone();
             dropdown.connect_selected_notify(move |_| apply());
         }
+    });
+}
+
+/// 깨어 있기: 제어 센터와 같은 스위치(상태는 컴포지터에 하나). 켜져 있으면 아래 시간은 쓰지 않으므로 흐리게 둔다.
+/// 예전 컴포지터(GetStayAwake가 없다)에서는 두지 않는다
+async fn stay_awake_row(
+    context: &Rc<Context>,
+    bus: &gio::DBusConnection,
+    compositor: &Remote,
+    list: &gtk::ListBox,
+    timings: &[&gtk::DropDown],
+) {
+    let Some((on,)) = compositor
+        .call(COMPOSITOR_INTERFACE, "GetStayAwake", None)
+        .await
+        .ok()
+        .and_then(|reply| reply.get::<(bool,)>())
+    else {
+        return;
+    };
+    let tr = &context.tr;
+    let (row, switch) = widgets::switch_row(
+        &tr.get("battery-stay-awake"),
+        Some(&tr.get("battery-stay-awake-description")),
+    );
+    list.prepend(&row);
+    let timings: Vec<gtk::DropDown> = timings.iter().map(|d| (*d).clone()).collect();
+    let show = {
+        let (switch, timings) = (switch.clone(), timings.clone());
+        let updating = Rc::new(Cell::new(false));
+        let guard = updating.clone();
+        let (compositor, context) = (compositor.clone(), context.clone());
+        switch.connect_active_notify(move |switch| {
+            let on = switch.is_active();
+            for dropdown in &timings {
+                dropdown.set_sensitive(!on);
+            }
+            if guard.get() {
+                return;
+            }
+            let (compositor, context) = (compositor.clone(), context.clone());
+            glib::spawn_future_local(async move {
+                if let Err(err) = compositor
+                    .call(
+                        COMPOSITOR_INTERFACE,
+                        "SetStayAwake",
+                        Some((on,).to_variant()),
+                    )
+                    .await
+                {
+                    context.notify_error("battery-idle-error", dbus::message(&err));
+                }
+            });
+        });
+        move |on: bool| {
+            updating.set(true);
+            switch.set_active(on);
+            updating.set(false);
+        }
+    };
+    show(on);
+    for dropdown in &timings {
+        dropdown.set_sensitive(!on);
+    }
+    // 제어 센터에서 바꾸면 따라간다
+    let show = Rc::new(show);
+    let subscription = dbus::subscribe(
+        bus,
+        Some(COMPOSITOR),
+        Some(COMPOSITOR_INTERFACE),
+        Some("StayAwakeChanged"),
+        None,
+        move |signal| {
+            if let Some((on,)) = signal.parameters.get::<(bool,)>() {
+                show(on);
+            }
+        },
+    );
+    let holder = RefCell::new(Some(subscription));
+    row.connect_destroy(move |_| {
+        holder.take();
     });
 }
 
