@@ -1,0 +1,107 @@
+#!/usr/bin/python3 -I
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# power-profiles-daemon의 프로필(ActiveProfile)을 따라 CPU 클럭을 건다. buntos-power-profile.service가 띄운다.
+# ppd는 이 기기에서 클럭을 다룰 드라이버(intel_pstate, amd_pstate, ACPI platform_profile)를 찾지 못해
+# 프로필을 바꿔도 클럭은 그대로다. 그래서 여기서 정책(작은 코어 policy0, 큰 코어 policy4, 프라임 코어
+# policy7)의 클럭 상한(scaling_max_freq)과 schedutil의 rate_limit_us를 쓴다.
+#   power-saver  큰 코어와 프라임 코어 2.4 GHz, 작은 코어 1.8 GHz까지, 3 ms
+#   balanced     모든 클럭, 1.5 ms (모르는 프로필일 때도)
+#   performance  모든 클럭, 0.5 ms (ppd가 이 기기에 고성능을 내놓을 때)
+# 부팅할 때와 ppd가 다시 뜰 때 지금 값을 읽어 걸고, 그 뒤로는 바뀔 때마다 건다.
+# 이름은 시스템 설정처럼 org.freedesktop.UPower.PowerProfiles를 먼저 보고, 없으면 net.hadess.PowerProfiles를 본다
+
+import glob
+import os
+import sys
+
+import gi
+
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib  # noqa: E402
+
+CPUFREQ = '/sys/devices/system/cpu/cpufreq'
+
+# (이름, 경로, 인터페이스). 새 이름을 먼저, 없으면 옛 이름을 쓴다
+NAMES = [
+    ('org.freedesktop.UPower.PowerProfiles', '/org/freedesktop/UPower/PowerProfiles',
+     'org.freedesktop.UPower.PowerProfiles'),
+    ('net.hadess.PowerProfiles', '/net/hadess/PowerProfiles', 'net.hadess.PowerProfiles'),
+]
+
+# 프로필: ({정책: 클럭 상한 kHz, 0은 하드웨어 최대}, rate_limit_us)
+PROFILES = {
+    'power-saver': ({'policy0': 1800000, 'policy4': 2400000, 'policy7': 2400000}, 3000),
+    'balanced': ({'policy0': 0, 'policy4': 0, 'policy7': 0}, 1500),
+    'performance': ({'policy0': 0, 'policy4': 0, 'policy7': 0}, 500),
+}
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def write(path, value):
+    try:
+        with open(path, 'w') as f:
+            f.write(str(value))
+    except OSError as e:
+        log(f'{path}: {e}')
+
+
+def apply(profile):
+    caps, rate = PROFILES.get(profile, PROFILES['balanced'])
+    for policy, want in caps.items():
+        base = os.path.join(CPUFREQ, policy)
+        try:
+            with open(os.path.join(base, 'cpuinfo_max_freq')) as f:
+                hw = int(f.read())
+        except (OSError, ValueError):
+            continue
+        write(os.path.join(base, 'scaling_max_freq'), hw if want == 0 or want > hw else want)
+    for g in glob.glob(os.path.join(CPUFREQ, 'policy*', 'schedutil', 'rate_limit_us')):
+        write(g, rate)
+    log(f'profile {profile}')
+
+
+def pick(bus):
+    """ppd가 쓰는 이름: 떠 있거나 띄울 수 있는 첫 이름, 둘 다 아니면 새 이름"""
+    def call(method, args):
+        return bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                             method, args, None, Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
+    activatable = call('ListActivatableNames', None)
+    for entry in NAMES:
+        if entry[0] in activatable or call('NameHasOwner', GLib.Variant('(s)', (entry[0],))):
+            return entry
+    return NAMES[0]
+
+
+def main():
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    name, path, iface = pick(bus)
+    proxy = Gio.DBusProxy.new_sync(bus, Gio.DBusProxyFlags.NONE, None, name, path, iface, None)
+
+    def current():
+        v = proxy.get_cached_property('ActiveProfile')
+        if v is not None:
+            apply(v.unpack())
+
+    def on_changed(_proxy, changed, _invalidated):
+        if 'ActiveProfile' in changed.unpack():
+            current()
+
+    def on_owner(_proxy, _pspec):
+        # ppd가 다시 뜨면 프록시가 속성을 새로 읽는다. 그 값을 건다
+        if proxy.get_name_owner():
+            current()
+
+    proxy.connect('g-properties-changed', on_changed)
+    proxy.connect('notify::g-name-owner', on_owner)
+    log(f'following {name}')
+    current()
+    GLib.MainLoop().run()
+
+
+if __name__ == '__main__':
+    sys.exit(main())
