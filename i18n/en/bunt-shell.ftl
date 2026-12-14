@@ -12,8 +12,7 @@ menu-power-off = Shut Down…
 restart-confirm = Restart now?
 power-off-confirm = Shut down now?
 dialog-cancel = Cancel
-# 전원 키를 길게 눌렀을 때의 메뉴 제목
-power-menu-title = Power
+# 전원 키를 길게 눌렀을 때의 메뉴는 제목으로 power-off-confirm을 쓴다(macOS의 전원 키 창)
 dialog-restart = Restart
 dialog-power-off = Shut Down
 

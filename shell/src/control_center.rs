@@ -6,10 +6,15 @@
 //! 사운드 음량. 장치나 서비스가 없는 모듈은 빠진다. 방해 금지 중에는 메뉴 막대에 달 아이콘이
 //! 보인다.
 
-use std::{path::PathBuf, rc::Rc};
+use std::{
+    cell::Cell,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use bunt_i18n::Translations;
-use gtk4::{self as gtk, gio, prelude::*};
+use gtk4::{self as gtk, gio, glib, prelude::*};
 
 use crate::{
     bluetooth::Bluetooth,
@@ -69,7 +74,13 @@ fn set_dark_mode(on: bool) {
     }
 }
 
+/// 밝기 막대가 밖에서 바뀐 밝기(자동 밝기, 단축키, 시스템 설정)를 읽는 간격
+const BACKLIGHT_POLL: Duration = Duration::from_millis(100);
+/// 사람이 막대를 움직인 뒤 이만큼은 밖의 값으로 막대를 옮기지 않는다(끄는 동안 막대가 손가락과 다투지 않게)
+const BACKLIGHT_HOLD: Duration = Duration::from_millis(500);
+
 /// 내장 화면의 밝기 (/sys/class/backlight). 바꾸기는 logind가 한다
+#[derive(Clone)]
 struct Backlight {
     name: String,
     max: u32,
@@ -115,6 +126,38 @@ impl Backlight {
             },
         );
     }
+}
+
+/// 패널이 열려 있는 동안 밝기 막대가 밖에서 바뀐 밝기를 따라간다. 자동 밝기(buntos-auto-brightness)가 천천히
+/// 바꾸는 것도 보인다. 막대를 옮길 때는 값을 다시 쓰지 않게 막대의 신호를 막고, 사람이 방금 움직였으면 기다린다.
+/// 막대가 사라지면(패널을 닫으면 다시 만든다) 멈춘다
+fn follow_backlight(
+    scale: &gtk::Scale,
+    backlight: Backlight,
+    handler: glib::SignalHandlerId,
+    touched: Rc<Cell<Option<Instant>>>,
+) {
+    let weak = scale.downgrade();
+    glib::timeout_add_local(BACKLIGHT_POLL, move || {
+        let Some(scale) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if !scale.is_mapped()
+            || touched
+                .get()
+                .is_some_and(|at| at.elapsed() < BACKLIGHT_HOLD)
+        {
+            return glib::ControlFlow::Continue;
+        }
+        let now = backlight.get();
+        let step = 1.0 / f64::from(backlight.max);
+        if (scale.value() - now).abs() > step * 1.5 {
+            scale.block_signal(&handler);
+            scale.set_value(now);
+            scale.unblock_signal(&handler);
+        }
+        glib::ControlFlow::Continue
+    });
 }
 
 /// 깨어 있기. 상태는 컴포지터 하나에 있고(GetStayAwake, SetStayAwake) 시스템 설정의 배터리와 같은 스위치다.
@@ -397,7 +440,14 @@ fn fill(menu: &Menu, tr: &Rc<Translations>, services: &Services) {
             .hexpand(true)
             .build();
         scale.update_property(&[gtk::accessible::Property::Label(&tr.get("cc-brightness"))]);
-        scale.connect_value_changed(move |scale| backlight.set(scale.value()));
+        let touched = Rc::new(Cell::new(None::<Instant>));
+        let setter = backlight.clone();
+        let user = touched.clone();
+        let handler = scale.connect_value_changed(move |scale| {
+            user.set(Some(Instant::now()));
+            setter.set(scale.value());
+        });
+        follow_backlight(&scale, backlight, handler, touched);
         let slider = gtk::Box::builder()
             .spacing(6)
             .css_classes(["slider-row"])
