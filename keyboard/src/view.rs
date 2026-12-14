@@ -130,6 +130,8 @@ struct Inner {
     placed: RefCell<Vec<Placed>>,
     touches: RefCell<Vec<Touch>>,
     globe: Cell<bool>,
+    /// 단축 줄에 콘솔 키를 둔다 (xkb 자판일 때, fcitx.rs의 console_keys_of)
+    console: Cell<bool>,
     row: Cell<i32>,
     on_next_source: RefCell<Option<Rc<dyn Fn()>>>,
     on_hide: RefCell<Option<Rc<dyn Fn()>>>,
@@ -224,6 +226,7 @@ impl Keyboard {
             placed: RefCell::default(),
             touches: RefCell::default(),
             globe: Cell::new(false),
+            console: Cell::new(true),
             row: Cell::new(MIN_ROW),
             on_next_source: RefCell::default(),
             on_hide: RefCell::default(),
@@ -275,6 +278,16 @@ impl Keyboard {
     /// 단축 줄에 내놓을 명령 (컴포지터가 글 칸마다 알린다)
     pub fn set_commands(&self, commands: Commands) {
         if self.0.commands.replace(commands) != commands {
+            self.0.rebuild();
+        }
+    }
+
+    /// 단축 줄에 콘솔 키(esc, tab, ctrl, 방향키)를 둘지 (xkb 자판일 때만). 없애면 켜 둔 ctrl도 끈다
+    pub fn set_console_keys(&self, console: bool) {
+        if self.0.console.replace(console) != console {
+            if !console {
+                self.0.board.borrow_mut().drop_ctrl();
+            }
             self.0.rebuild();
         }
     }
@@ -773,7 +786,7 @@ impl Inner {
         }
         let mut column = 0u8;
         let ctrl = self.board.borrow().ctrl();
-        for slot in layout::bar(self.commands.get(), ctrl) {
+        for slot in layout::bar(self.commands.get(), self.console.get(), ctrl) {
             let widget = match &slot {
                 Slot::Key(key) => {
                     let widget = self.key_widget(key, true);

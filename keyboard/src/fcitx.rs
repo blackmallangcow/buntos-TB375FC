@@ -27,6 +27,12 @@ pub fn script_of(input_method: &str) -> Script {
     }
 }
 
+/// 단축 줄에 콘솔 키(esc, tab, ctrl, 방향키)를 둘 입력기인가: xkb 자판(keyboard-us 같은 것)일 때만 둔다. 병음·한글처럼
+/// 조합하는 입력기에서는 그 자리를 후보에 남긴다. 화면 키보드 모양(script_of)과 다르다: 병음도 QWERTY로 보인다
+pub fn console_keys_of(input_method: &str) -> bool {
+    input_method.starts_with("keyboard-")
+}
+
 /// 그룹에서 지금 입력기 다음의 입력기 (끝에서는 처음으로)
 pub fn next_in_group(group: &[String], current: &str) -> Option<String> {
     let index = group.iter().position(|item| item == current)?;
@@ -182,6 +188,16 @@ mod tests {
         assert_eq!(script_of("hangul"), Script::Hangul);
         assert_eq!(script_of("keyboard-us"), Script::Latin);
         assert_eq!(script_of(""), Script::Latin);
+    }
+
+    #[test]
+    fn console_keys_only_on_keyboard_layouts() {
+        assert!(console_keys_of("keyboard-us"));
+        assert!(console_keys_of("keyboard-cn"));
+        assert!(!console_keys_of("hangul"));
+        assert!(!console_keys_of("pinyin"));
+        assert!(!console_keys_of("rime"));
+        assert!(!console_keys_of(""));
     }
 
     #[test]

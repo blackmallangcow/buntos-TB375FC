@@ -28,7 +28,7 @@ use std::{
 
 use bunt_keyboard::{
     CompositorKeyboard, InputMode, Keyboard, Room, TextInputEvent,
-    fcitx::script_of,
+    fcitx::{console_keys_of, script_of},
     mode,
     rules::{Decision, Rules},
 };
@@ -109,7 +109,7 @@ impl Osk {
         &self.0.window
     }
 
-    /// 배열은 지금 입력 소스를, 지구본 키는 입력 소스가 둘 이상인지를 따른다
+    /// 배열과 단축 줄의 콘솔 키는 지금 입력 소스를, 지구본 키는 입력 소스가 둘 이상인지를 따른다
     fn follow_sources(&self) {
         let weak = Rc::downgrade(&self.0);
         self.0.sources.subscribe(move |sources| {
@@ -118,6 +118,9 @@ impl Osk {
             };
             if let Some(current) = sources.current() {
                 inner.keyboard.set_script(script_of(&current.id));
+                inner
+                    .keyboard
+                    .set_console_keys(console_keys_of(&current.id));
             }
             inner.keyboard.set_globe(sources.sources().len() > 1);
         });

@@ -303,16 +303,12 @@ pub fn jamo(latin: char) -> Option<char> {
         .map(|(_, jamo)| *jamo)
 }
 
-/// 그 글자 키와 Ctrl을 함께 누를 때의 라틴 소문자 (comp/src/osk.rs는 Ctrl+a~z만 받는다). 두벌식 자모는 그 자리의 라틴
-/// 글자다(ㅊ은 c). 숫자와 기호는 None이다
+/// 그 글자 키와 Ctrl을 함께 누를 때의 라틴 소문자 (comp/src/osk.rs는 Ctrl+a~z만 받는다). ctrl은 xkb 자판에서만
+/// 보이므로(fcitx.rs의 console_keys_of) 라틴 글자만 받는다. 그 밖은 None이다
 pub fn latin_of(character: char) -> Option<char> {
-    if character.is_ascii_alphabetic() {
-        return Some(character.to_ascii_lowercase());
-    }
-    DUBEOLSIK
-        .iter()
-        .find(|(_, jamo)| *jamo == character)
-        .map(|(key, _)| key.to_ascii_lowercase())
+    character
+        .is_ascii_alphabetic()
+        .then_some(character.to_ascii_lowercase())
 }
 
 /// 글자 쪽의 세 줄 (QWERTY 자리)
@@ -440,9 +436,11 @@ fn shift_key(shift: Shift) -> Slot {
     Slot::Key(key)
 }
 
-/// 단축 줄: 왼쪽 끝에 오려두기, 복사하기, 붙여넣기, 오른쪽 끝에 콘솔 앱의 키(esc, tab, ctrl, 방향키). 내놓지 않는 단추와
-/// 나머지 자리는 빈 칸이다. 빈 칸은 눌러도 아무 일이 없다(키 줄과 다르다. view.rs). `ctrl`이면 ctrl 키가 켜져 밝다
-pub fn bar(commands: Commands, ctrl: bool) -> Vec<Slot> {
+/// 단축 줄: 왼쪽 끝에 오려두기, 복사하기, 붙여넣기, `console`이면 오른쪽 끝에 콘솔 앱의 키(esc, tab, ctrl, 방향키).
+/// 콘솔 키는 xkb 자판에서만 둔다: 조합하는 입력기에서는 오른쪽을 후보 자리로 비운다(fcitx.rs의 console_keys_of).
+/// 내놓지 않는 단추와 나머지 자리는 빈 칸이다. 빈 칸은 눌러도 아무 일이 없다(키 줄과 다르다. view.rs). `ctrl`이면
+/// ctrl 키가 켜져 밝다
+pub fn bar(commands: Commands, console: bool, ctrl: bool) -> Vec<Slot> {
     let button = |offered, command, icon, name| {
         if offered {
             function(Action::Command(command), Face::Icon(icon), name, BAR_BUTTON)
@@ -457,15 +455,19 @@ pub fn bar(commands: Commands, ctrl: bool) -> Vec<Slot> {
     if let Slot::Key(key) = &mut ctrl_key {
         key.on = ctrl;
     }
-    let console = [
-        text(Action::Key(Special::Escape), "esc", Name::Escape),
-        text(Action::Key(Special::Tab), "tab", Name::Tab),
-        ctrl_key,
-        text(Action::Key(Special::Left), "←", Name::Left),
-        text(Action::Key(Special::Down), "↓", Name::Down),
-        text(Action::Key(Special::Up), "↑", Name::Up),
-        text(Action::Key(Special::Right), "→", Name::Right),
-    ];
+    let console = if console {
+        vec![
+            text(Action::Key(Special::Escape), "esc", Name::Escape),
+            text(Action::Key(Special::Tab), "tab", Name::Tab),
+            ctrl_key,
+            text(Action::Key(Special::Left), "←", Name::Left),
+            text(Action::Key(Special::Down), "↓", Name::Down),
+            text(Action::Key(Special::Up), "↑", Name::Up),
+            text(Action::Key(Special::Right), "→", Name::Right),
+        ]
+    } else {
+        Vec::new()
+    };
     let mut slots = vec![
         button(commands.cut, Command::Cut, Icon::Cut, Name::Cut),
         button(commands.copy, Command::Copy, Icon::Copy, Name::Copy),
@@ -607,7 +609,7 @@ mod tests {
     fn bar_buttons(commands: Commands) -> Vec<(u8, Action)> {
         let mut column = 0;
         let mut buttons = Vec::new();
-        for slot in bar(commands, false) {
+        for slot in bar(commands, true, false) {
             if let Slot::Key(key) = &slot
                 && matches!(key.action, Action::Command(_))
             {
@@ -642,14 +644,16 @@ mod tests {
             [(BAR_BUTTON, copy), (2 * BAR_BUTTON, paste)]
         );
         for commands in [all, password, terminal] {
-            let width: u32 = bar(commands, false)
-                .iter()
-                .map(|slot| u32::from(slot.width()))
-                .sum();
-            assert_eq!(width, u32::from(COLUMNS));
+            for console in [true, false] {
+                let width: u32 = bar(commands, console, false)
+                    .iter()
+                    .map(|slot| u32::from(slot.width()))
+                    .sum();
+                assert_eq!(width, u32::from(COLUMNS));
+            }
         }
         // 그림(명령)이나 글자(콘솔 키)와 접근성 이름이 있다
-        for slot in bar(all, false) {
+        for slot in bar(all, true, false) {
             if let Slot::Key(key) = slot {
                 assert!(key.name.is_some(), "{key:?}");
                 if matches!(key.action, Action::Command(_)) {
@@ -665,7 +669,7 @@ mod tests {
     fn the_console_keys_sit_at_the_right_end_of_the_bar() {
         let mut column = 0;
         let mut console = Vec::new();
-        for slot in bar(Commands::default(), false) {
+        for slot in bar(Commands::default(), true, false) {
             column += slot.width();
             if let Slot::Key(key) = &slot
                 && !matches!(key.action, Action::Command(_))
@@ -688,19 +692,32 @@ mod tests {
         );
         // 켜진 ctrl은 밝다
         let ctrl_on = |ctrl| {
-            bar(Commands::default(), ctrl)
+            bar(Commands::default(), true, ctrl)
                 .iter()
                 .any(|slot| matches!(slot, Slot::Key(key) if key.action == Action::Ctrl && key.on))
         };
         assert!(ctrl_on(true));
         assert!(!ctrl_on(false));
+        // 조합하는 입력기에서는 오른쪽이 빈다: 명령 단추 셋 뒤는 모두 빈 칸
+        let keys: Vec<Action> = bar(Commands::default(), false, false)
+            .iter()
+            .filter_map(|slot| match slot {
+                Slot::Key(key) => Some(key.action),
+                Slot::Gap(_) => None,
+            })
+            .collect();
+        assert!(
+            keys.iter()
+                .all(|action| matches!(action, Action::Command(_))),
+            "{keys:?}"
+        );
     }
 
     #[test]
-    fn ctrl_uses_the_latin_key_of_a_jamo() {
-        assert_eq!(latin_of('ㅊ'), Some('c'));
+    fn ctrl_takes_only_latin_letters() {
+        assert_eq!(latin_of('c'), Some('c'));
         assert_eq!(latin_of('C'), Some('c'));
-        assert_eq!(latin_of('ㅃ'), Some('q'));
+        assert_eq!(latin_of('ㅊ'), None);
         assert_eq!(latin_of('1'), None);
         assert_eq!(latin_of('!'), None);
     }

@@ -78,6 +78,11 @@ impl Board {
         self.ctrl
     }
 
+    /// 단축 줄에서 ctrl이 사라진다(조합하는 입력기로 바뀌었다): 켜 둔 ctrl을 끈다. 바뀌었으면 true
+    pub fn drop_ctrl(&mut self) -> bool {
+        std::mem::replace(&mut self.ctrl, false)
+    }
+
     pub fn shift(&self) -> Shift {
         self.shift
     }
@@ -106,8 +111,8 @@ impl Board {
     /// 없고 부른 쪽이 따로 한다
     pub fn press(&mut self, action: Action, now: Instant) -> Outcome {
         match action {
-            // ctrl을 건 글자는 그 글자 키의 라틴 소문자로 보낸다(ㅊ은 Ctrl+c). Shift는 그대로 둔다. Ctrl을 걸 수 없는
-            // 글자(숫자, 기호)는 보내지 않고 ctrl만 끈다
+            // ctrl을 건 글자는 그 라틴 소문자로 보낸다. Shift는 그대로 둔다. Ctrl을 걸 수 없는 글자(숫자, 기호)는
+            // 보내지 않고 ctrl만 끈다
             Action::Char(character) if self.ctrl => {
                 self.ctrl = false;
                 Outcome {
@@ -343,13 +348,11 @@ mod tests {
             typed(&mut board, Action::Char('c'), now),
             Some(Output::Char('c'))
         );
-        // 두벌식: 그 자모 자리의 라틴 글자
-        board.set_script(Script::Hangul);
+        // 조합하는 입력기로 바뀌어 단축 줄에서 ctrl이 사라지면 꺼진다
         typed(&mut board, Action::Ctrl, now);
-        assert_eq!(
-            typed(&mut board, Action::Char('ㅊ'), now),
-            Some(Output::Ctrl('c'))
-        );
+        assert!(board.drop_ctrl());
+        assert!(!board.ctrl());
+        assert!(!board.drop_ctrl());
         // 숫자에는 걸지 않고 끈다
         typed(&mut board, Action::Ctrl, now);
         assert_eq!(typed(&mut board, Action::Char('1'), now), None);
