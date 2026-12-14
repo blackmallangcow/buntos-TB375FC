@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Auto-brightness from the SCP light sensor (tb375fc-als).
 
-Runs as a user service while ~/.config/buntos/auto-brightness exists. Once a second it reads lux,
-maps it to 5-90 % of the backlight maximum (never fully dark, never full), and fades the backlight there one step at
-a time. Light is read only every 5 s and small changes are ignored. A change it did not make is the user's preference: it becomes a
-lasting offset on the curve (saved in ~/.config/buntos/auto-brightness). Nothing is done while
-the backlight is 0 (screen off) or the session is not active.
+Runs as a user service while ~/.config/buntos/auto-brightness exists. Every 5 s it reads lux, maps it
+to 5-90 % of the backlight maximum (never fully dark, never full) and fades the backlight there in at
+most FADE_STEPS steps. Small changes in light are ignored. A change it did not make is the user's
+preference: it becomes a lasting offset on the curve (saved in ~/.config/buntos/auto-brightness).
+Nothing is done while the backlight is 0 (screen off) or the session is not the active one (another
+session in front): then a change of brightness is not taken as the user's either.
 """
 import glob, math, os, subprocess, time
 
@@ -15,6 +16,7 @@ CONF = os.path.expanduser("~/.config/buntos/auto-brightness")
 FLOOR, CEIL = 0.05, 0.90
 CHECK = 5.0   # seconds between light readings
 FADE = 3.0    # longest fade, seconds
+FADE_STEPS = 12  # at most this many writes (busctl calls) per fade
 STEP_LOG = 0.3  # a change of about 2x in light before the screen follows
 SETTLE = 2      # ... seen on this many readings in a row
 
@@ -25,7 +27,10 @@ def sensor():
     return None
 
 def backlight():
-    dev = sorted(glob.glob("/sys/class/backlight/*"))[0]
+    devs = sorted(glob.glob("/sys/class/backlight/*"))
+    if not devs:
+        return None
+    dev = devs[0]
     return dev, os.path.basename(dev), int(open(dev + "/max_brightness").read())
 
 def session():
@@ -34,6 +39,13 @@ def session():
                           "Display"], capture_output=True, text=True).stdout.split()
     out = out[-1].strip('"') if len(out) >= 3 else ""
     return out if out.startswith("/") else None
+
+def active(path):
+    """The session is the one in front (logind Session.Active)"""
+    out = subprocess.run(["busctl", "get-property", "org.freedesktop.login1", path,
+                          "org.freedesktop.login1.Session", "Active"],
+                         capture_output=True, text=True).stdout.split()
+    return out[-1:] == ["true"]
 
 def curve(lux, offset):
     # log scale: ~1 lux dark room -> low end, ~3000 lux bright indoor/window -> top
@@ -47,7 +59,10 @@ def read_offset():
         return 0.0
 
 def main():
-    dev, name, mx = backlight()
+    found = backlight()
+    if not found:
+        return
+    dev, name, mx = found
     offset, anchor, moved, ours, path = read_offset(), None, 0, None, None
     while os.path.exists(CONF):
         time.sleep(CHECK)
@@ -63,6 +78,12 @@ def main():
             ours = None
             continue
         if ours is not None and abs(cur - ours) >= 2:
+            # Someone else changed it. Only the user of this session in front counts: while another
+            # session is in front, forget ours so its brightness is not learned on the way back
+            path = path or session()
+            if not path or not active(path):
+                ours = None
+                continue
             # the user moved the slider: keep that as the new offset at this light level
             frac = (cur / mx - FLOOR) / (CEIL - FLOOR)
             offset = max(-0.6, min(0.6, frac - curve(lux, 0)))
@@ -90,19 +111,20 @@ def main():
         if abs(want - cur) < 3 and ours is not None:
             continue
         path = path or session()
-        if not path:
+        if not path or not active(path):
             continue
-        # fade one step at a time, at most FADE seconds in all. Already there (after a resume
-        # the first reading can land on the same level): take it as ours and do nothing
-        steps = abs(want - cur)
-        if steps == 0:
+        # fade in at most FADE_STEPS writes and FADE seconds in all. Each write starts busctl, so
+        # a large change moves several levels at a time. Already there (after a resume the first
+        # reading can land on the same level): take it as ours and do nothing
+        levels = abs(want - cur)
+        if levels == 0:
             ours = cur
             continue
+        steps = min(levels, FADE_STEPS)
         pause = min(FADE / steps, 0.12)
         sign = 1 if want > cur else -1
-        new = cur
-        for _ in range(steps):
-            new += sign
+        for i in range(1, steps + 1):
+            new = cur + sign * round(levels * i / steps)
             r = subprocess.run(["busctl", "call", "org.freedesktop.login1", path,
                                 "org.freedesktop.login1.Session", "SetBrightness", "ssu",
                                 "backlight", name, str(new)], capture_output=True)
