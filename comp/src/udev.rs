@@ -2467,6 +2467,17 @@ impl BuntState {
         } else if self.idle.power_key.is_none() {
             self.idle.power_key = crate::logind::block_power_key();
         }
+        self.sync_press_report();
+    }
+
+    /// 전원 메뉴를 쓰려고 전원 키를 가진 동안만 키가 누름과 뗌을 바로 알리게 한다 (idle.rs의 PressReport). 길게
+    /// 누르기를 재려면 press가 필요하다. 그 밖에는 click으로 두어, 키를 가진 컴포지터가 없을 때도 0186의 거르기가
+    /// 깨운 누름에 다시 잠드는 것을 막는다
+    fn sync_press_report(&mut self) {
+        let want = self.idle.power_menu && self.idle.power_key.is_some();
+        if want != self.idle.press_report.is_some() {
+            self.idle.press_report = want.then(crate::idle::PressReport::press);
+        }
     }
 
     /// 시계를 한 번 본다 (idle.rs의 TICK마다)
@@ -2481,6 +2492,8 @@ impl BuntState {
             self.idle.power_menu = crate::logind::power_key_suspends();
             self.sync_power_key();
         }
+        // 화면 끄기·켜기가 키를 따로 가지거나 놓은 것도 맞춘다
+        self.sync_press_report();
         let now = Instant::now();
         let env = std::env::var(crate::idle::ENV).ok();
         let timeout = crate::idle::timeout(self.prefs.idle_blank_secs, env.as_deref());

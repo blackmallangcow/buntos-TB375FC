@@ -33,6 +33,7 @@
 
 use std::{
     collections::HashSet,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -58,10 +59,76 @@ pub const POWER_MENU_HOLD: Duration = Duration::from_millis(800);
 /// 이보다 오래 누르다 뗀 것은 짧은 누름이 아니다: 커널의 강제 종료(10초)를 하려다 그만둔 것이다. 패치 0186이
 /// 클릭으로 알리지 않는 길이(MTK_PMIC_CLICK_MAX_MS)와 같다
 pub const POWER_CLICK_MAX: Duration = Duration::from_secs(2);
-/// 잠자기에서 깬 뒤 이만큼은 전원 키 누름을 깨우는 누름으로만 본다. 기기 BSP가 전원 키를 누를 때와 뗄 때 바로
-/// 알리게 하면(power_key_report) 깨운 누름이 깬 뒤에 온다: 화면 끄기·잠자기로 세면 바로 다시 잠든다. logind의
-/// 깸 알림(PrepareForSleep)과 키 중 무엇이 먼저 올지는 정해져 있지 않다
+/// 잠자기에서 깬 뒤 이만큼은 전원 키 누름을 깨우는 누름으로만 본다. 전원 키가 누를 때와 뗄 때 바로 알리면
+/// ([`PressReport`]) 깨운 누름이 깬 뒤에 온다: 화면 끄기·잠자기로 세면 바로 다시 잠든다. logind의 깸
+/// 알림(PrepareForSleep)과 키 중 무엇이 먼저 올지는 정해져 있지 않다
 pub const WAKE_PRESS_GRACE: Duration = Duration::from_millis(2000);
+
+/// 전원 키 드라이버가 누름과 뗌을 바로 알리게 하는 sysfs 속성 (패치 0257의 mtk-pmic-keys). 기본값은 click이다:
+/// 뗄 때 짧은 누름만 알리고, 깨운 누름과 2초 넘게 누른 것은 알리지 않는다(패치 0186)
+const POWER_KEY_REPORT: &str = "power_key_report";
+
+/// 전원 메뉴를 쓰려고 컴포지터가 전원 키를 가진 동안 키가 누름과 뗌을 바로 알리게 해 둔 것(power_key_report를
+/// press로). 놓으면(drop) click으로 되돌린다: 컴포지터가 키를 갖지 않을 때 press면 logind가 누를 때 바로 잠들고,
+/// 깨운 누름에 다시 잠들 수 있다(0186이 click으로 막던 것). 컴포지터가 죽으면 되돌리지 못하지만, 다음 컴포지터가
+/// 키를 가질 때 다시 맞춘다. 속성은 기기 BSP의 udev 규칙이 input 그룹에 연다
+#[derive(Debug)]
+pub struct PressReport(Vec<PathBuf>);
+
+impl PressReport {
+    /// 전원 키 드라이버마다 press로 둔다. 쓰지 못하면(로그인 화면의 _greetd는 input 그룹이 아니다) click 그대로다:
+    /// 짧은 누름은 그대로 되고 길게 누르기(전원 메뉴)만 알 수 없다
+    pub fn press() -> Self {
+        Self::press_in(Path::new("/sys/class/input"))
+    }
+
+    fn press_in(root: &Path) -> Self {
+        let mut set = Vec::new();
+        for file in power_key_report_files(root) {
+            match std::fs::write(&file, "press") {
+                Ok(()) => set.push(file),
+                Err(err) => {
+                    tracing::info!(
+                        "the power key reports only clicks ({}: {err})",
+                        file.display()
+                    );
+                }
+            }
+        }
+        if !set.is_empty() {
+            tracing::info!("the power key reports presses while the compositor holds it");
+        }
+        Self(set)
+    }
+}
+
+impl Drop for PressReport {
+    fn drop(&mut self) {
+        for file in &self.0 {
+            if let Err(err) = std::fs::write(file, "click") {
+                tracing::warn!(
+                    "cannot give the power key back its clicks ({}): {err}",
+                    file.display()
+                );
+            }
+        }
+    }
+}
+
+/// `root`(/sys/class/input)의 입력 장치마다 그 드라이버 장치에 있는 power_key_report
+fn power_key_report_files(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("input"))
+        .map(|entry| entry.path().join("device").join(POWER_KEY_REPORT))
+        .filter(|file| file.is_file())
+        .collect();
+    files.sort();
+    files
+}
 
 /// 이 전원 키 누름이 기기를 깨운 누름인가: 잠드는 중이거나 깬 지 [`WAKE_PRESS_GRACE`]가 지나지 않았다
 pub fn wake_press(sleeping: bool, resumed_at: Option<Instant>, now: Instant) -> bool {
@@ -241,6 +308,8 @@ pub struct Idle {
     pub sleeping: bool,
     /// 마지막으로 잠자기에서 깬 때
     pub resumed_at: Option<Instant>,
+    /// 전원 키가 누름과 뗌을 바로 알리게 해 두었다 (전원 메뉴를 쓰고 키를 가진 동안)
+    pub press_report: Option<PressReport>,
 }
 
 impl Idle {
@@ -278,6 +347,7 @@ impl Default for Idle {
             power_menu_shown: false,
             sleeping: false,
             resumed_at: None,
+            press_report: None,
         }
     }
 }
@@ -498,6 +568,25 @@ mod tests {
             ..Idle::default()
         };
         assert!(idle.wants_power_key());
+    }
+
+    #[test]
+    fn the_power_key_reports_presses_only_while_held() {
+        let root = std::env::temp_dir().join(format!("bunt-idle-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let keys = root.join("input3/device");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join(POWER_KEY_REPORT), "click").unwrap();
+        std::fs::create_dir_all(root.join("input4/device")).unwrap();
+        std::fs::create_dir_all(root.join("event3")).unwrap();
+        let read = || std::fs::read_to_string(keys.join(POWER_KEY_REPORT)).unwrap();
+        let report = PressReport::press_in(&root);
+        assert_eq!(report.0, [keys.join(POWER_KEY_REPORT)]);
+        assert_eq!(read(), "press");
+        drop(report);
+        assert_eq!(read(), "click");
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(PressReport::press_in(&root).0.is_empty(), "no such device");
     }
 
     #[test]
