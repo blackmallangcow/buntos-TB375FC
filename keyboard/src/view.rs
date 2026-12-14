@@ -134,6 +134,7 @@ struct Inner {
     on_next_source: RefCell<Option<Rc<dyn Fn()>>>,
     on_hide: RefCell<Option<Rc<dyn Fn()>>>,
     on_concealed: RefCell<Option<Rc<dyn Fn()>>>,
+    on_return: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 /// 화면 키보드 하나
@@ -227,6 +228,7 @@ impl Keyboard {
             on_next_source: RefCell::default(),
             on_hide: RefCell::default(),
             on_concealed: RefCell::default(),
+            on_return: RefCell::default(),
         }));
         keyboard.listen();
         keyboard.0.rebuild();
@@ -298,6 +300,11 @@ impl Keyboard {
     /// 지구본 키를 눌렀다
     pub fn connect_next_source(&self, f: impl Fn() + 'static) {
         self.0.on_next_source.replace(Some(Rc::new(f)));
+    }
+
+    /// Enter를 보냈다 (글을 냈다)
+    pub fn connect_return(&self, f: impl Fn() + 'static) {
+        self.0.on_return.replace(Some(Rc::new(f)));
     }
 
     /// 키보드 가리기 키를 눌렀다
@@ -563,6 +570,9 @@ impl Inner {
         let outcome = self.board.borrow_mut().press(action, Instant::now());
         if let Some(output) = outcome.output {
             self.sink.send(output);
+            if output == Output::Return {
+                call(&self.on_return);
+            }
         }
         if outcome.redraw {
             self.rebuild();

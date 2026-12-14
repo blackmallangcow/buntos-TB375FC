@@ -131,6 +131,14 @@ impl Osk {
             }
         });
         let weak = Rc::downgrade(&self.0);
+        self.0.keyboard.connect_return(move || {
+            if let Some(inner) = weak.upgrade() {
+                let mut rules = inner.rules.get();
+                rules.submitted();
+                inner.rules.set(rules);
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
         self.0.keyboard.connect_hide(move || {
             if let Some(inner) = weak.upgrade() {
                 Osk(inner).decide(Rules::hide_key);
