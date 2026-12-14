@@ -376,7 +376,7 @@ macOS의 "더 큰 텍스트 ↔ 더 많은 공간"과 같다. 화면에 보내�
 | 방해 금지 | 2×1 | 켜면 알림 배너를 띄우지 않는다. 알림은 알림 센터에 쌓인다 (`org.gnome.desktop.notifications show-banners`) |
 | 다크 모드 | 1×1 | `org.gnome.desktop.interface color-scheme` |
 | 저전력 모드 | 1×1 | power-profiles-daemon `power-saver` ↔ `balanced` |
-| 디스플레이 | 4×1 | 밝기 막대 (`/sys/class/backlight`, logind `SetBrightness`) |
+| 디스플레이 | 4×1 | 밝기 막대 (`/sys/class/backlight`, logind `SetBrightness`). 열려 있는 동안 0.1초마다 밝기를 다시 읽어 자동 밝기나 다른 곳에서 바꾼 값을 따라간다(움직인 뒤 0.5초는 손가락을 따른다). 시스템 설정 > 디스플레이의 막대도 같다 |
 | 사운드 | 4×1 | 음량 막대 (WirePlumber) |
 
 **모양.**
