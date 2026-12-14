@@ -131,6 +131,8 @@ fn main() -> glib::ExitCode {
             power: Power::start(),
             sound: Sound::start(),
         };
+        // 배터리가 20, 10, 5 %로 내려가면 알린다
+        crate::power::watch_low_battery(&services.power, &tr);
         let input_sources = InputSources::start();
         // 화면 키보드는 메뉴 막대의 입력 소스를 따른다. 컴포지터가 셸로 띄우지 않았으면 없다
         let keyboard = osk::Osk::start(app, &input_sources);
