@@ -17,6 +17,7 @@ buntos-desktop /usr/bin/bunt-greeter
 buntos-desktop /usr/bin/bunt-lock
 buntos-desktop /usr/libexec/buntos/buntd-setup
 buntos-desktop /usr/libexec/buntos/greeter-session
+buntos-desktop /usr/libexec/buntos/first-run
 buntos-desktop /etc/buntos/greeter.toml
 buntos-desktop /usr/lib/systemd/system/buntd-setup.service
 buntos-desktop /usr/lib/systemd/system/buntos-account.service

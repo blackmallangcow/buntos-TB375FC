@@ -9,9 +9,14 @@ TB375FC initramfs의 복구 메뉴와 그것이 쓰는 작은 도구다(설치�
 
 | 명령 | 하는 일 | 부르는 곳 |
 |---|---|---|
-| `menu --entry auto\|manual\|bootloader` | DRM 덤 버퍼에 메뉴를 그리고 evdev에서 음량·전원 키를 읽는다. 고른 일은 `recovery-action`(셸)에 맡기고, 끝나면 init이 할 일을 표준 출력 한 낱말(`boot`, `reboot`, `poweroff`)로 낸다. 화면이나 키를 열지 못하면 1로 끝나고 init은 셸로 남는다 | initramfs `/init` |
+| `menu --entry auto\|manual\|bootloader\|factory` | DRM 덤 버퍼에 메뉴를 그리고 evdev에서 음량·전원 키를 읽는다. 고른 일은 `recovery-action`(셸)에 맡기고, 끝나면 init이 할 일을 표준 출력 한 낱말(`boot`, `reboot`, `poweroff`)로 낸다. 화면이나 키를 열지 못하면 1로 끝나고 init은 셸로 남는다. 바뀐 곳(2026-12-12): `factory`는 끊긴 공장 초기화를 묻지 않고 진행 화면부터 마저 한다 | initramfs `/init` |
 | `keys-held` | 음량 아래 키가 눌려 있으면 0. 키 드라이버가 뜨기 전부터 눌려 있던 키도 커널이 알아야 한다: TB375FC의 음량 아래 키는 `mt6779-keypad`이고, 이 드라이버는 상태가 바뀔 때만 알려 켤 때부터 누른 키를 놓쳤다(2026-12-10 기기에서 세 번 안 뜸). 커널 패치 0274가 뜰 때 한 번 읽는다 | `/init`(손으로 들어가기) |
 | `snapshot SRC DSTDIR NAME [--rw]` | btrfs 스냅숏(`BTRFS_IOC_SNAP_CREATE_V2`). SRC가 서브볼륨이 아니면 멈춘다 | `recovery-action prev-system` |
+| `subvol-create DIR NAME` | 빈 서브볼륨을 만든다(`BTRFS_IOC_SUBVOL_CREATE`). 이름에 `/`, `.`, `..`는 받지 않는다 | `recovery-action factory`(빈 `@home`) |
+| `subvol-delete PATH` | 서브볼륨을 지운다(`BTRFS_IOC_SNAP_DESTROY`). 안의 서브볼륨을 먼저 지우고, 안에 서브볼륨이 있는 읽기 전용 서브볼륨은 쓰기 가능으로 바꾼 뒤 지운다. 서브볼륨이 아니면 멈춘다 | `purge` |
+| `subvol-ro PATH` | 읽기 전용이면 `ro=1`, 아니면 `ro=0`을 낸다 | `recovery-action`(공장 초기화 이미지 확인) |
+| `purge PATH` | 없으면 그대로 0, 파일은 지우고, 서브볼륨은 안쪽부터 지우고, 디렉터리는 그 안의 서브볼륨을 지운 뒤 `rm -r`처럼 지운다. 기호 링크는 따라가지 않고 마운트 지점을 만나면 멈춘다 | `recovery-action factory` |
+| `trim MOUNT` | FITRIM으로 빈 블록을 장치에 돌려주고 `trimmed=<바이트>`를 낸다 | `recovery-action factory` |
 | `slot MISC a\|b` | misc의 `bootloader_control`(AOSP 꼴, 오프셋 0x800)에서 슬롯을 활성으로 한다. 우선순위 15, 시도 6, `successful_boot`는 그대로, 다른 슬롯으로 갈 때만 verity 표시를 지운다(AOSP `SetActiveBootSlot`과 같다) | `recovery-action android` |
 | `slot-keep MISC` | 슬롯 b가 활성이면 남은 횟수를 7로 되돌린다(`slot-keep`과 같은 일, 우선순위와 `successful_boot`는 그대로). 되돌렸으면 `before=<횟수>`를 낸다 | `recovery-action keep-slot`(init이 메뉴가 끝난 뒤) |
 | `clear-recovery MISC` | misc 맨 앞의 `boot-recovery` 명령을 지운다. 보통으로 다시 켤 때마다 부른다 | `recovery-action` |

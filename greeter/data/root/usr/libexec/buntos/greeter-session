@@ -18,10 +18,11 @@ if ! ls /dev/dri/card* >/dev/null 2>&1; then
 	exec sleep infinity
 fi
 
-# 표시 언어: 시스템 언어, 정하지 않았으면(C) 한국어
+# 표시 언어: 시스템 언어, 정하지 않았으면(C) 영어. 언어 목록의 첫째(bunt_i18n::LANGUAGES)와 같아야 한다.
+# 바뀐 곳(2026-12-12 사용자 요청): 처음 켜는 사람이 한국어를 모를 수 있어 영어로 연다. 전에는 한국어였다
 LANG=$(sed -n 's/^LANG=//p' /etc/locale.conf /etc/default/locale 2>/dev/null | tr -d '"' | tail -n 1)
 case "$LANG" in
-"" | C | C.* | POSIX) LANG=ko_KR.UTF-8 ;;
+"" | C | C.* | POSIX) LANG=en_US.UTF-8 ;;
 esac
 export LANG
 export XDG_SESSION_TYPE=wayland
