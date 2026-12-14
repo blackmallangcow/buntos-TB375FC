@@ -1,0 +1,422 @@
+#!/usr/bin/python3
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Measure the battery current of the TB375FC while it sleeps, one setup at a time.
+
+For issue #56 (standby power). The gauge's current_now is a short average, so a reading
+taken after waking tells little about the sleep. This takes charge_now from the gauge
+just before a long sleep and just after it, and divides by the time.
+
+How it runs:
+
+- Started over USB, it waits until the charger goes (pull the cable), then 60 seconds
+  more for the USB gadget to go.
+- It sleeps the way the power key does, through logind (systemctl suspend, then
+  charge-sleep), so the compositor locks the screen and knows the system slept. An RTC
+  alarm ends each segment; the system then wakes to the lock screen for a moment. A
+  wake before the alarm is logged with its wakeup sources and the system sleeps again.
+  It does not touch the backlight (version 1 did, and the compositor then took the
+  power key that woke the system for a press that asks for sleep).
+- For each setup it applies the setup, waits SETTLE_S, reads the gauge and the
+  counters, sleeps for the segment, reads them again and undoes the setup.
+- It stops early, undoing what it changed, when the power key is pressed at any time
+  after the cable came out (press it once to stop), when a charger comes in, or below
+  MIN_CAPACITY percent.
+
+Besides the current it records, per segment, how long the CPUs spent in each idle
+state (normal and s2idle counters), the interrupts that fired, and the wakeup sources.
+
+Results go to /var/log/buntos-standby/<start time>/: run.jsonl (one line per event) and
+summary.txt. USB stops working after a sleep (known bug), so restart the tablet before
+reading them over USB.
+
+Setups (--setups, in order, a name may repeat):
+  base         as it is
+  radio-off    nmcli radio wifi off and rfkill block bluetooth (what a user would do)
+  connsys-off  Wi-Fi and Bluetooth drivers unloaded (connsys rails off, checklist 9.2),
+               taken down and brought back with the steps of wifi-boot-kick
+  awake        no sleep: stays awake for the segment (screen as the compositor has it)
+"""
+
+import argparse
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+
+GAUGE = "/sys/class/power_supply/mm8013"
+CHG = "/sys/class/power_supply/mt6375-charger"
+RTC = "/sys/class/rtc/rtc0"
+STATS = "/sys/power/suspend_stats"
+LOG_ROOT = "/var/log/buntos-standby"
+SETTLE_S = 30
+UNPLUG_SETTLE_S = 60
+MIN_CAPACITY = 15
+# Sleeps shorter than this are not worth asking for
+MIN_SLEEP_S = 60
+# How long past the alarm to wait for the resume before giving up on a sleep
+RESUME_GRACE_S = 180
+
+log_file = None
+key_baseline = None
+
+
+def now():
+    return time.time()
+
+
+def read(path, default=None):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def write(path, value):
+    try:
+        with open(path, "w") as f:
+            f.write(str(value))
+        return True
+    except OSError as e:
+        event("write_failed", path=path, error=str(e))
+        return False
+
+
+def event(kind, **fields):
+    line = {"t": round(now(), 3), "event": kind}
+    line.update(fields)
+    text = json.dumps(line, ensure_ascii=False)
+    print(text, flush=True)
+    if log_file:
+        log_file.write(text + "\n")
+        log_file.flush()
+        os.fsync(log_file.fileno())
+
+
+def sh(*cmd):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    event("run", cmd=list(cmd), rc=r.returncode, out=(r.stdout + r.stderr).strip()[-400:])
+    return r.returncode
+
+
+def charger_in():
+    """The charger as charge-sleep sees it"""
+    return read(CHG + "/online") == "1"
+
+
+def key_count():
+    """Events of the wakeup source of the PMIC keys, as charge-sleep counts the power key:
+    it counts each press, also the press that woke the system"""
+    n = 0
+    for d in glob.glob("/sys/class/wakeup/wakeup*"):
+        if (read(d + "/name") or "").endswith(":keys"):
+            try:
+                n += int(read(d + "/event_count", "0") or 0)
+            except ValueError:
+                pass
+    return n
+
+
+def gauge():
+    g = {}
+    for k in ("charge_now", "voltage_now", "current_now", "capacity", "temp", "status"):
+        v = read(f"{GAUGE}/{k}")
+        if v is not None and k != "status":
+            try:
+                v = int(v)
+            except ValueError:
+                pass
+        g[k] = v
+    return g
+
+
+def wakeups():
+    """event_count of every wakeup source, by name"""
+    w = {}
+    for d in glob.glob("/sys/class/wakeup/wakeup*"):
+        name = read(d + "/name", os.path.basename(d))
+        try:
+            w[name] = int(read(d + "/event_count", "0"))
+        except ValueError:
+            pass
+    return w
+
+
+def idle_counters():
+    """Per idle state name, summed over the CPUs: usage and time (us), normal and s2idle"""
+    c = {}
+    for s in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpuidle/state*"):
+        name = read(s + "/name", os.path.basename(s))
+        for key, path in (("usage", "/usage"), ("time", "/time"),
+                          ("s2idle_usage", "/s2idle/usage"), ("s2idle_time", "/s2idle/time")):
+            try:
+                v = int(read(s + path, "0") or 0)
+            except ValueError:
+                continue
+            c[f"{name}.{key}"] = c.get(f"{name}.{key}", 0) + v
+    return c
+
+
+def interrupts():
+    """Total count per interrupt line of /proc/interrupts, keyed by number and name"""
+    out = {}
+    try:
+        with open("/proc/interrupts") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return out
+    ncpu = len(lines[0].split()) if lines else 0
+    for line in lines[1:]:
+        parts = line.split()
+        if not parts or not parts[0].endswith(":"):
+            continue
+        counts = []
+        for p in parts[1:1 + ncpu]:
+            if p.isdigit():
+                counts.append(int(p))
+            else:
+                break
+        name = " ".join(parts[1 + len(counts):])[-60:]
+        out[f"{parts[0][:-1]} {name}".strip()] = sum(counts)
+    return out
+
+
+def suspend_stats():
+    s = {}
+    for name in ("success", "fail"):
+        try:
+            s[name] = int(read(f"{STATS}/{name}", "0") or 0)
+        except ValueError:
+            s[name] = 0
+    return s
+
+
+def diff(after, before):
+    return {k: after[k] - before.get(k, 0) for k in after if after[k] != before.get(k, 0)}
+
+
+def top(d, n):
+    return dict(sorted(d.items(), key=lambda kv: -kv[1])[:n])
+
+
+def stop_reason():
+    if charger_in():
+        return "charger"
+    if key_baseline is not None and key_count() != key_baseline:
+        return "power key"
+    cap = gauge().get("capacity")
+    if isinstance(cap, int) and cap < MIN_CAPACITY:
+        return f"capacity {cap} < {MIN_CAPACITY}"
+    return None
+
+
+# Setups: (apply, undo)
+
+def radio_off():
+    sh("nmcli", "radio", "wifi", "off")
+    sh("rfkill", "block", "bluetooth")
+
+
+def radio_on():
+    sh("rfkill", "unblock", "bluetooth")
+    sh("nmcli", "radio", "wifi", "on")
+
+
+connsys_bt = {}
+
+
+def connsys_off():
+    # The same steps as wifi-boot-kick: both drivers go down together (connsys)
+    connsys_bt["was_loaded"] = os.path.isdir("/sys/module/btmtkbeif")
+    sh("modprobe", "-r", "btmtkbeif", "mt7921soc")
+
+
+def connsys_on():
+    # wifi-boot-kick's order: Wi-Fi first, then the Bluetooth unit puts the address in
+    sh("modprobe", "mt7921soc")
+    state = subprocess.run(["systemctl", "is-active", "buntos-bluetooth.service"],
+                           capture_output=True, text=True).stdout.strip()
+    if state in ("active", "failed"):
+        sh("systemctl", "restart", "buntos-bluetooth.service")
+    elif connsys_bt.get("was_loaded"):
+        sh("modprobe", "btmtkbeif")
+
+
+SETUPS = {
+    "base": (None, None),
+    "radio-off": (radio_off, radio_on),
+    "connsys-off": (connsys_off, connsys_on),
+    "awake": (None, None),
+}
+
+
+def sleep_once(seconds):
+    """One sleep through logind with an RTC alarm after the given seconds.
+
+    Returns (seconds from the request to the resume, wakeup source deltas, ok)."""
+    before_w = wakeups()
+    before_s = suspend_stats()
+    write(RTC + "/wakealarm", 0)
+    write(RTC + "/wakealarm", f"+{int(seconds)}")
+    t0 = now()
+    rc = subprocess.run(["systemctl", "suspend"], capture_output=True, text=True)
+    ok = rc.returncode == 0
+    # The script is frozen while the system sleeps. A finished suspend counts in success
+    # only after the resume, a refused one in fail.
+    deadline = t0 + seconds + RESUME_GRACE_S
+    while ok:
+        s = suspend_stats()
+        if s["success"] != before_s["success"]:
+            break
+        if s["fail"] != before_s["fail"] or now() > deadline:
+            ok = False
+            break
+        time.sleep(0.5)
+    took = now() - t0
+    write(RTC + "/wakealarm", 0)
+    woke_by = diff(wakeups(), before_w)
+    event("slept", asked_s=int(seconds), took_s=round(took, 1), ok=ok,
+          systemctl=(rc.stdout + rc.stderr).strip()[-200:], stats=diff(suspend_stats(), before_s),
+          woke_by=woke_by)
+    return took, woke_by, ok
+
+
+def segment(name, minutes):
+    apply, undo = SETUPS[name]
+    event("setup", name=name)
+    if apply:
+        apply()
+    try:
+        time.sleep(SETTLE_S)
+        reason = stop_reason()
+        if reason:
+            return reason
+        idle0, irq0 = idle_counters(), interrupts()
+        g0, t0 = gauge(), now()
+        end = t0 + minutes * 60
+        sleeps = 0
+        slept_s = 0.0
+        early = 0
+        failed = 0
+        stop = None
+        if name == "awake":
+            while now() < end and not stop:
+                time.sleep(min(30, max(0, end - now())))
+                stop = stop_reason()
+        else:
+            while not stop:
+                left = end - now()
+                if left < MIN_SLEEP_S:
+                    break
+                took, woke_by, ok = sleep_once(left)
+                sleeps += 1
+                slept_s += took
+                stop = stop_reason()
+                if stop:
+                    break
+                if not ok:
+                    failed += 1
+                    if failed >= 5:
+                        stop = "suspend keeps failing"
+                        break
+                    time.sleep(10)
+                    continue
+                failed = 0
+                if end - now() >= MIN_SLEEP_S:
+                    early += 1
+                    # Let the lock screen settle before asking again
+                    time.sleep(10)
+        g1, t1 = gauge(), now()
+        idle_d = diff(idle_counters(), idle0)
+        irq_d = diff(interrupts(), irq0)
+        hours = (t1 - t0) / 3600
+        used_mah = None
+        if isinstance(g0.get("charge_now"), int) and isinstance(g1.get("charge_now"), int):
+            used_mah = (g0["charge_now"] - g1["charge_now"]) / 1000
+        avg_ma = used_mah / hours if used_mah is not None and hours > 0 else None
+        avg_v = None
+        if isinstance(g0.get("voltage_now"), int) and isinstance(g1.get("voltage_now"), int):
+            avg_v = (g0["voltage_now"] + g1["voltage_now"]) / 2e6
+        event("result", name=name, minutes=round((t1 - t0) / 60, 1), used_mah=used_mah,
+              avg_ma=round(avg_ma, 1) if avg_ma is not None else None,
+              avg_mw=round(avg_ma * avg_v, 0) if avg_ma is not None and avg_v else None,
+              asleep_pct=round(100 * slept_s / (t1 - t0), 1) if name != "awake" else 0,
+              sleeps=sleeps, early_wakes=early, start=g0, end=g1,
+              idle=idle_d, irqs=top(irq_d, 25), stopped=stop)
+        return stop
+    finally:
+        if undo:
+            undo()
+            time.sleep(SETTLE_S)
+
+
+def main():
+    global log_file, key_baseline
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--minutes", type=float, default=20, help="length of each segment (default 20)")
+    p.add_argument("--setups", default="base,radio-off,connsys-off,base",
+                   help="comma-separated setups in order (default base,radio-off,connsys-off,base)")
+    p.add_argument("--no-wait", action="store_true", help="do not wait for the cable to come out (test only)")
+    a = p.parse_args()
+    setups = [s for s in a.setups.split(",") if s]
+    for s in setups:
+        if s not in SETUPS:
+            sys.exit(f"unknown setup {s}; known: {', '.join(SETUPS)}")
+    if os.geteuid() != 0:
+        sys.exit("run as root")
+    if not os.path.exists(GAUGE + "/charge_now"):
+        sys.exit(f"no {GAUGE}/charge_now")
+
+    run_dir = os.path.join(LOG_ROOT, time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(run_dir, exist_ok=True)
+    log_file = open(os.path.join(run_dir, "run.jsonl"), "a")
+    event("start", version=2, setups=setups, minutes=a.minutes, kernel=os.uname().release,
+          cmdline=read("/proc/cmdline"), mem_sleep=read("/sys/power/mem_sleep"))
+
+    if not a.no_wait:
+        event("waiting_for_unplug", charger=charger_in())
+        while charger_in():
+            time.sleep(2)
+        # Any press of the power key from here on ends the run
+        key_baseline = key_count()
+        event("unplugged", keys=key_baseline)
+        time.sleep(UNPLUG_SETTLE_S)
+    else:
+        key_baseline = key_count()
+
+    stop = None
+    try:
+        for s in setups:
+            stop = segment(s, a.minutes)
+            if stop:
+                break
+    finally:
+        event("end", stopped=stop)
+        summarize(run_dir)
+
+
+def summarize(run_dir):
+    rows = []
+    with open(os.path.join(run_dir, "run.jsonl")) as f:
+        for line in f:
+            e = json.loads(line)
+            if e["event"] == "result":
+                rows.append(e)
+    with open(os.path.join(run_dir, "summary.txt"), "w") as out:
+        out.write("setup        min    mAh    mA     mW   asleep%  sleeps early  temp(0.1C)  cap%  stopped\n")
+        for r in rows:
+            out.write(f"{r['name']:<12} {r['minutes']:>5} {r['used_mah']!s:>6} {r['avg_ma']!s:>6} "
+                      f"{r['avg_mw']!s:>6} {r['asleep_pct']!s:>7} {r['sleeps']:>6} {r['early_wakes']:>5} "
+                      f"{r['start'].get('temp')!s:>5}->{r['end'].get('temp')!s:<5} "
+                      f"{r['start'].get('capacity')}->{r['end'].get('capacity')}  {r['stopped'] or ''}\n")
+        for r in rows:
+            out.write(f"\n[{r['name']}] idle (us, all CPUs): "
+                      + ", ".join(f"{k}={v}" for k, v in sorted(r["idle"].items()) if k.endswith("time"))
+                      + "\n  irqs: " + ", ".join(f"{k}={v}" for k, v in list(r["irqs"].items())[:10]) + "\n")
+
+
+if __name__ == "__main__":
+    main()
