@@ -236,6 +236,8 @@ pub struct Touch {
     /// 표면에 들여보낸다(pointer_follows_touch). 마지막 손가락을 뗀 자리로 고치고, POINTER_LEAVE_DELAY 뒤에 포인터를
     /// 그 자리로 옮겨 앱에서 빼낸다(pointer_leaves_after_touch). 그사이 사람이 포인터 장치를 쓰면(stop_following) 버린다
     follow: Option<Point<f64, Logical>>,
+    /// 첫 손가락이 끌기(스크롤)가 되어 포인터를 앱에서 이미 빼냈다 (pointer_leaves_on_drag)
+    dragged_out: bool,
     /// 빼내기를 잰 차례. 손가락이 다시 닿으면 늘어 앞서 잰 빼내기를 버린다
     leave_turn: u64,
 }
@@ -745,6 +747,36 @@ impl BuntState {
         pointer.frame(self);
     }
 
+    /// 첫 손가락이 끌기(스크롤)가 되면 포인터를 바로 앱에서 빼낸다. 포인터는 손가락이 닿은 자리에 머무는데, 스크롤로
+    /// 내용이 그 밑을 지나가면 앱(GTK 목록, 웹 페이지)이 포인터 아래로 오는 항목마다 hover를 옮겼다(TB375FC).
+    /// 누르기(탭)는 그대로 두어 앱이 호환 마우스 이벤트로 누른 자리를 안다
+    fn pointer_leaves_on_drag(&mut self, index: usize, pos: Point<f64, Logical>, time: u32) {
+        if self.touch.dragged_out || self.touch.follow.is_none() || index != 0 {
+            return;
+        }
+        let start = self.touch.fingers[index].start;
+        if (pos.x - start.x).hypot(pos.y - start.y) < SLOP {
+            return;
+        }
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if pointer.is_grabbed() {
+            return;
+        }
+        self.touch.dragged_out = true;
+        pointer.motion(
+            self,
+            None,
+            &PointerMotionEvent {
+                location: start,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
     /// 터치 장치의 자리를 터치 화면의 전역 논리 좌표로 바꾼다
     fn touch_location<I: InputBackend, E: AbsolutePositionEvent<I>>(
         &self,
@@ -845,6 +877,7 @@ impl BuntState {
             self.touch.leave_turn += 1;
             if self.touch.fingers.is_empty() {
                 self.touch.follow = Some(pos);
+                self.touch.dragged_out = false;
                 self.pointer_follows_touch(pos, finger.focus.clone(), time);
             }
             touch.down(
@@ -928,6 +961,7 @@ impl BuntState {
             Some((_, Swipe::Failed)) => self.touch.swipe = None,
             Some((_, Swipe::Undecided)) | None => {}
         }
+        self.pointer_leaves_on_drag(index, pos, time);
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
