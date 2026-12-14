@@ -40,10 +40,14 @@ const STYLE: &str = concat!(
     include_str!("../../../theme/tokens.css"),
     include_str!("../../data/style.css")
 );
-/// 로그인 화면과 문구(시각 형식, 암호 칸)를 함께 쓴다
+/// 로그인 화면과 문구(시각 형식, 암호 칸)를 함께 쓴다. 바뀐 곳: 간체 중국어를 더함(로그인 화면과 같은 언어들)
 const TRANSLATIONS: &Sources = &[
     ("ko", include_str!("../../../i18n/ko/bunt-greeter.ftl")),
     ("en", include_str!("../../../i18n/en/bunt-greeter.ftl")),
+    (
+        "zh-Hans",
+        include_str!("../../../i18n/zh-Hans/bunt-greeter.ftl"),
+    ),
 ];
 
 fn main() -> glib::ExitCode {
