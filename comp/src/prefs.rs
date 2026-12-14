@@ -20,6 +20,14 @@ pub struct Prefs {
     /// 클램쉘 모드 (lid.rs): 덮개를 닫아도 바깥 화면으로 계속 쓴다. 없으면 켬. 표보다 앞에 와야 한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clamshell: Option<bool>,
+    /// 사람의 입력이 이만큼(초) 없으면 화면을 끈다 (idle.rs). 없으면 기본값, 0이면 끄지 않는다. 표보다 앞에 와야
+    /// 한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_blank_secs: Option<u32>,
+    /// 배터리로 쓰는 중 사람의 입력이 이만큼(초) 없으면 잠든다 (idle.rs). 없으면 기본값, 0이면 잠들지 않는다.
+    /// 충전기나 컴퓨터에 꽂혀 있으면 잠들지 않는다(노트북처럼 쓴다). 표보다 앞에 와야 한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_sleep_secs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<KeyRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

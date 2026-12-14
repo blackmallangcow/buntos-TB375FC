@@ -275,6 +275,8 @@ impl BuntState {
                     logind.take_sleep_inhibitor();
                     logind.darken_screen(false);
                 }
+                // 잠자기에서 깨면 쓰지 않을 때 끈 화면도 켠다 (idle.rs)
+                self.idle_wake();
             }
         }
     }

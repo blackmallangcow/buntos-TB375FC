@@ -193,6 +193,8 @@ pub struct Snapshot {
     pub agent: AgentStatus,
     /// 클램쉘 모드 (lid.rs)
     pub clamshell: Clamshell,
+    /// 화면을 끄기까지와 배터리일 때 잠들기까지의 초. 0이면 하지 않는다 (idle.rs)
+    pub idle: (u32, u32),
 }
 
 /// 에이전트가 보는 창 하나 (GetWindows)
@@ -632,6 +634,11 @@ pub enum Request {
     AgentPaused(bool),
     /// 시스템 설정의 클램쉘 모드 스위치 (lid.rs)
     Clamshell(bool),
+    /// 시스템 설정의 화면 끄기와 자동 잠자기 시간 (idle.rs). 초, 0이면 하지 않는다
+    Idle {
+        blank: u32,
+        sleep: u32,
+    },
 }
 
 /// 컴포지터가 D-Bus 스레드에 시키는 일
@@ -1171,6 +1178,16 @@ impl Api {
     /// 클램쉘 모드를 켜거나 끈다. 다음 로그인에도 쓴다
     fn set_clamshell(&self, enabled: bool) -> fdo::Result<()> {
         self.request(Request::Clamshell(enabled))
+    }
+
+    /// 쓰지 않을 때 (화면을 끄기까지의 초, 배터리일 때 잠들기까지의 초). 0이면 하지 않는다 (idle.rs)
+    fn get_idle(&self) -> (u32, u32) {
+        self.snapshot.lock().unwrap().idle
+    }
+
+    /// 화면을 끄기까지와 배터리일 때 잠들기까지의 초를 정한다. 0이면 하지 않는다. 다음 로그인에도 쓴다
+    fn set_idle(&self, blank: u32, sleep: u32) -> fdo::Result<()> {
+        self.request(Request::Idle { blank, sleep })
     }
 
     /// 출력 `name`을 출력 `source`의 미러(복제본)로 쓴다 (macOS의 「다음으로 사용: 미러링」). 복제본은 원본의 장면을

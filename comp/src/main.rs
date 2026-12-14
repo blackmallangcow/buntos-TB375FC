@@ -24,6 +24,8 @@ mod gpu;
 mod grabs;
 // 컴포지터끼리 화면을 끄지 않고 넘겨주고 넘겨받기
 mod handover;
+// 쓰지 않을 때 화면 끄기와 배터리일 때 자동 잠자기
+mod idle;
 mod ime;
 mod input;
 mod keyboard_kind;
