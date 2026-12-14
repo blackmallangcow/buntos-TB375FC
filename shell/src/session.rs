@@ -40,6 +40,8 @@ const CONFIRM_ICON_SIZE: i32 = 64;
 const FALLBACK_APP_ICON: &str = "application-x-executable";
 /// 로그아웃 확인 창의 그림 (로고 메뉴의 아이콘)
 const LOGO_ICON: &str = "org.buntos.Logo-symbolic";
+/// 전원 메뉴의 타일 그림 (로그인 화면의 시스템 종료 단추와 같은 기호)
+const POWER_ICON: &str = "system-shutdown-symbolic";
 /// 레이어 이름이자 창의 접근성 이름
 const LOGOUT_NAMESPACE: &str = "bunt-logout";
 const FORCE_QUIT_NAMESPACE: &str = "bunt-force-quit";
@@ -407,27 +409,40 @@ fn logout_dialog(inner: &Rc<Inner>) -> gtk::ApplicationWindow {
     window
 }
 
-/// 전원 메뉴 창. 손가락으로 누르기 쉽게 큰 단추를 세로로 둔다. 고르면 바로 한다(길게 누른 것이 이미 확인이다).
-/// 시스템 종료와 다시 시작은 logind가 하고, 허용은 polkit이 정한다
+/// 전원 메뉴 창 (macOS의 전원 키 창, 로그아웃 확인 창과 같은 모양): 그래파이트 타일의 전원 기호, 굵은 질문,
+/// 패널 너비의 캡슐 단추를 세로로 [시스템 종료](빨강) [다시 시작] [잠자기] [취소]. 고르면 바로 한다(길게 누른
+/// 것이 이미 확인이다). 시스템 종료와 다시 시작은 logind가 하고, 허용은 polkit이 정한다
 fn power_menu(inner: &Rc<Inner>) -> gtk::ApplicationWindow {
     let tr = &inner.tr;
     let window = dialog_window(&inner.app, POWER_MENU_NAMESPACE);
     let panel = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
-        .width_request(320)
         .css_classes(["auth-panel", "power-menu-panel"])
         .build();
+    let icon = gtk::Image::builder()
+        .icon_name(POWER_ICON)
+        .pixel_size(36)
+        .width_request(64)
+        .height_request(64)
+        .halign(gtk::Align::Center)
+        .css_classes(["auth-icon", "auth-lock-tile"])
+        .build();
+    panel.append(&icon);
     panel.append(&wrapped_label(
-        &tr.get("power-menu-title"),
+        &tr.get("power-off-confirm"),
         30,
         gtk::Justification::Center,
         &["auth-title"],
     ));
+    let buttons = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .homogeneous(true)
+        .css_classes(["auth-buttons", "power-menu-buttons"])
+        .build();
     let button = |label: &str, classes: &[&str]| {
         gtk::Button::builder()
             .label(label)
-            .height_request(56)
             .css_classes(classes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
             .build()
     };
@@ -436,8 +451,9 @@ fn power_menu(inner: &Rc<Inner>) -> gtk::ApplicationWindow {
     let sleep = button(&tr.get("menu-sleep"), &[]);
     let cancel = button(&tr.get("dialog-cancel"), &[]);
     for widget in [&power_off, &restart, &sleep, &cancel] {
-        panel.append(widget);
+        buttons.append(widget);
     }
+    panel.append(&buttons);
     window.set_child(Some(&panel));
 
     let close = {
