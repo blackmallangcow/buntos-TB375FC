@@ -3,7 +3,9 @@
 
 //! 쓰지 않을 때 화면 끄기. 사람의 입력이 [`Prefs::idle_blank_secs`](crate::prefs::Prefs)초(기본 [`DEFAULT_SECS`]초)
 //! 동안 없으면 켜진 화면을 모두 끄고, 입력이 오면 다시 켠다. 끄고 켜는 길은 덮개가 화면을 끄는 길과 같다
-//! (udev.rs의 `set_output_power`: CRTC를 끄고 그리지 않는다). 화면을 끄면 잠근다.
+//! (udev.rs의 `set_output_power`: CRTC를 끄고 그리지 않는다). 화면이 꺼진 뒤
+//! [`Prefs::lock_after_blank_secs`](crate::prefs::Prefs)초(기본 바로)가 지나도록 꺼져 있으면 잠근다. 「잠그지
+//! 않음」이면 잠들 때도 잠그지 않는다([`lock_delay`]).
 //!
 //! - 화면을 깨운 입력은 앱에 보내지 않는다. 꺼진 화면을 아무 데나 눌러 깨울 때 그 밑의 단추가 눌리면 안 된다.
 //!   깨운 손가락의 나머지 이벤트(움직임, 뗌)도 끝까지 버린다. 키와 단추는 누름만 버리고 놓음은 보낸다
@@ -49,6 +51,26 @@ pub const POWER_KEY_GRACE: Duration = Duration::from_millis(1500);
 
 /// 전원 키의 evdev 코드 (KEY_POWER)
 pub const KEY_POWER: u32 = 116;
+
+/// 화면이 꺼진 뒤 언제 잠그나
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockDelay {
+    /// 끄자마자 잠근다
+    Now,
+    /// 이만큼 꺼져 있으면 잠근다. 그 전에 켜면 잠그지 않는다
+    After(Duration),
+    /// 잠그지 않는다. 잠들 때도 잠그지 않는다
+    Never,
+}
+
+/// 설정(초)을 읽는다. 없거나 0이면 바로, u32::MAX면 잠그지 않는다
+pub fn lock_delay(setting: Option<u32>) -> LockDelay {
+    match setting.unwrap_or(0) {
+        0 => LockDelay::Now,
+        u32::MAX => LockDelay::Never,
+        secs => LockDelay::After(Duration::from_secs(u64::from(secs))),
+    }
+}
 
 /// 시험용 환경 변수
 pub const ENV: &str = "BUNT_IDLE_BLANK_SECS";
@@ -197,6 +219,8 @@ pub struct Idle {
     pub power_key: Option<std::os::fd::OwnedFd>,
     /// 깨어 있기: 쓰지 않아도 화면을 끄거나 잠들지 않고, 전원 키는 화면만 끈다
     pub stay_awake: bool,
+    /// 화면이 꺼진 뒤 잠글 타이머
+    pub lock_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     /// 시작한 뒤 전원 키를 한 번 맞췄다 (지난 로그인의 깨어 있기)
     pub power_key_synced: bool,
 }
@@ -229,6 +253,7 @@ impl Default for Idle {
             power_key: None,
             stay_awake: false,
             power_key_synced: false,
+            lock_timer: None,
         }
     }
 }
@@ -443,6 +468,17 @@ mod tests {
             idle.wants_power_key(),
             "a blank screen wakes on the power key"
         );
+    }
+
+    #[test]
+    fn locks_at_once_by_default_and_never_on_max() {
+        assert_eq!(lock_delay(None), LockDelay::Now);
+        assert_eq!(lock_delay(Some(0)), LockDelay::Now);
+        assert_eq!(
+            lock_delay(Some(300)),
+            LockDelay::After(Duration::from_secs(300))
+        );
+        assert_eq!(lock_delay(Some(u32::MAX)), LockDelay::Never);
     }
 
     #[test]

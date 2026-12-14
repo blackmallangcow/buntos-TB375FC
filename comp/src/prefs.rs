@@ -32,6 +32,10 @@ pub struct Prefs {
     /// 켜야 한다. 없으면 꺼짐. 표보다 앞에 와야 한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stay_awake: Option<bool>,
+    /// 화면이 꺼진 뒤 잠그기까지의 초 (idle.rs). 없으면 0(바로), u32::MAX면 잠그지 않는다(잠들 때도). 표보다 앞에
+    /// 와야 한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_after_blank_secs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<KeyRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
