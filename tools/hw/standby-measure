@@ -40,10 +40,20 @@ Setups (--setups, in order, a name may repeat):
 Setups that need the test kernel of #56 (tools/hw/standby-test-kernel), each undone after
 its segment:
   plls-off     the PLLs the boot loader leaves on and no driver uses (SPARE_PLLS) turned
-               off through debugfs: what clk_ignore_unused keeps on
+               off through debugfs: what clk_ignore_unused keeps on. On the TB375FC
+               (2026-12-15) they stayed on in clk_summary after it, and the current
+               did not change: this does not reach their enable
   display-off  the always-on domains (patch 0188: mm-infra and the display) may power off
                in the sleep. The display may stay gray after the wake-up and the system
-               may restart (0188), so it has to be the last segment; restart after it
+               may restart (0188), so it has to be the last segment; restart after it.
+               Version 3 lost this segment when the wake-up restarted the system (SSPM
+               reboot), so the kernel console now stays on in the sleep (printk
+               console_suspend=N, its lines then reach pstore), and a one-shot unit reads
+               the gauge as early as it can in the next boot (--after-boot). That reading
+               includes the restart and the boot up to it; the result notes how long the
+               kernel had run (uptime) when it read.
+
+A setup may carry its own length in minutes: --setups base,display-off:60.
 """
 
 import argparse
@@ -70,6 +80,23 @@ RESUME_GRACE_S = 180
 
 # Test kernel of #56: lets the always-on domains power off in a sleep
 TEST_SLEEP_OFF = "/sys/module/mtk_pm_domains/parameters/test_sleep_off"
+CONSOLE_SUSPEND = "/sys/module/printk/parameters/console_suspend"
+# Armed before a sleep that may end in a restart: the next boot reads the gauge
+AFTER_BOOT_MARK = "/var/lib/buntos-standby/after-boot.json"
+AFTER_BOOT_UNIT = "/etc/systemd/system/buntos-standby-after-boot.service"
+AFTER_BOOT_UNIT_TEXT = """[Unit]
+Description=standby-measure: read the gauge after a restart in a measured sleep (#56)
+DefaultDependencies=no
+After=local-fs.target
+ConditionPathExists={mark}
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/standby-measure --after-boot
+
+[Install]
+WantedBy=sysinit.target
+"""
 CLK_DEBUG = "/sys/kernel/debug/clk"
 # On with no user on the TB375FC (snapshot 2026-12-14). imgpll and tvdpll are on as well but
 # go through the hardware voter, which does not always finish a release (patch 0187).
@@ -80,6 +107,7 @@ KERNEL_RE = re.compile(r"test #56|HW Voter|did not release|scpsys|power-controll
 
 log_file = None
 key_baseline = None
+run_dir = None
 
 
 def now():
@@ -301,14 +329,106 @@ def plls_on():
         event("pll_on", name=name, after=clk_line(name))
 
 
+console = {}
+
+
 def display_off():
     write(TEST_SLEEP_OFF, "Y")
-    event("test_sleep_off", value=read(TEST_SLEEP_OFF))
+    # Keep the console on in the sleep so that the kernel lines of a wake-up that dies
+    # reach pstore (console-ramoops)
+    console["was"] = read(CONSOLE_SUSPEND)
+    if console["was"] is not None:
+        write(CONSOLE_SUSPEND, "N")
+    event("test_sleep_off", value=read(TEST_SLEEP_OFF), console_suspend=read(CONSOLE_SUSPEND))
 
 
 def display_on():
     write(TEST_SLEEP_OFF, "N")
-    event("test_sleep_off", value=read(TEST_SLEEP_OFF))
+    if console.get("was") is not None:
+        write(CONSOLE_SUSPEND, console["was"])
+    event("test_sleep_off", value=read(TEST_SLEEP_OFF), console_suspend=read(CONSOLE_SUSPEND))
+
+
+def rtc_seconds():
+    """The RTC's own clock. Early in a boot the system clock may not be set yet"""
+    try:
+        return int(read(RTC + "/since_epoch"))
+    except (TypeError, ValueError):
+        return None
+
+
+def arm_after_boot(name, g0, t0, end):
+    """Leave what the next boot needs to finish the segment if this sleep restarts"""
+    os.makedirs(os.path.dirname(AFTER_BOOT_MARK), exist_ok=True)
+    with open(AFTER_BOOT_MARK, "w") as f:
+        json.dump({"run_dir": run_dir, "name": name, "t0": t0, "g0": g0, "alarm_at": end,
+                   "rtc0": rtc_seconds(), "boot_id": read("/proc/sys/kernel/random/boot_id")}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    with open(AFTER_BOOT_UNIT, "w") as f:
+        f.write(AFTER_BOOT_UNIT_TEXT.format(mark=AFTER_BOOT_MARK))
+    sh("systemctl", "daemon-reload")
+    sh("systemctl", "enable", os.path.basename(AFTER_BOOT_UNIT))
+    os.sync()
+    event("after_boot_armed", mark=AFTER_BOOT_MARK)
+
+
+def disarm_after_boot():
+    if os.path.exists(AFTER_BOOT_MARK):
+        os.remove(AFTER_BOOT_MARK)
+    if os.path.exists(AFTER_BOOT_UNIT):
+        sh("systemctl", "disable", os.path.basename(AFTER_BOOT_UNIT))
+        os.remove(AFTER_BOOT_UNIT)
+        sh("systemctl", "daemon-reload")
+    os.sync()
+
+
+def after_boot():
+    """Run by the one-shot unit early in the boot after a measured sleep that restarted"""
+    global log_file
+    try:
+        with open(AFTER_BOOT_MARK) as f:
+            mark = json.load(f)
+    except (OSError, ValueError):
+        return
+    # Once only, whatever happens next
+    os.remove(AFTER_BOOT_MARK)
+    os.sync()
+    log_file = open(os.path.join(mark["run_dir"], "run.jsonl"), "a")
+    if read("/proc/sys/kernel/random/boot_id") == mark.get("boot_id"):
+        event("after_boot_same_boot")
+        return
+    # The gauge driver may come up after this unit starts
+    deadline = time.monotonic() + 120
+    while not os.path.exists(GAUGE + "/charge_now") and time.monotonic() < deadline:
+        time.sleep(0.2)
+    g1, t1, rtc1 = gauge(), now(), rtc_seconds()
+    uptime = read("/proc/uptime", "").split()
+    cmdline = read("/proc/cmdline", "")
+    lk = {w.split("=", 1)[0]: w.split("=", 1)[1] for w in cmdline.split()
+          if w.startswith("buntos.lk_") and "=" in w}
+    g0, t0 = mark["g0"], mark["t0"]
+    clock = "system"
+    if isinstance(mark.get("rtc0"), int) and isinstance(rtc1, int):
+        # Count on the RTC, kept by the PMIC through the restart
+        t1 = t0 + (rtc1 - mark["rtc0"])
+        clock = "rtc"
+    hours = (t1 - t0) / 3600
+    used_mah = avg_ma = avg_mw = None
+    if isinstance(g0.get("charge_now"), int) and isinstance(g1.get("charge_now"), int) and hours > 0:
+        used_mah = (g0["charge_now"] - g1["charge_now"]) / 1000
+        avg_ma = used_mah / hours
+        if isinstance(g0.get("voltage_now"), int) and isinstance(g1.get("voltage_now"), int):
+            avg_mw = avg_ma * (g0["voltage_now"] + g1["voltage_now"]) / 2e6
+    event("result", name=mark["name"], minutes=round((t1 - t0) / 60, 1), used_mah=used_mah,
+          avg_ma=round(avg_ma, 1) if avg_ma is not None else None,
+          avg_mw=round(avg_mw, 0) if avg_mw is not None else None,
+          asleep_pct=None, sleeps=1, early_wakes=0, start=g0, end=g1, idle={}, irqs={},
+          stopped="restarted", after_boot=True, clock=clock,
+          alarm_to_read_s=round(t1 - mark["alarm_at"], 1),
+          uptime_s=float(uptime[0]) if uptime else None, lk=lk)
+    event("end", stopped="restarted")
+    summarize(mark["run_dir"])
 
 
 SETUPS = {
@@ -344,6 +464,7 @@ def sleep_once(seconds):
     before_s = suspend_stats()
     write(RTC + "/wakealarm", 0)
     write(RTC + "/wakealarm", f"+{int(seconds)}")
+    event("presleep", gauge=gauge())
     t0 = now()
     rc = subprocess.run(["systemctl", "suspend"], capture_output=True, text=True)
     ok = rc.returncode == 0
@@ -380,6 +501,8 @@ def segment(name, minutes):
         idle0, irq0 = idle_counters(), interrupts()
         g0, t0 = gauge(), now()
         end = t0 + minutes * 60
+        if name == "display-off":
+            arm_after_boot(name, g0, t0, end)
         sleeps = 0
         slept_s = 0.0
         early = 0
@@ -431,6 +554,8 @@ def segment(name, minutes):
               idle=idle_d, irqs=top(irq_d, 25), stopped=stop)
         if name in TEST_SETUPS:
             event("kernel", name=name, lines=kernel_lines(t0 - SETTLE_S - 5))
+        if name == "display-off":
+            disarm_after_boot()
         return stop
     finally:
         if undo:
@@ -439,14 +564,25 @@ def segment(name, minutes):
 
 
 def main():
-    global log_file, key_baseline
+    global log_file, key_baseline, run_dir
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--minutes", type=float, default=20, help="length of each segment (default 20)")
     p.add_argument("--setups", default="base,radio-off,connsys-off,base",
                    help="comma-separated setups in order (default base,radio-off,connsys-off,base)")
     p.add_argument("--no-wait", action="store_true", help="do not wait for the cable to come out (test only)")
+    p.add_argument("--after-boot", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args()
-    setups = [s for s in a.setups.split(",") if s]
+    if a.after_boot:
+        after_boot()
+        return
+    plan = []
+    for item in (x for x in a.setups.split(",") if x):
+        name, _, mins = item.partition(":")
+        try:
+            plan.append((name, float(mins) if mins else a.minutes))
+        except ValueError:
+            sys.exit(f"bad length in {item}")
+    setups = [n for n, _ in plan]
     for s in setups:
         if s not in SETUPS:
             sys.exit(f"unknown setup {s}; known: {', '.join(SETUPS)}")
@@ -463,7 +599,7 @@ def main():
     run_dir = os.path.join(LOG_ROOT, time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(run_dir, exist_ok=True)
     log_file = open(os.path.join(run_dir, "run.jsonl"), "a")
-    event("start", version=3, setups=setups, minutes=a.minutes, kernel=os.uname().release,
+    event("start", version=4, setups=setups, minutes=[m for _, m in plan], kernel=os.uname().release,
           cmdline=read("/proc/cmdline"), mem_sleep=read("/sys/power/mem_sleep"))
 
     if not a.no_wait:
@@ -479,8 +615,8 @@ def main():
 
     stop = None
     try:
-        for s in setups:
-            stop = segment(s, a.minutes)
+        for s, m in plan:
+            stop = segment(s, m)
             if stop:
                 break
     finally:

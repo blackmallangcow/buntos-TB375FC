@@ -11,7 +11,9 @@
 `tools/hw/standby-measure`의 `plls-off`와 `display-off`가 이 둘을 쓴다. `display-off`는 맨 끝 구간이어야 한다.
 
 ```
-standby-measure --setups base,plls-off,display-off
+standby-measure --setups base,display-off:60
 ```
+
+2026-12-15 3차 측정에서 `plls-off`는 PLL을 끄지 못했다(쓴 뒤에도 clk_summary가 켜짐). `display-off`는 20분 잔 뒤 깨다가 SSPM이 다시 켰다. 그래서 도구 v4는 그 구간 동안 콘솔을 잠들지 않게 해 커널 기록이 pstore에 남게 하고, 다음 부팅 첫머리에 게이지를 읽는다.
 
 빌드는 커널 README의 차례와 같다. 다만 패치가 바뀌었으므로 `build.sh kernel`이 아니라 `build.sh all`이다. 기기 판 커밋에 두 패치를 series 끝에 붙인 로컬 커밋을 만들어 빌드하고, 그 커밋은 올리지 않는다.
