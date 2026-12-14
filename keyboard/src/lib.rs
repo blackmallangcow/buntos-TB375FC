@@ -7,6 +7,7 @@
 //!
 //! - [`layout`]: 배열 표(두벌식·QWERTY, .?123·#+=, 단축 줄). GTK에 기대지 않는다
 //! - [`board`]: Shift(두 번 누르면 Caps Lock)와 쪽 바꾸기의 규칙
+//! - [`cheonjiin`]: 고를 수 있는 천지인 자판의 조합 (획을 두벌식 자리의 라틴 글자로 바꾼다)
 //! - [`Keyboard`]: GTK 위젯. 여러 손가락 누르기, 글자 미리 보기, 지우기 되풀이, 키마다 접근성 이름
 //! - [`KeySink`]: 누른 키를 보내는 곳. 컴포지터([`CompositorKeyboard`]: 셸 전용 Wayland 프로토콜, 입력기를 거쳐 한글
 //!   조합)나 창 안의 글 칸([`EditableKeys`]: 잠금 화면)
@@ -15,6 +16,7 @@
 //! - [`embed`]: 잠금·로그인 화면의 창 안에 키보드를 넣는다. [`focus`], [`fcitx`]로 창 안의 글 칸과 입력 소스를 따라간다
 
 pub mod board;
+pub mod cheonjiin;
 mod compositor;
 mod embed;
 pub mod fcitx;

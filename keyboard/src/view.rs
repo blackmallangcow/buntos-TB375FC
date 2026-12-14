@@ -65,6 +65,9 @@ pub fn row_height(screen_height: i32) -> i32 {
     ((f64::from(screen_height) * ROW_SHARE).round() as i32).clamp(MIN_ROW, MAX_ROW)
 }
 
+/// 떠 있는 천지인 자판의 너비 (논리 픽셀). 키 하나가 손가락 하나보다 넓다(약 100px)
+const FLOAT_WIDTH: i32 = 420;
+
 /// 판의 높이: 네 줄과 위아래 여백 (잠금·로그인 화면)
 pub fn panel_height(row: i32) -> i32 {
     4 * row + 2 * PANEL_PADDING
@@ -134,6 +137,12 @@ struct Inner {
     console: Cell<bool>,
     row: Cell<i32>,
     on_next_source: RefCell<Option<Rc<dyn Fn()>>>,
+    /// 사람이 천지인을 켜거나 껐다 (셸이 기억한다)
+    on_cheonjiin: RefCell<Option<Rc<dyn Fn(bool)>>>,
+    /// 떠 있는 자판이 되거나 전체 키보드로 돌아왔다 (셸이 창을 옮긴다)
+    on_float: RefCell<Option<Rc<dyn Fn(bool)>>>,
+    /// 지금 떠 있는 천지인 자판이다 (셸의 창에서만)
+    floating: Cell<bool>,
     on_hide: RefCell<Option<Rc<dyn Fn()>>>,
     on_concealed: RefCell<Option<Rc<dyn Fn()>>>,
     on_return: RefCell<Option<Rc<dyn Fn()>>>,
@@ -229,6 +238,9 @@ impl Keyboard {
             console: Cell::new(true),
             row: Cell::new(MIN_ROW),
             on_next_source: RefCell::default(),
+            on_cheonjiin: RefCell::default(),
+            on_float: RefCell::default(),
+            floating: Cell::new(false),
             on_hide: RefCell::default(),
             on_concealed: RefCell::default(),
             on_return: RefCell::default(),
@@ -261,7 +273,10 @@ impl Keyboard {
     /// (comp/src/osk.rs의 keyboard_top). 단축 줄은 판 안이므로 창이 단축 줄을 가리지 않는다
     pub fn heights(&self) -> (i32, i32) {
         let row = self.0.row.get();
-        if self.0.room.is_some() {
+        // 떠 있는 천지인 자판에는 단축 줄이 없다
+        if self.0.room.is_some() && self.0.floating.get() {
+            (preview_room(row), panel_height(row))
+        } else if self.0.room.is_some() {
             (preview_room(row), panel_with_bar_height(row))
         } else {
             (0, panel_height(row))
@@ -328,6 +343,30 @@ impl Keyboard {
     /// 다 들어갔다 (conceal 뒤)
     pub fn connect_concealed(&self, f: impl Fn() + 'static) {
         self.0.on_concealed.replace(Some(Rc::new(f)));
+    }
+
+    /// 사람이 천지인 자판을 켜거나 껐다
+    pub fn connect_cheonjiin(&self, f: impl Fn(bool) + 'static) {
+        self.0.on_cheonjiin.replace(Some(Rc::new(f)));
+    }
+
+    /// 떠 있는 천지인 자판이 되었다(true)거나 전체 키보드로 돌아왔다
+    pub fn connect_float(&self, f: impl Fn(bool) + 'static) {
+        self.0.on_float.replace(Some(Rc::new(f)));
+    }
+
+    /// 천지인 자판을 쓸지 (지난번에 고른 것)
+    pub fn set_cheonjiin(&self, on: bool) {
+        if self.0.board.borrow_mut().set_cheonjiin(on) {
+            self.0.rebuild();
+        }
+    }
+
+    /// 글 칸이 바뀌었다: 들고 있던 천지인 획을 잊는다. 잊지 않으면 다음 획의 지우기가 다른 칸의 글자를 지운다
+    pub fn forget_strokes(&self) {
+        if self.0.board.borrow_mut().forget_strokes() {
+            self.0.rebuild();
+        }
     }
 
     /// 나오기 시작하면 참, 다 들어가면 거짓을 알린다. 잠금·로그인 화면이 그동안 내용의 여백을 줄인다(embed.rs)
@@ -581,6 +620,11 @@ impl Inner {
     /// 키의 일을 하고, 보낼 것이 있으면 보내고, 배열이 바뀌었으면 다시 그린다
     fn apply(self: &Rc<Self>, action: Action) {
         let outcome = self.board.borrow_mut().press(action, Instant::now());
+        if action == Action::Float
+            && let Some(f) = self.on_cheonjiin.borrow().clone()
+        {
+            f(self.board.borrow().cheonjiin());
+        }
         if let Some(output) = outcome.output {
             self.sink.send(output);
             if output == Output::Return {
@@ -736,8 +780,13 @@ impl Inner {
         let row = self.row.get();
         if let Some(room) = &self.room {
             room.set_size_request(-1, preview_room(row));
-            self.root
-                .set_size_request(-1, preview_room(row) + panel_with_bar_height(row));
+            if self.floating.get() {
+                self.root
+                    .set_size_request(FLOAT_WIDTH, preview_room(row) + panel_height(row));
+            } else {
+                self.root
+                    .set_size_request(-1, preview_room(row) + panel_with_bar_height(row));
+            }
         }
     }
 
@@ -748,6 +797,17 @@ impl Inner {
             self.grid.remove(&child);
         }
         let rows = self.board.borrow().rows(self.globe.get());
+        // 떠 있는 자판(셸의 창에서만)은 단축 줄이 없고 좁다
+        let floating = self.room.is_some() && self.board.borrow().floating();
+        if self.floating.replace(floating) != floating {
+            if let Some(bar) = &self.bar {
+                bar.set_visible(!floating);
+            }
+            self.resize();
+            if let Some(f) = self.on_float.borrow().clone() {
+                f(floating);
+            }
+        }
         let mut placed = Vec::new();
         self.rebuild_bar(&mut placed);
         for (row_index, row) in rows.iter().enumerate() {
@@ -784,9 +844,19 @@ impl Inner {
         while let Some(child) = bar.first_child() {
             bar.remove(&child);
         }
+        if self.floating.get() {
+            return;
+        }
         let mut column = 0u8;
-        let ctrl = self.board.borrow().ctrl();
-        for slot in layout::bar(self.commands.get(), self.console.get(), ctrl) {
+        // 한글일 때 붙여넣기 옆에 「천지인」 단추를 둔다
+        let (ctrl, cheonjiin) = {
+            let board = self.board.borrow();
+            (
+                board.ctrl(),
+                (board.script() == layout::Script::Hangul).then_some(board.cheonjiin()),
+            )
+        };
+        for slot in layout::bar(self.commands.get(), self.console.get(), ctrl, cheonjiin) {
             let widget = match &slot {
                 Slot::Key(key) => {
                     let widget = self.key_widget(key, true);

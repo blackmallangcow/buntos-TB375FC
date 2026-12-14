@@ -36,6 +36,11 @@ pub enum Output {
     Key(Special),
     /// Ctrl과 함께 누른 라틴 소문자
     Ctrl(char),
+    /// 천지인: 앞의 자모 `back`개를 지우고 `text`(두벌식 자리)를 보낸다 (cheonjiin.rs)
+    Replace {
+        back: u8,
+        text: &'static str,
+    },
 }
 
 impl Output {
@@ -50,6 +55,20 @@ impl Output {
             Output::Command(Command::Paste) => "Paste".into(),
             Output::Key(special) => special.key_name().into(),
             Output::Ctrl(latin) => format!("Ctrl+{latin}"),
+            // 하나씩 보낸다 (expand)
+            Output::Replace { text, .. } => text.into(),
+        }
+    }
+
+    /// 하나씩 보낼 것으로 풀어 쓴다 (Replace는 지우기들과 글자들)
+    pub fn expand(self) -> Vec<Output> {
+        match self {
+            Output::Replace { back, text } => {
+                std::iter::repeat_n(Output::Delete, usize::from(back))
+                    .chain(text.chars().map(Output::Char))
+                    .collect()
+            }
+            output => vec![output],
         }
     }
 }
@@ -63,6 +82,9 @@ pub struct Board {
     shift_tapped: Option<Instant>,
     /// 단축 줄의 ctrl을 눌러 두었다: 다음 글자 하나에 건다
     ctrl: bool,
+    /// 한글이면 떠 있는 천지인 자판을 쓴다 (사람이 고른 것. 셸이 기억한다. 처음에는 꺼져 있다)
+    cheonjiin: bool,
+    composer: crate::cheonjiin::Composer,
 }
 
 impl Board {
@@ -87,13 +109,40 @@ impl Board {
         self.shift
     }
 
+    /// 사람이 천지인을 골랐다
+    pub fn cheonjiin(&self) -> bool {
+        self.cheonjiin
+    }
+
+    /// 천지인을 쓸지 정한다 (셸이 기억한 것). 바뀌었으면 true
+    pub fn set_cheonjiin(&mut self, on: bool) -> bool {
+        self.composer.forget();
+        std::mem::replace(&mut self.cheonjiin, on) != on
+    }
+
+    /// 지금 떠 있는 천지인 자판이다: 천지인을 골랐고, 한글이고, 글자 쪽이다. 숫자·기호 쪽과 라틴 글자는 전체 키보드다
+    pub fn floating(&self) -> bool {
+        self.cheonjiin && self.script == Script::Hangul && self.page == Page::Letters
+    }
+
+    /// 들고 있던 천지인 획을 잊는다 (글 칸이 바뀌었다). 키에 보이던 것이 바뀌었으면 true
+    pub fn forget_strokes(&mut self) -> bool {
+        let had = self.composer.pending_dots() > 0;
+        self.composer.forget();
+        had
+    }
+
     /// 지금 보일 네 줄
     pub fn rows(&self, globe: bool) -> [Vec<Slot>; 4] {
+        if self.floating() {
+            return layout::cheonjiin_rows(self.composer.pending_dots(), globe);
+        }
         layout::rows(self.script, self.page, self.shift, globe)
     }
 
     /// 입력 소스가 바뀌었다. 바뀌었으면 true
     pub fn set_script(&mut self, script: Script) -> bool {
+        self.composer.forget();
         std::mem::replace(&mut self.script, script) != script
     }
 
@@ -104,12 +153,32 @@ impl Board {
         self.shift = Shift::Off;
         self.shift_tapped = None;
         self.ctrl = false;
-        changed
+        let dots = self.forget_strokes();
+        changed || dots
     }
 
     /// 키를 눌렀다. 지우기와 Shift는 누를 때, 나머지는 뗄 때 부른다(view.rs). 지구본과 키보드 가리기는 보낼 것이
     /// 없고 부른 쪽이 따로 한다
     pub fn press(&mut self, action: Action, now: Instant) -> Outcome {
+        if let Action::Cheonjiin(stroke) = action {
+            let before = self.composer.pending_dots();
+            let edit = self.composer.press(stroke, now);
+            return Outcome {
+                output: edit.map(|edit| Output::Replace {
+                    back: edit.back,
+                    text: edit.text,
+                }),
+                redraw: before != self.composer.pending_dots(),
+            };
+        }
+        // 다른 키는 천지인 획을 끊는다
+        let dots = self.forget_strokes();
+        let mut outcome = self.press_key(action, now);
+        outcome.redraw |= dots;
+        outcome
+    }
+
+    fn press_key(&mut self, action: Action, now: Instant) -> Outcome {
         match action {
             // ctrl을 건 글자는 그 라틴 소문자로 보낸다. Shift는 그대로 둔다. Ctrl을 걸 수 없는 글자(숫자, 기호)는
             // 보내지 않고 ctrl만 끈다
@@ -117,6 +186,17 @@ impl Board {
                 self.ctrl = false;
                 Outcome {
                     output: layout::latin_of(character).map(Output::Ctrl),
+                    redraw: true,
+                }
+            }
+            Action::Cheonjiin(_) => unreachable!("handled in press"),
+            Action::Float => {
+                self.cheonjiin = !self.cheonjiin;
+                if self.cheonjiin {
+                    self.page = Page::Letters;
+                }
+                Outcome {
+                    output: None,
                     redraw: true,
                 }
             }
@@ -364,5 +444,68 @@ mod tests {
         typed(&mut board, Action::Ctrl, now);
         assert!(board.reset());
         assert!(!board.ctrl());
+    }
+
+    #[test]
+    fn the_cheonjiin_pad_is_off_until_chosen() {
+        let mut board = Board::default();
+        board.set_script(Script::Hangul);
+        assert!(!board.cheonjiin());
+        assert!(!board.floating());
+        assert!(board.set_cheonjiin(true));
+        assert!(board.floating());
+        assert!(!board.set_cheonjiin(true));
+    }
+
+    #[test]
+    fn the_floating_cheonjiin_pad_is_only_for_hangul_letters() {
+        let now = Instant::now();
+        let mut board = Board::default();
+        board.set_script(Script::Hangul);
+        board.press(Action::Float, now);
+        assert!(board.floating());
+        // 숫자 쪽은 전체 키보드다
+        board.press(Action::Turn(Page::Numbers), now);
+        assert!(!board.floating());
+        board.press(Action::Turn(Page::Letters), now);
+        assert!(board.floating());
+        board.set_script(Script::Latin);
+        assert!(!board.floating());
+        // 다시 누르면 끈다
+        board.set_script(Script::Hangul);
+        board.press(Action::Float, now);
+        assert!(!board.floating());
+    }
+
+    #[test]
+    fn another_key_breaks_the_cheonjiin_strokes() {
+        use crate::cheonjiin::Stroke;
+        let now = Instant::now();
+        let mut board = Board::default();
+        board.set_script(Script::Hangul);
+        board.press(Action::Float, now);
+        assert_eq!(
+            typed(&mut board, Action::Cheonjiin(Stroke::I), now),
+            Some(Output::Replace { back: 0, text: "l" })
+        );
+        // 스페이스 뒤의 ㆍ은 앞의 ㅣ를 지우지 않는다
+        typed(&mut board, Action::Space, now);
+        assert_eq!(typed(&mut board, Action::Cheonjiin(Stroke::Dot), now), None);
+        // 들고 있는 ㆍ은 키에 보이고, 글 칸이 바뀌면 잊는다
+        assert!(board.forget_strokes());
+        assert!(!board.forget_strokes());
+        assert_eq!(
+            Output::Replace {
+                back: 2,
+                text: "hk"
+            }
+            .expand(),
+            [
+                Output::Delete,
+                Output::Delete,
+                Output::Char('h'),
+                Output::Char('k')
+            ]
+        );
     }
 }

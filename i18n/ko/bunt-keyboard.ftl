@@ -24,3 +24,5 @@ keyboard-left = 왼쪽 화살표
 keyboard-down = 아래쪽 화살표
 keyboard-up = 위쪽 화살표
 keyboard-right = 오른쪽 화살표
+keyboard-cheonjiin = 천지인 자판
+keyboard-full = 전체 키보드
