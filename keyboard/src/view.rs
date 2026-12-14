@@ -31,6 +31,10 @@ use crate::{
 const TRANSLATIONS: &Sources = &[
     ("ko", include_str!("../../i18n/ko/bunt-keyboard.ftl")),
     ("en", include_str!("../../i18n/en/bunt-keyboard.ftl")),
+    (
+        "zh-Hans",
+        include_str!("../../i18n/zh-Hans/bunt-keyboard.ftl"),
+    ),
 ];
 /// 키보드 모양. 앱의 CSS(theme/tokens.css 포함)는 앱이 먼저 읽는다
 const STYLE: &str = include_str!("../data/keyboard.css");

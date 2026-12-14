@@ -70,6 +70,7 @@ pub const TRUSTED_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const TRANSLATIONS: &Sources = &[
     ("ko", include_str!("../../i18n/ko/bunt-comp.ftl")),
     ("en", include_str!("../../i18n/en/bunt-comp.ftl")),
+    ("zh-Hans", include_str!("../../i18n/zh-Hans/bunt-comp.ftl")),
 ];
 
 /// 세션 상태 (BuntState::session)
