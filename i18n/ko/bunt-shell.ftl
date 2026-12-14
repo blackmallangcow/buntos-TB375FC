@@ -12,6 +12,7 @@ menu-power-off = 시스템 종료…
 restart-confirm = 지금 다시 시작할까요?
 power-off-confirm = 지금 시스템을 종료할까요?
 dialog-cancel = 취소
+# 전원 키를 길게 눌렀을 때의 메뉴는 제목으로 power-off-confirm을 쓴다(macOS의 전원 키 창)
 dialog-restart = 다시 시작
 dialog-power-off = 시스템 종료
 
@@ -118,6 +119,10 @@ power-duration = { $hours ->
        *[other] { $hours }시간 { $minutes }분
     }
 }
+# 배터리 부족 알림 (20, 10, 5 %)
+power-low-title = 배터리 부족
+power-low-body = 배터리가 { $percent }% 남았습니다. 충전기를 연결하세요.
+power-low-critical-body = 배터리가 { $percent }% 남았습니다. 2%가 되면 전원이 꺼집니다. 지금 작업을 저장하고 충전기를 연결하세요.
 power-mode = 전원 모드
 power-mode-low = 저전력 모드
 power-mode-automatic = 자동
@@ -148,6 +153,9 @@ cc-unavailable = 사용할 수 없음
 cc-focus = 방해 금지
 cc-dark-mode = 다크 모드
 cc-low-power = 저전력 모드
+cc-stay-awake = 깨어 있기
+cc-stay-awake-on = 켜짐 · 저절로 꺼지거나 잠들지 않음. 전원 버튼은 화면만 끄고 작업은 계속
+cc-stay-awake-off = 꺼짐 · 배터리 설정대로 화면이 꺼지고 잠듦
 cc-display = 디스플레이
 cc-brightness = 밝기
 cc-edit = 메뉴 막대 설정…

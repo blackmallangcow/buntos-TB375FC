@@ -187,6 +187,8 @@ pub struct BuntState {
     pub keyboard_kinds: crate::keyboard_kind::KeyboardKinds,
     /// 덮개와 클램쉘 모드 (lid.rs)
     pub lid: crate::lid::Lid,
+    /// 쓰지 않을 때 화면 끄기 (idle.rs)
+    pub idle: crate::idle::Idle,
     /// 수정 키만 누르는 중 (⌃⇧ 같은 조합 단축키)
     pub modifier_chord: Option<ModifierChord>,
     /// 키 처리가 끝난 뒤 할 수정 키 조합 단축키
@@ -278,6 +280,8 @@ impl BuntState {
         // 앱이 커서 이미지를 직접 그리지 않고 모양(글자 입력, 손가락 등)만 알린다. 모든 앱의 커서가
         // 시스템 설정에서 고른 크기로 같게 보이고, 컴포지터가 그린 커서는 커서 평면에 오른다
         CursorShapeManagerState::new::<Self>(&dh);
+        // 앱(영상 재생기 등)이 화면을 끄지 말라고 알린다 (idle.rs)
+        smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
@@ -403,6 +407,7 @@ impl BuntState {
             caps_timer: None,
             keyboard_kinds: crate::keyboard_kind::KeyboardKinds::default(),
             lid: crate::lid::Lid::default(),
+            idle: crate::idle::Idle::with_stay_awake(prefs.stay_awake.unwrap_or(false)),
             modifier_chord: None,
             chord_hit: None,
             keyboard_shortcuts_inhibit_state,
@@ -2522,6 +2527,9 @@ impl BuntState {
             Request::PrimaryOutput { name } => self.set_primary_output(&name),
             Request::OutputMirror { name, source } => self.set_output_mirror(&name, &source),
             Request::Clamshell(enabled) => self.set_clamshell(enabled),
+            Request::Idle { blank, sleep } => self.set_idle_times(blank, sleep),
+            Request::StayAwake(on) => self.set_stay_awake(on),
+            Request::LockAfter(secs) => self.set_lock_after(secs),
             Request::KeyboardRepeat { delay, rate } => self.set_keyboard_repeat(delay, rate),
             Request::ToggleCapsLock => self.toggle_caps_lock(),
             Request::Panels(panels) => self.set_panels(panels),

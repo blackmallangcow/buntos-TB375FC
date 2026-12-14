@@ -281,6 +281,14 @@ impl BuntState {
     /// 잠자기 직전 (logind PrepareForSleep): 잠그고, 잠금 화면을 모든 화면에 낸 뒤 잠자기를 늦추던 logind 잠금을
     /// 놓는다. 깨어난 화면에 잠그기 전의 앱이 보이지 않고, 깨면 잠금 화면이 곧바로 보인다
     pub fn lock_before_sleep(&mut self) {
+        // 시스템 설정에서 「잠그지 않음」을 고르면 잠들 때도 잠그지 않는다 (macOS의 「잠자기 후 암호 요구: 안 함」)
+        if crate::idle::lock_delay(self.prefs.lock_after_blank_secs)
+            == crate::idle::LockDelay::Never
+        {
+            tracing::info!("going to sleep without locking (lock is set to never)");
+            self.session.release_sleep_inhibitor();
+            return;
+        }
         self.lock_screen("going to sleep");
         if !self.session_lock.is_locked() {
             self.session.release_sleep_inhibitor();

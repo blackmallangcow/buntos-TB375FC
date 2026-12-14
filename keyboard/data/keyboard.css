@@ -65,11 +65,18 @@
   font-size: var(--osk-preview-text);
 }
 
-/* 단축 줄의 단추: 키의 바탕 없이 판 위의 그림이다 (iPadOS 26). 누르는 동안만 바탕이 보인다 */
+/* 단축 줄의 단추: 키의 바탕 없이 판 위의 그림이나 글자(콘솔 키)다 (iPadOS 26). 누르는 동안만 바탕이 보인다 */
 .osk-bar-button {
   margin: var(--space-1);
   border-radius: var(--radius-md);
   color: var(--label);
+  font-family: var(--font-family);
+  font-size: var(--osk-function-text);
+}
+
+/* 켜 둔 ctrl은 바탕이 보인다 */
+.osk-bar-button.on {
+  background: var(--osk-key);
 }
 
 .osk-bar-button image {

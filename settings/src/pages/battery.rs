@@ -2,9 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! 배터리: 남은 양과 충전 상태(UPower), 에너지 모드(power-profiles-daemon), 메뉴 막대의 배터리 표시.
-//! 배터리가 없는 기기(데스크톱, 가상 머신)는 전원 어댑터와 에너지 모드만 보인다
+//! 배터리가 없는 기기(데스크톱, 가상 머신)는 전원 어댑터와 에너지 모드만 보인다.
+//! 쓰지 않을 때: 화면을 끄기까지와 배터리일 때 잠들기까지의 시간(컴포지터의 GetIdle·SetIdle, comp/src/idle.rs)과
+//! 깨어 있기(GetStayAwake·SetStayAwake, 제어 센터와 같은 스위치), 화면이 꺼진 뒤 잠그기까지(GetLockAfter·SetLockAfter)
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use bunt_i18n::{FluentArgs, Translations};
 use gtk4::{self as gtk, gio, glib, prelude::*};
@@ -15,6 +21,13 @@ use crate::{
     widgets::{self, BadgeSize, Tint, badge},
 };
 
+const COMPOSITOR: &str = "org.buntos.Compositor";
+const COMPOSITOR_PATH: &str = "/org/buntos/Compositor";
+const COMPOSITOR_INTERFACE: &str = "org.buntos.Compositor1";
+/// 화면 끄기의 고를 수 있는 시간(초). 0은 「안 함」
+const BLANK_CHOICES: [u32; 7] = [30, 60, 120, 300, 600, 1800, 0];
+/// 배터리일 때 자동 잠자기의 고를 수 있는 시간(초). 0은 「안 함」
+const SLEEP_CHOICES: [u32; 6] = [300, 600, 900, 1800, 3600, 0];
 const UPOWER: &str = "org.freedesktop.UPower";
 const UPOWER_PATH: &str = "/org/freedesktop/UPower";
 const DISPLAY_DEVICE: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
@@ -96,7 +109,8 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         .spacing(20)
         .build();
     column.append(&content);
-    // 메뉴 막대 묶음은 다시 그리지 않으므로 따로 둔다
+    // 쓰지 않을 때와 메뉴 막대 묶음은 다시 그리지 않으므로 따로 둔다
+    idle_group(context, &column);
     menu_bar_group(context, &column);
 
     let page = Rc::new(BatteryPage {
@@ -124,6 +138,258 @@ fn menu_bar_group(context: &Context, column: &gtk::Box) {
     let (row, switch) = widgets::switch_row(&tr.get("battery-show-percentage"), None);
     bind_switch(&settings, "show-battery-percentage", &switch);
     list.append(&row);
+}
+
+/// 쓰지 않을 때: 화면 끄기와 배터리일 때 자동 잠자기. 예전 컴포지터(GetIdle이 없다)에서는 숨긴다
+fn idle_group(context: &Rc<Context>, column: &gtk::Box) {
+    let tr = &context.tr;
+    let list = widgets::group(
+        column,
+        Some(&tr.get("battery-idle")),
+        Some(&tr.get("battery-idle-description")),
+    );
+    list.set_visible(false);
+    let blank = idle_choice(tr, &BLANK_CHOICES);
+    let sleep = idle_choice(tr, &SLEEP_CHOICES);
+    list.append(&widgets::row(&tr.get("battery-idle-screen-off"), &blank));
+    list.append(&widgets::row(&tr.get("battery-idle-sleep"), &sleep));
+    lock_row(context, &list);
+    let context = context.clone();
+    glib::spawn_future_local(async move {
+        let Ok(bus) = dbus::session().await else {
+            return;
+        };
+        let compositor = Remote::new(&bus, COMPOSITOR, COMPOSITOR_PATH);
+        let Some((blank_secs, sleep_secs)) = compositor
+            .call(COMPOSITOR_INTERFACE, "GetIdle", None)
+            .await
+            .ok()
+            .and_then(|reply| reply.get::<(u32, u32)>())
+        else {
+            return;
+        };
+        blank.set_selected(closest(&BLANK_CHOICES, blank_secs));
+        sleep.set_selected(closest(&SLEEP_CHOICES, sleep_secs));
+        stay_awake_row(&context, &bus, &compositor, &list, &[&blank, &sleep]).await;
+        list.set_visible(true);
+        let apply = {
+            let blank = blank.downgrade();
+            let sleep = sleep.downgrade();
+            move || {
+                let (Some(blank), Some(sleep)) = (blank.upgrade(), sleep.upgrade()) else {
+                    return;
+                };
+                let pick =
+                    |choices: &[u32], index: u32| choices.get(index as usize).copied().unwrap_or(0);
+                let args = (
+                    pick(&BLANK_CHOICES, blank.selected()),
+                    pick(&SLEEP_CHOICES, sleep.selected()),
+                )
+                    .to_variant();
+                let compositor = compositor.clone();
+                let context = context.clone();
+                glib::spawn_future_local(async move {
+                    if let Err(err) = compositor
+                        .call(COMPOSITOR_INTERFACE, "SetIdle", Some(args))
+                        .await
+                    {
+                        context.notify_error("battery-idle-error", dbus::message(&err));
+                    }
+                });
+            }
+        };
+        let apply = Rc::new(apply);
+        for dropdown in [&blank, &sleep] {
+            let apply = apply.clone();
+            dropdown.connect_selected_notify(move |_| apply());
+        }
+    });
+}
+
+/// 깨어 있기: 제어 센터와 같은 스위치(상태는 컴포지터에 하나). 켜져 있으면 아래 시간은 쓰지 않으므로 흐리게 둔다.
+/// 예전 컴포지터(GetStayAwake가 없다)에서는 두지 않는다
+async fn stay_awake_row(
+    context: &Rc<Context>,
+    bus: &gio::DBusConnection,
+    compositor: &Remote,
+    list: &gtk::ListBox,
+    timings: &[&gtk::DropDown],
+) {
+    let Some((on,)) = compositor
+        .call(COMPOSITOR_INTERFACE, "GetStayAwake", None)
+        .await
+        .ok()
+        .and_then(|reply| reply.get::<(bool,)>())
+    else {
+        return;
+    };
+    let tr = &context.tr;
+    let (row, switch) = widgets::switch_row(
+        &tr.get("battery-stay-awake"),
+        Some(&tr.get("battery-stay-awake-description")),
+    );
+    list.prepend(&row);
+    let timings: Vec<gtk::DropDown> = timings.iter().map(|d| (*d).clone()).collect();
+    let show = {
+        let (switch, timings) = (switch.clone(), timings.clone());
+        let updating = Rc::new(Cell::new(false));
+        let guard = updating.clone();
+        let (compositor, context) = (compositor.clone(), context.clone());
+        switch.connect_active_notify(move |switch| {
+            let on = switch.is_active();
+            for dropdown in &timings {
+                dropdown.set_sensitive(!on);
+            }
+            if guard.get() {
+                return;
+            }
+            let (compositor, context) = (compositor.clone(), context.clone());
+            glib::spawn_future_local(async move {
+                if let Err(err) = compositor
+                    .call(
+                        COMPOSITOR_INTERFACE,
+                        "SetStayAwake",
+                        Some((on,).to_variant()),
+                    )
+                    .await
+                {
+                    context.notify_error("battery-idle-error", dbus::message(&err));
+                }
+            });
+        });
+        move |on: bool| {
+            updating.set(true);
+            switch.set_active(on);
+            updating.set(false);
+        }
+    };
+    show(on);
+    for dropdown in &timings {
+        dropdown.set_sensitive(!on);
+    }
+    // 제어 센터에서 바꾸면 따라간다
+    let show = Rc::new(show);
+    let subscription = dbus::subscribe(
+        bus,
+        Some(COMPOSITOR),
+        Some(COMPOSITOR_INTERFACE),
+        Some("StayAwakeChanged"),
+        None,
+        move |signal| {
+            if let Some((on,)) = signal.parameters.get::<(bool,)>() {
+                show(on);
+            }
+        },
+    );
+    let holder = RefCell::new(Some(subscription));
+    row.connect_destroy(move |_| {
+        holder.take();
+    });
+}
+
+/// 화면이 꺼진 뒤 잠그기까지: 바로, 1분, 5분, 15분, 잠그지 않음(u32::MAX, 잠들 때도)
+const LOCK_CHOICES: [u32; 5] = [0, 60, 300, 900, u32::MAX];
+
+/// 잠그기까지의 줄. 예전 컴포지터(GetLockAfter가 없다)에서는 숨긴다
+fn lock_row(context: &Rc<Context>, list: &gtk::ListBox) {
+    let tr = &context.tr;
+    let labels: Vec<String> = LOCK_CHOICES
+        .iter()
+        .map(|&secs| lock_label(tr, secs))
+        .collect();
+    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let dropdown = gtk::DropDown::from_strings(&refs);
+    let row = widgets::row(&tr.get("battery-lock"), &dropdown);
+    row.set_visible(false);
+    list.append(&row);
+    let context = context.clone();
+    glib::spawn_future_local(async move {
+        let Ok(bus) = dbus::session().await else {
+            return;
+        };
+        let compositor = Remote::new(&bus, COMPOSITOR, COMPOSITOR_PATH);
+        let Some((current,)) = compositor
+            .call(COMPOSITOR_INTERFACE, "GetLockAfter", None)
+            .await
+            .ok()
+            .and_then(|reply| reply.get::<(u32,)>())
+        else {
+            return;
+        };
+        let index = LOCK_CHOICES
+            .iter()
+            .position(|&secs| secs == current)
+            .unwrap_or(0);
+        dropdown.set_selected(index as u32);
+        row.set_visible(true);
+        dropdown.connect_selected_notify(move |dropdown| {
+            let secs = LOCK_CHOICES
+                .get(dropdown.selected() as usize)
+                .copied()
+                .unwrap_or(0);
+            let (compositor, context) = (compositor.clone(), context.clone());
+            glib::spawn_future_local(async move {
+                if let Err(err) = compositor
+                    .call(
+                        COMPOSITOR_INTERFACE,
+                        "SetLockAfter",
+                        Some((secs,).to_variant()),
+                    )
+                    .await
+                {
+                    context.notify_error("battery-idle-error", dbus::message(&err));
+                }
+            });
+        });
+    });
+}
+
+/// 잠그기까지 칸의 글
+fn lock_label(tr: &Translations, secs: u32) -> String {
+    match secs {
+        0 => tr.get("battery-lock-now"),
+        u32::MAX => tr.get("battery-lock-never"),
+        secs => {
+            let mut args = FluentArgs::new();
+            args.set("minutes", secs / 60);
+            tr.get_with("battery-lock-minutes", &args)
+        }
+    }
+}
+
+/// 시간 목록의 드롭다운. 0은 「안 함」
+fn idle_choice(tr: &Translations, choices: &[u32]) -> gtk::DropDown {
+    let labels: Vec<String> = choices.iter().map(|&secs| idle_label(tr, secs)).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    gtk::DropDown::from_strings(&labels)
+}
+
+/// 시간 칸의 글: 0은 「안 함」, 1분보다 짧으면 초, 그 밖에는 duration_text
+fn idle_label(tr: &Translations, secs: u32) -> String {
+    match secs {
+        0 => tr.get("battery-idle-never"),
+        secs if secs < 60 => {
+            let mut args = FluentArgs::new();
+            args.set("seconds", secs);
+            tr.get_with("battery-idle-seconds", &args)
+        }
+        secs => duration_text(tr, i64::from(secs)),
+    }
+}
+
+/// 목록에서 `secs`에 가장 가까운 칸. 0(안 함)은 0에만 맞춘다
+fn closest(choices: &[u32], secs: u32) -> u32 {
+    let index = if secs == 0 {
+        choices.iter().position(|&choice| choice == 0)
+    } else {
+        choices
+            .iter()
+            .enumerate()
+            .filter(|(_, choice)| **choice != 0)
+            .min_by_key(|(_, choice)| choice.abs_diff(secs))
+            .map(|(index, _)| index)
+    };
+    index.unwrap_or(0) as u32
 }
 
 /// 초를 "2시간 15분"처럼. 분으로 반올림하고 "0분"으로는 적지 않는다
@@ -463,6 +729,40 @@ mod tests {
 
     const KO: &str = include_str!("../../../i18n/ko/bunt-settings.ftl");
     const EN: &str = include_str!("../../../i18n/en/bunt-settings.ftl");
+
+    #[test]
+    fn idle_times_pick_the_closest_choice() {
+        assert_eq!(closest(&BLANK_CHOICES, 120), 2);
+        assert_eq!(closest(&BLANK_CHOICES, 100), 2, "100 s is closest to 2 min");
+        assert_eq!(closest(&BLANK_CHOICES, 15), 0);
+        assert_eq!(closest(&BLANK_CHOICES, 0), 6, "0 is Never");
+        assert_eq!(closest(&SLEEP_CHOICES, 7200), 4);
+        assert_eq!(closest(&SLEEP_CHOICES, 0), 5);
+    }
+
+    #[test]
+    fn idle_times_read_naturally() {
+        let tr = Translations::from_source("ko", KO);
+        assert_eq!(idle_label(&tr, 0), "안 함");
+        assert_eq!(idle_label(&tr, 30), "30초");
+        assert_eq!(idle_label(&tr, 120), "2분");
+        assert_eq!(idle_label(&tr, 3600), "1시간");
+        let tr = Translations::from_source("en", EN);
+        assert_eq!(idle_label(&tr, 0), "Never");
+    }
+
+    #[test]
+    fn lock_choices_read_naturally() {
+        let tr = Translations::from_source("ko", KO);
+        let labels: Vec<String> = LOCK_CHOICES.iter().map(|&s| lock_label(&tr, s)).collect();
+        assert_eq!(
+            labels,
+            ["바로", "1분 뒤", "5분 뒤", "15분 뒤", "잠그지 않음"]
+        );
+        let tr = Translations::from_source("en", EN);
+        assert_eq!(lock_label(&tr, 300), "After 5 min");
+        assert_eq!(lock_label(&tr, u32::MAX), "Never");
+    }
 
     #[test]
     fn durations_read_naturally() {

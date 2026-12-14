@@ -32,7 +32,7 @@
   - 둘을 명령줄에 `buntos.lk_bootmode=`, `buntos.lk_bootreason=`로 붙인다.
 - **전원 키** (패치 0257)
   - 패치 0186 뒤로 전원 키는 손을 뗄 때 "짧게 눌렀다"만 알린다. 2초 넘게 누른 것은 알리지 않는다.
-  - `power_key_report`(드라이버 장치의 sysfs 속성)를 `press`로 두면 누름과 뗌을 그대로 알린다. 기본값은 `click`이라 logind와 보통 쓰임은 그대로다.
+  - `power_key_report`(드라이버 장치의 sysfs 속성)를 `press`로 두면 누름과 뗌을 그대로 알린다. 드라이버의 기본값은 `click`이다. 보통 부팅에서는 세션 동안 컴포지터가 전원 키를 가지면서 `press`로 두어 짧은 누름(잠자기)과 길게 누르기(전원 메뉴)를 가리고, 키를 놓을 때 `click`으로 되돌린다. 그 속성은 udev 규칙(`70-buntos-tb375fc-power-key.rules`)이 input 그룹에 연다.
   - 10초 강제 종료는 두 값 모두에서 그대로다.
 - **사용자 공간** (BSP)
   - `buntos-charging-generator`: 부팅 모드가 8 또는 9(배터리가 낮은 꺼진 채 충전)면 기본 목표를 `buntos-charging.target`으로 바꾼다.

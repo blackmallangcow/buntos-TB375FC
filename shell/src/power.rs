@@ -44,6 +44,110 @@ const MODES: [(&str, &str); 3] = [
     ("performance", "power-mode-high"),
 ];
 
+/// 배터리가 이 아래로 내려가면 한 번씩 알린다 (%). UPower는 2 %에서 전원을 끈다(CriticalPowerAction)
+const LOW_LEVELS: [u32; 3] = [20, 10, 5];
+
+/// 배터리가 충전되고 있다. 전원이 꽂혀 있고(OnBattery가 거짓) 배터리도 충전 중, 가득 참, 충전 대기일 때만이다.
+/// OnBattery만 보면 약하거나 느린 전원에 꽂혀 배터리가 계속 방전되는 때(State가 Discharging)를 충전으로 잘못 본다
+fn is_charging(state: u32, on_battery: bool) -> bool {
+    if on_battery {
+        return false;
+    }
+    matches!(state, CHARGING | FULLY_CHARGED | PENDING_CHARGE)
+}
+
+/// 배터리 부족 알림의 다음 상태와 지금 알릴 단계. last는 이번 방전에서 마지막으로 알린 단계다.
+/// 충전되면([`is_charging`]) 처음으로 돌아가고, 같은 단계는 다시 알리지 않는다. 전원에 꽂혀 있어도 방전 중이면 알린다
+fn low_battery_step(
+    last: Option<u32>,
+    percentage: f64,
+    state: u32,
+    on_battery: bool,
+) -> (Option<u32>, Option<u32>) {
+    if is_charging(state, on_battery) {
+        return (None, None);
+    }
+    let Some(level) = LOW_LEVELS
+        .iter()
+        .rev()
+        .copied()
+        .find(|&level| percentage <= f64::from(level))
+    else {
+        return (last, None);
+    };
+    match last {
+        Some(warned) if warned <= level => (last, None),
+        _ => (Some(level), Some(level)),
+    }
+}
+
+/// 배터리가 낮아지면 알림을 띄운다(셸의 알림 서버로). 2026-12-13 전에는 아무 알림 없이 2 %에서 꺼졌다
+pub fn watch_low_battery(power: &Power, tr: &Rc<Translations>) {
+    let last = Cell::new(None);
+    let tr = tr.clone();
+    power.subscribe(move |power| {
+        let Some(battery) = power.battery() else {
+            return;
+        };
+        let (next, warn) = low_battery_step(
+            last.get(),
+            battery.percentage,
+            battery.state,
+            battery.on_battery,
+        );
+        last.set(next);
+        if let Some(level) = warn {
+            notify_low_battery(&tr, level, battery.percentage);
+        }
+    });
+}
+
+fn notify_low_battery(tr: &Translations, level: u32, percentage: f64) {
+    let mut args = FluentArgs::new();
+    args.set("percent", format!("{percentage:.0}"));
+    let body = if level <= 5 {
+        tr.get_with("power-low-critical-body", &args)
+    } else {
+        tr.get_with("power-low-body", &args)
+    };
+    let title = tr.get("power-low-title");
+    let hints = glib::VariantDict::new(None);
+    // 5 %는 긴급: 방해 금지에서도 보이고 저절로 사라지지 않는다
+    hints.insert("urgency", if level <= 5 { 2u8 } else { 1u8 });
+    let params = (
+        "bunt-shell",
+        0u32,
+        format!("battery-level-{}-symbolic", (level / 10) * 10),
+        title,
+        body,
+        Vec::<String>::new(),
+        hints.end(),
+        -1i32,
+    )
+        .to_variant();
+    gio::bus_get(gio::BusType::Session, gio::Cancellable::NONE, move |bus| {
+        let Ok(bus) = bus else {
+            return;
+        };
+        bus.call(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "Notify",
+            Some(&params),
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+            gio::Cancellable::NONE,
+            |result| {
+                if let Err(err) = result {
+                    eprintln!("bunt-shell: low battery notification: {err}");
+                }
+            },
+        );
+    });
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Battery {
     pub percentage: f64,
@@ -526,6 +630,77 @@ mod tests {
         assert_eq!(
             text(battery(60.0, PENDING_CHARGE, false)),
             "Battery Is Not Charging"
+        );
+    }
+    #[test]
+    fn low_battery_warns_once_per_level_while_discharging() {
+        // 21 % → 알림 없음, 20 % → 20, 19 % → 다시 없음, 10 % → 10, 4 % → 5
+        let mut last = None;
+        let mut seen = Vec::new();
+        for pct in [25.0, 21.0, 20.0, 19.0, 15.0, 10.0, 9.0, 4.0, 3.0] {
+            let (next, warn) = low_battery_step(last, pct, DISCHARGING, true);
+            last = next;
+            seen.extend(warn);
+        }
+        assert_eq!(seen, vec![20, 10, 5]);
+        // 충전되면 처음으로 돌아가 다시 알린다
+        assert_eq!(
+            low_battery_step(Some(5), 4.0, CHARGING, false),
+            (None, None)
+        );
+        assert_eq!(
+            low_battery_step(None, 18.0, DISCHARGING, true),
+            (Some(20), Some(20))
+        );
+        // 처음 볼 때 이미 7 %면 10 단계만 알리고, 5 %에서 한 번 더
+        assert_eq!(
+            low_battery_step(None, 7.0, DISCHARGING, true),
+            (Some(10), Some(10))
+        );
+        assert_eq!(
+            low_battery_step(Some(10), 5.0, DISCHARGING, true),
+            (Some(5), Some(5))
+        );
+        // 충전 중 오른 뒤에도(방전 중에) 같은 단계는 다시 알리지 않는다
+        assert_eq!(
+            low_battery_step(Some(10), 9.0, DISCHARGING, true),
+            (Some(10), None)
+        );
+        let tr = Translations::from_source("ko", KO);
+        let mut args = FluentArgs::new();
+        args.set("percent", "9");
+        assert!(tr.get_with("power-low-body", &args).contains('9'));
+        assert!(!tr.get("power-low-title").is_empty());
+        let en = Translations::from_source("en", EN);
+        assert!(en.get_with("power-low-critical-body", &args).contains('9'));
+    }
+
+    /// 약하거나 느린 전원에 꽂혀 OnBattery는 거짓인데 배터리는 방전된다(State가 Discharging). 이때도 알리고, 앞서
+    /// 알린 단계를 잊지 않는다
+    #[test]
+    fn low_battery_warns_while_a_weak_charger_still_drains_it() {
+        assert!(!is_charging(DISCHARGING, false));
+        assert!(!is_charging(EMPTY, false));
+        assert!(!is_charging(CHARGING, true));
+        assert!(is_charging(CHARGING, false));
+        assert!(is_charging(FULLY_CHARGED, false));
+        assert!(is_charging(PENDING_CHARGE, false));
+        assert_eq!(
+            low_battery_step(None, 18.0, DISCHARGING, false),
+            (Some(20), Some(20))
+        );
+        assert_eq!(
+            low_battery_step(Some(20), 15.0, DISCHARGING, false),
+            (Some(20), None)
+        );
+        assert_eq!(
+            low_battery_step(Some(20), 9.0, DISCHARGING, false),
+            (Some(10), Some(10))
+        );
+        // 정말 충전되면 처음으로 돌아간다
+        assert_eq!(
+            low_battery_step(Some(10), 9.0, CHARGING, false),
+            (None, None)
         );
     }
 }

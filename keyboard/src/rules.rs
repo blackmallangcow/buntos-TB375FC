@@ -18,6 +18,9 @@ pub struct Rules {
     mode: InputMode,
     /// 키보드가 떠 있다 (칸이 꺼져 숨기를 기다리는 동안도)
     up: bool,
+    /// 키보드로 Enter를 보냈다: 그 칸이 꺼지면(주소 칸에서 페이지로 갔다, 검색했다) 뒤따라 저절로 켜진 칸에 키보드를
+    /// 남기지 않는다
+    submitted: bool,
 }
 
 /// 규칙이 정한 일
@@ -34,6 +37,7 @@ pub enum Decision {
 impl Rules {
     /// 사람이 글 칸을 눌렀다
     pub fn tapped(&mut self) -> Decision {
+        self.submitted = false;
         match self.mode {
             InputMode::Touch => {
                 self.up = true;
@@ -45,12 +49,21 @@ impl Rules {
 
     /// 글 칸이 켜졌거나 꺼졌다 (포커스가 옮겨 갔다). 이것만으로는 뜨지 않는다
     pub fn text_input(&mut self, active: bool) -> Decision {
+        if !active && std::mem::take(&mut self.submitted) && self.up {
+            self.up = false;
+            return Decision::Hide;
+        }
         match (self.up, active) {
             (false, _) => Decision::Stay,
             // 숨으려던 것을 그만둔다
             (true, true) => Decision::Show,
             (true, false) => Decision::HideSoon,
         }
+    }
+
+    /// 화면 키보드로 Enter를 보냈다. 칸이 그대로 켜져 있으면(채팅, 터미널) 키보드도 그대로다
+    pub fn submitted(&mut self) {
+        self.submitted = true;
     }
 
     /// 꺼진 칸이 다시 켜지지 않은 채 기다리는 시간이 지났다
@@ -160,5 +173,21 @@ mod tests {
         assert_eq!(rules.hide_key(), Decision::Hide);
         rules.mode(InputMode::Pointer);
         assert_eq!(rules.mode(InputMode::Touch), Decision::Stay);
+    }
+
+    #[test]
+    fn a_page_opened_with_enter_does_not_keep_the_keyboard_for_its_own_field() {
+        let mut rules = touch();
+        rules.text_input(true);
+        assert_eq!(rules.tapped(), Decision::Show);
+        // 주소 칸에서 Enter: 칸이 꺼지고 새 페이지의 검색 칸이 저절로 켜진다
+        rules.submitted();
+        assert_eq!(rules.text_input(false), Decision::Hide);
+        assert_eq!(rules.text_input(true), Decision::Stay);
+        // 칸을 누르면 뜬다
+        assert_eq!(rules.tapped(), Decision::Show);
+        // 채팅처럼 Enter 뒤에도 칸이 켜져 있으면 그대로다
+        rules.submitted();
+        assert_eq!(rules.text_input(true), Decision::Show);
     }
 }

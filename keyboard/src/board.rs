@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::layout::{self, Action, Command, Page, Script, Shift, Slot};
+use crate::layout::{self, Action, Command, Page, Script, Shift, Slot, Special};
 
 /// Shift를 이 안에 두 번 누르면 Caps Lock이다
 pub const DOUBLE_TAP: Duration = Duration::from_millis(350);
@@ -32,6 +32,10 @@ pub enum Output {
     Return,
     /// 단축 줄의 명령
     Command(Command),
+    /// 단축 줄의 콘솔 키
+    Key(Special),
+    /// Ctrl과 함께 누른 라틴 소문자
+    Ctrl(char),
 }
 
 impl Output {
@@ -44,6 +48,8 @@ impl Output {
             Output::Command(Command::Cut) => "Cut".into(),
             Output::Command(Command::Copy) => "Copy".into(),
             Output::Command(Command::Paste) => "Paste".into(),
+            Output::Key(special) => special.key_name().into(),
+            Output::Ctrl(latin) => format!("Ctrl+{latin}"),
         }
     }
 }
@@ -55,6 +61,8 @@ pub struct Board {
     shift: Shift,
     /// Shift를 한 번 누른 때 (두 번 누르기를 알아본다)
     shift_tapped: Option<Instant>,
+    /// 단축 줄의 ctrl을 눌러 두었다: 다음 글자 하나에 건다
+    ctrl: bool,
 }
 
 impl Board {
@@ -64,6 +72,15 @@ impl Board {
 
     pub fn page(&self) -> Page {
         self.page
+    }
+
+    pub fn ctrl(&self) -> bool {
+        self.ctrl
+    }
+
+    /// 단축 줄에서 ctrl이 사라진다(조합하는 입력기로 바뀌었다): 켜 둔 ctrl을 끈다. 바뀌었으면 true
+    pub fn drop_ctrl(&mut self) -> bool {
+        std::mem::replace(&mut self.ctrl, false)
     }
 
     pub fn shift(&self) -> Shift {
@@ -80,12 +97,13 @@ impl Board {
         std::mem::replace(&mut self.script, script) != script
     }
 
-    /// 키보드가 다시 뜬다: 글자 쪽, Shift 끔
+    /// 키보드가 다시 뜬다: 글자 쪽, Shift와 ctrl 끔
     pub fn reset(&mut self) -> bool {
-        let changed = self.page != Page::Letters || self.shift != Shift::Off;
+        let changed = self.page != Page::Letters || self.shift != Shift::Off || self.ctrl;
         self.page = Page::Letters;
         self.shift = Shift::Off;
         self.shift_tapped = None;
+        self.ctrl = false;
         changed
     }
 
@@ -93,6 +111,15 @@ impl Board {
     /// 없고 부른 쪽이 따로 한다
     pub fn press(&mut self, action: Action, now: Instant) -> Outcome {
         match action {
+            // ctrl을 건 글자는 그 라틴 소문자로 보낸다. Shift는 그대로 둔다. Ctrl을 걸 수 없는 글자(숫자, 기호)는
+            // 보내지 않고 ctrl만 끈다
+            Action::Char(character) if self.ctrl => {
+                self.ctrl = false;
+                Outcome {
+                    output: layout::latin_of(character).map(Output::Ctrl),
+                    redraw: true,
+                }
+            }
             Action::Char(character) => {
                 let release = self.shift == Shift::Once;
                 if release {
@@ -126,6 +153,18 @@ impl Board {
                 output: Some(Output::Command(command)),
                 redraw: false,
             },
+            // 콘솔 키도 글자가 아니므로 Shift, ctrl과 쪽은 그대로다
+            Action::Key(special) => Outcome {
+                output: Some(Output::Key(special)),
+                redraw: false,
+            },
+            Action::Ctrl => {
+                self.ctrl = !self.ctrl;
+                Outcome {
+                    output: None,
+                    redraw: true,
+                }
+            }
             Action::Shift => {
                 self.tap_shift(now);
                 Outcome {
@@ -283,5 +322,47 @@ mod tests {
         assert_eq!(typed(&mut board, Action::Hide, now), None);
         assert!(board.set_script(Script::Hangul));
         assert!(!board.set_script(Script::Hangul));
+        assert_eq!(Output::Key(Special::Escape).key_name(), "Escape");
+        assert_eq!(Output::Key(Special::Left).key_name(), "Left");
+        assert_eq!(Output::Ctrl('c').key_name(), "Ctrl+c");
+    }
+
+    #[test]
+    fn ctrl_is_for_the_next_letter() {
+        let mut board = Board::default();
+        let now = Instant::now();
+        assert_eq!(typed(&mut board, Action::Ctrl, now), None);
+        assert!(board.ctrl());
+        // 콘솔 키는 ctrl을 쓰지 않는다
+        assert_eq!(
+            typed(&mut board, Action::Key(Special::Up), now),
+            Some(Output::Key(Special::Up))
+        );
+        assert!(board.ctrl());
+        assert_eq!(
+            typed(&mut board, Action::Char('c'), now),
+            Some(Output::Ctrl('c'))
+        );
+        assert!(!board.ctrl());
+        assert_eq!(
+            typed(&mut board, Action::Char('c'), now),
+            Some(Output::Char('c'))
+        );
+        // 조합하는 입력기로 바뀌어 단축 줄에서 ctrl이 사라지면 꺼진다
+        typed(&mut board, Action::Ctrl, now);
+        assert!(board.drop_ctrl());
+        assert!(!board.ctrl());
+        assert!(!board.drop_ctrl());
+        // 숫자에는 걸지 않고 끈다
+        typed(&mut board, Action::Ctrl, now);
+        assert_eq!(typed(&mut board, Action::Char('1'), now), None);
+        assert!(!board.ctrl());
+        // 다시 누르면 끈다. 키보드가 다시 뜨면 꺼져 있다
+        typed(&mut board, Action::Ctrl, now);
+        typed(&mut board, Action::Ctrl, now);
+        assert!(!board.ctrl());
+        typed(&mut board, Action::Ctrl, now);
+        assert!(board.reset());
+        assert!(!board.ctrl());
     }
 }

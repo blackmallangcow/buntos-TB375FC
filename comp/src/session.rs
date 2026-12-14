@@ -265,16 +265,21 @@ impl BuntState {
         match event {
             logind::Event::Lock => self.lock_screen("logind asked to lock the session"),
             logind::Event::PrepareForSleep(true) => {
+                self.idle.sleeping = true;
                 if let Some(logind) = &self.session.logind {
                     logind.darken_screen(true);
                 }
                 self.lock_before_sleep();
             }
             logind::Event::PrepareForSleep(false) => {
+                self.idle.sleeping = false;
+                self.idle.resumed_at = Some(Instant::now());
                 if let Some(logind) = &self.session.logind {
                     logind.take_sleep_inhibitor();
                     logind.darken_screen(false);
                 }
+                // 잠자기에서 깨면 쓰지 않을 때 끈 화면도 켠다 (idle.rs)
+                self.idle_wake();
             }
         }
     }

@@ -722,9 +722,23 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
             if state.lid_event(&event) {
                 return;
             }
+            // 쓰지 않을 때 끈 화면을 깨우는 입력은 앱에 보내지 않는다 (idle.rs). 그래도 사람이 한 일이다
+            if state.idle_event(&event) {
+                state.idle_swallowed_human(&event);
+                return;
+            }
             state.process_input_event(event);
             // 키와 단추는 컴포지터가 그리는 것(스크린샷 영역, 막대, 창 자리)도 바꾼다
             state.queue_redraw_all();
+        })
+        .map_err(|err| err.error)?;
+
+    // 쓰지 않을 때 화면을 끄는 시계 (idle.rs)
+    event_loop
+        .handle()
+        .insert_source(Timer::from_duration(crate::idle::TICK), |_, _, state| {
+            state.idle_tick();
+            TimeoutAction::ToDuration(crate::idle::TICK)
         })
         .map_err(|err| err.error)?;
 
@@ -2133,6 +2147,8 @@ impl BuntState {
                 self.lid.present = true;
                 self.lid.closed = closed;
                 self.update_lid();
+                // 덮개를 여닫는 것도 사람이 한 일이다: 쓰지 않을 때 끈 화면을 깨운다
+                self.idle_wake();
             }
             return true;
         }
@@ -2162,6 +2178,434 @@ impl BuntState {
         };
         let name = device.sysname();
         self.lid.internal_devices.iter().any(|known| known == name)
+    }
+
+    /// 사람의 입력을 유휴 시계에 알린다. 쓰지 않을 때 끈 화면을 깨운 입력이면 true: 앱에 보내지 않는다 (idle.rs)
+    fn idle_event(&mut self, event: &InputEvent<LibinputInputBackend>) -> bool {
+        use smithay::backend::input::{
+            ButtonState, KeyState, KeyboardKeyEvent, PointerButtonEvent, TouchEvent,
+        };
+        // 화면을 깨운 손가락의 나머지는 끝까지 버린다: 앱은 시작 없이 움직임이나 뗌만 받으면 안 된다
+        match event {
+            InputEvent::TouchMotion { event } if self.idle.swallowed.contains(&event.slot()) => {
+                return true;
+            }
+            InputEvent::TouchUp { event } if self.idle.swallowed.remove(&event.slot()) => {
+                return true;
+            }
+            InputEvent::TouchCancel { event } if self.idle.swallowed.remove(&event.slot()) => {
+                return true;
+            }
+            _ => {}
+        }
+        // 전원 메뉴를 쓰거나 깨어 있기면 전원 키를 컴포지터가 가진다(sync_power_key). 짧은 누름은 떼는 때에 한다:
+        // 누를 때 하면 길게 누르는지 알 수 없다. 깨어 있기면 잠들지 않고 화면만 끄고(그동안 AI나 내려받기가 Wi-Fi와
+        // 함께 계속 돈다), 아니면 logind처럼 잠든다. 0.8초 누르고 있으면 전원 메뉴(셸)를 띄운다. 놓음은 늘 삼킨다:
+        // 화면을 끈 누름의 놓음을 활동으로 세면 화면을 바로 다시 켰다. 꺼진 화면에서 누르면 다른 키처럼 깨우고, 계속
+        // 누르고 있으면 메뉴도 띄운다
+        if let InputEvent::Keyboard { event } = event
+            && event.key_code().raw().saturating_sub(8) == crate::idle::KEY_POWER
+            && (self.idle.power_menu || self.idle.stay_awake)
+            && self.idle.power_key.is_some()
+        {
+            match event.state() {
+                // 잠들거나 막 깬 때의 누름은 기기를 깨운 누름이다: 깨기만 한다(PrepareForSleep(false)가 화면을 켠다)
+                KeyState::Pressed
+                    if crate::idle::wake_press(
+                        self.idle.sleeping,
+                        self.idle.resumed_at,
+                        Instant::now(),
+                    ) =>
+                {
+                    tracing::info!("power key: the press that woke the device");
+                    self.idle.power_pressed_at = None;
+                    return true;
+                }
+                KeyState::Pressed => {
+                    self.start_power_hold();
+                    if !self.idle.blanked {
+                        self.idle.power_pressed_at = Some(Instant::now());
+                        return true;
+                    }
+                }
+                KeyState::Released => {
+                    if let Some(token) = self.idle.power_hold_timer.take() {
+                        self.loop_handle.remove(token);
+                    }
+                    let menu_shown = std::mem::take(&mut self.idle.power_menu_shown);
+                    let short = self
+                        .idle
+                        .power_pressed_at
+                        .take()
+                        .is_some_and(|at| crate::idle::short_press(at.elapsed(), menu_shown));
+                    if short && !self.idle.blanked {
+                        if self.idle.stay_awake {
+                            tracing::info!("power key: screen off, staying awake");
+                            self.idle_blank();
+                        } else {
+                            tracing::info!("power key: sleep");
+                            self.idle.sleep_requested = true;
+                            crate::logind::suspend();
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
+        // 활동이면 Some(누름인가). 누름만 버린다: 놓음은 눌린 채 남지 않게 보낸다
+        let press = match event {
+            InputEvent::Keyboard { event } => Some(event.state() == KeyState::Pressed),
+            InputEvent::PointerButton { event } => Some(event.state() == ButtonState::Pressed),
+            InputEvent::TouchDown { .. } => Some(true),
+            InputEvent::PointerMotion { .. }
+            | InputEvent::PointerMotionAbsolute { .. }
+            | InputEvent::PointerAxis { .. }
+            | InputEvent::GestureSwipeBegin { .. }
+            | InputEvent::GesturePinchBegin { .. }
+            | InputEvent::GestureHoldBegin { .. }
+            | InputEvent::TouchMotion { .. }
+            | InputEvent::TabletToolAxis { .. }
+            | InputEvent::TabletToolProximity { .. }
+            | InputEvent::TabletToolTip { .. }
+            | InputEvent::TabletToolButton { .. } => Some(false),
+            _ => None,
+        };
+        let Some(press) = press else {
+            return false;
+        };
+        let was_blank = self.idle.blanked;
+        self.idle.last_input = Instant::now();
+        if !was_blank {
+            return false;
+        }
+        self.idle_wake();
+        if !press {
+            return false;
+        }
+        if let InputEvent::TouchDown { event } = event {
+            self.idle.swallowed.insert(event.slot());
+        }
+        // 깨운 키와 단추의 놓음도 앱에 가지 않게 하려면 놓은 쪽까지 거르는 상태가 필요하지만, 놓음만 가는 것은
+        // 앱이 흔히 무시한다. 눌린 것이 남는 쪽이 더 나빠 놓음은 보낸다
+        true
+    }
+
+    /// [`Self::idle_event`]가 앱에 보내지 않은 입력을 agent_guard에 사람의 입력으로 알린다. process_input_event가
+    /// 알리는 것과 같게 한다: 키는 keyboard_kind로 바꾼 코드로 적어야 뒤에 앱으로 가는 놓음이 눌린 키를 지운다
+    fn idle_swallowed_human(&mut self, event: &InputEvent<LibinputInputBackend>) {
+        use smithay::backend::input::{
+            ButtonState, Device as _, Event, KeyState, KeyboardKeyEvent, PointerButtonEvent,
+        };
+        let now = Instant::now();
+        match event {
+            InputEvent::Keyboard { event } => {
+                let code = self.keyboard_kinds.remap(
+                    || event.device().id(),
+                    event
+                        .key_code()
+                        .raw()
+                        .saturating_sub(keyboard_kind::EVDEV_OFFSET),
+                ) + keyboard_kind::EVDEV_OFFSET;
+                let pressed = event.state() == KeyState::Pressed;
+                self.agent_guard.human.key(code, pressed, false, now);
+            }
+            InputEvent::PointerButton { event } => {
+                let pressed = event.state() == ButtonState::Pressed;
+                self.agent_guard
+                    .human
+                    .button(event.button_code(), pressed, now);
+            }
+            InputEvent::TouchDown { .. } => self.agent_guard.human.touch_down(now),
+            InputEvent::TouchMotion { .. }
+            | InputEvent::TouchUp { .. }
+            | InputEvent::TouchCancel { .. } => self.agent_guard.human.pointer(now),
+            _ => {}
+        }
+    }
+
+    /// 시스템 설정의 화면 끄기와 자동 잠자기 시간. 다음 로그인에도 쓴다
+    pub fn set_idle_times(&mut self, blank: u32, sleep: u32) {
+        self.prefs.idle_blank_secs = Some(blank);
+        self.prefs.idle_sleep_secs = Some(sleep);
+        self.prefs.save();
+        tracing::info!("idle: screen off after {blank} s, sleep on battery after {sleep} s");
+        self.idle.last_input = Instant::now();
+        self.publish_idle();
+    }
+
+    /// 지금 쓰는 시간을 시스템 설정에 알린다
+    fn publish_idle(&self) {
+        let secs = |limit: Option<Duration>| {
+            limit.map_or(0, |limit| {
+                u32::try_from(limit.as_secs()).unwrap_or(u32::MAX)
+            })
+        };
+        let blank = std::env::var(crate::idle::ENV).ok();
+        let sleep = std::env::var(crate::idle::SLEEP_ENV).ok();
+        let state = (
+            secs(crate::idle::timeout(
+                self.prefs.idle_blank_secs,
+                blank.as_deref(),
+            )),
+            secs(crate::idle::sleep_timeout(
+                self.prefs.idle_sleep_secs,
+                sleep.as_deref(),
+            )),
+        );
+        if self.dbus.snapshot(|snapshot| snapshot.idle) != state {
+            self.dbus.update(|snapshot| snapshot.idle = state);
+        }
+        // 지난 로그인에서 켠 깨어 있기를 셸과 시스템 설정에 알린다 (prefs.stay_awake)
+        let stay_awake = self.idle.stay_awake;
+        if self.dbus.snapshot(|snapshot| snapshot.stay_awake) != stay_awake {
+            self.dbus
+                .update(|snapshot| snapshot.stay_awake = stay_awake);
+            self.dbus
+                .send(crate::dbus::Command::StayAwakeChanged(stay_awake));
+        }
+        let lock_after = self.prefs.lock_after_blank_secs.unwrap_or(0);
+        if self.dbus.snapshot(|snapshot| snapshot.lock_after) != lock_after {
+            self.dbus
+                .update(|snapshot| snapshot.lock_after = lock_after);
+        }
+    }
+
+    /// 시스템 설정의 화면이 꺼진 뒤 잠그기까지의 초. 다음 로그인에도 쓴다
+    pub fn set_lock_after(&mut self, secs: u32) {
+        self.prefs.lock_after_blank_secs = Some(secs);
+        self.prefs.save();
+        tracing::info!("idle: lock {secs} s after the screen turns off");
+        self.publish_idle();
+    }
+
+    /// 화면이 꺼진 뒤 정한 시간(lock_after_blank_secs, 기본 바로)이 지나도록 꺼져 있으면 잠근다. 그 전에 화면을
+    /// 켜면 잠그지 않는다(idle_wake가 타이머를 지운다). 잠그기 전까지 앱은 꺼진 화면 뒤에서 그대로 돈다
+    fn lock_when_blanked(&mut self) {
+        if let Some(token) = self.idle.lock_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        let delay = match crate::idle::lock_delay(self.prefs.lock_after_blank_secs) {
+            crate::idle::LockDelay::Never => return,
+            crate::idle::LockDelay::Now => {
+                self.lock_screen("the screen turned off");
+                return;
+            }
+            crate::idle::LockDelay::After(delay) => delay,
+        };
+        let token = self
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), |_, _, state| {
+                state.idle.lock_timer = None;
+                if state.idle.blanked {
+                    state.lock_screen("the screen was off for a while");
+                }
+                TimeoutAction::Drop
+            });
+        match token {
+            Ok(token) => self.idle.lock_timer = Some(token),
+            Err(err) => {
+                // 타이머를 못 걸면 잠그지 않은 채 두지 않는다
+                tracing::warn!("failed to time the lock: {}", err.error);
+                self.lock_screen("the screen turned off");
+            }
+        }
+    }
+
+    /// 깨어 있기를 켜거나 끈다. 전원 키를 지금 맞추고, 제어 센터와 시스템 설정에 알린다. 다음 로그인에도 쓴다
+    pub fn set_stay_awake(&mut self, on: bool) {
+        if self.idle.stay_awake == on {
+            return;
+        }
+        self.idle.stay_awake = on;
+        self.prefs.stay_awake = Some(on);
+        self.prefs.save();
+        tracing::info!("stay awake {}", if on { "on" } else { "off" });
+        self.idle.last_input = Instant::now();
+        self.sync_power_key();
+        self.dbus.update(|snapshot| snapshot.stay_awake = on);
+        self.dbus.send(crate::dbus::Command::StayAwakeChanged(on));
+    }
+
+    /// 전원 키를 누른 때부터 길게 누르는지 잰다. 다 차면 셸에 전원 메뉴를 청하고(session.power-menu), 그 누름은
+    /// 떼도 짧은 누름이 아니다(short_press). 셸이 없으면(로그인 화면) 청한 것은 아무도 받지 않는다. 잠긴 화면 위에는
+    /// 셸의 창이 보이지 않아 메뉴를 청하지 않고, 0186처럼 2초 안에 떼면 짧은 누름이다. 메뉴가 없어도 10초 잡으면
+    /// 커널이 끈다(패치 0186)
+    fn start_power_hold(&mut self) {
+        if let Some(token) = self.idle.power_hold_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        self.idle.power_menu_shown = false;
+        if !self.idle.power_menu {
+            return;
+        }
+        let token = self.loop_handle.insert_source(
+            Timer::from_duration(crate::idle::POWER_MENU_HOLD),
+            |_, _, state| {
+                state.idle.power_hold_timer = None;
+                if state.session_lock.is_locked() {
+                    tracing::info!("power key held on the lock screen: no menu");
+                } else {
+                    tracing::info!("power key held: power menu");
+                    state.idle.power_menu_shown = true;
+                    state.dbus.send(crate::dbus::Command::ShortcutActivated(
+                        "session.power-menu",
+                    ));
+                }
+                TimeoutAction::Drop
+            },
+        );
+        match token {
+            Ok(token) => self.idle.power_hold_timer = Some(token),
+            Err(err) => tracing::warn!("failed to time the power key hold: {}", err.error),
+        }
+    }
+
+    /// logind의 전원 키 처리를 지금 필요한 대로 막거나 돌려준다 (Idle::wants_power_key)
+    fn sync_power_key(&mut self) {
+        if !self.idle.wants_power_key() {
+            self.idle.power_key = None;
+        } else if self.idle.power_key.is_none() {
+            self.idle.power_key = crate::logind::block_power_key();
+        }
+        self.sync_press_report();
+    }
+
+    /// 전원 메뉴를 쓰려고 전원 키를 가진 동안만 키가 누름과 뗌을 바로 알리게 한다 (idle.rs의 PressReport). 길게
+    /// 누르기를 재려면 press가 필요하다. 그 밖에는 click으로 두어, 키를 가진 컴포지터가 없을 때도 0186의 거르기가
+    /// 깨운 누름에 다시 잠드는 것을 막는다
+    fn sync_press_report(&mut self) {
+        let want = self.idle.power_menu && self.idle.power_key.is_some();
+        if want != self.idle.press_report.is_some() {
+            self.idle.press_report = want.then(crate::idle::PressReport::press);
+        }
+    }
+
+    /// 시계를 한 번 본다 (idle.rs의 TICK마다)
+    fn idle_tick(&mut self) {
+        self.publish_idle();
+        if !self.backend.session.is_active() {
+            return;
+        }
+        // 처음 한 번 전원 키를 맞춘다: logind가 짧은 누름으로 잠드는 기기면 전원 메뉴를 쓰고, 지난 로그인에서 켠
+        // 깨어 있기도 전원 키를 가진다
+        if !std::mem::replace(&mut self.idle.power_key_synced, true) {
+            self.idle.power_menu = crate::logind::power_key_suspends();
+            self.sync_power_key();
+        }
+        // 화면 끄기·켜기가 키를 따로 가지거나 놓은 것도 맞춘다
+        self.sync_press_report();
+        let now = Instant::now();
+        let env = std::env::var(crate::idle::ENV).ok();
+        let timeout = crate::idle::timeout(self.prefs.idle_blank_secs, env.as_deref());
+        // 깨어 있기는 앱이 막는 것과 같다: 시계를 다시 시작하고 잠들지 않는다
+        let inhibited = self.idle.inhibited() || self.idle.stay_awake;
+        match crate::idle::step(
+            self.idle.last_input,
+            now,
+            timeout,
+            inhibited,
+            self.idle.blanked,
+        ) {
+            crate::idle::Step::Wait => {}
+            crate::idle::Step::Restart => self.idle.last_input = now,
+            crate::idle::Step::Blank => self.idle_blank(),
+        }
+        // 배터리로 쓰는 중 오래 쓰지 않으면 잠든다. 전원 장치는 화면이 꺼진 뒤에만 읽는다
+        if self.idle.blanked && !self.idle.sleep_requested {
+            let env = std::env::var(crate::idle::SLEEP_ENV).ok();
+            let limit = crate::idle::sleep_timeout(self.prefs.idle_sleep_secs, env.as_deref());
+            if crate::idle::should_sleep(
+                self.idle.last_input,
+                now,
+                limit,
+                crate::idle::on_battery(),
+                inhibited,
+                false,
+            ) {
+                tracing::info!("idle: on battery and unused, asking logind to sleep");
+                self.idle.sleep_requested = true;
+                crate::logind::suspend();
+            }
+        }
+    }
+
+    /// 켜진 화면을 모두 끄고, 정한 시간이 지나면 잠근다(lock_when_blanked). 덮개가 끈 화면과 같은 길(set_output_power)이다
+    fn idle_blank(&mut self) {
+        let crtcs: Vec<CrtcId> = self
+            .backend
+            .outputs
+            .iter()
+            .filter(|(_, surface)| !surface.off)
+            .map(|(crtc, _)| *crtc)
+            .collect();
+        if crtcs.is_empty() {
+            return;
+        }
+        tracing::info!("idle: turning {} screen(s) off", crtcs.len());
+        // 꺼진 동안의 전원 키는 화면만 깨운다: logind가 그 누름으로 재우지 않게 막는다 (logind.rs)
+        if let Some(token) = self.idle.power_key_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        if self.idle.power_key.is_none() {
+            self.idle.power_key = crate::logind::block_power_key();
+        }
+        for crtc in crtcs {
+            self.set_output_power(crtc, false);
+        }
+        self.idle.blanked = true;
+        // 화면에 닿아 있던 손가락은 앱에서 거둔다
+        self.cancel_touches();
+        self.lock_when_blanked();
+    }
+
+    /// 쓰지 않을 때 끈 화면을 켠다. 덮개가 닫혀 있으면 내장 화면은 켜지 않는다 (lid.rs가 정한다)
+    pub(crate) fn idle_wake(&mut self) {
+        self.idle.last_input = Instant::now();
+        self.idle.sleep_requested = false;
+        if let Some(token) = self.idle.lock_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        if !std::mem::take(&mut self.idle.blanked) {
+            return;
+        }
+        let lid_closed = self.lid.closed;
+        let crtcs: Vec<CrtcId> = self
+            .backend
+            .outputs
+            .iter()
+            .filter(|(_, surface)| surface.off && !(surface.builtin && lid_closed))
+            .map(|(crtc, _)| *crtc)
+            .collect();
+        tracing::info!("idle: waking {} screen(s)", crtcs.len());
+        for crtc in crtcs {
+            self.set_output_power(crtc, true);
+        }
+        // 깨운 누름이 지난 뒤 전원 키를 logind에 돌려준다: 그 뒤의 누름은 다시 잠자기다
+        if let Some(token) = self.idle.power_key_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        let token = self.loop_handle.insert_source(
+            Timer::from_duration(crate::idle::POWER_KEY_GRACE),
+            |_, _, state| {
+                state.idle.power_key_timer = None;
+                // 깨어 있기면 그대로 가진다
+                state.sync_power_key();
+                TimeoutAction::Drop
+            },
+        );
+        match token {
+            Ok(token) => self.idle.power_key_timer = Some(token),
+            Err(err) => {
+                tracing::warn!("failed to time the power key: {}", err.error);
+                self.idle.power_key = None;
+            }
+        }
+        self.apply_mirrors();
+        self.arrange_outputs();
+        self.refit_windows();
+        self.keep_pointer_on_screens();
+        self.queue_redraw_all();
+        self.publish_outputs();
     }
 
     /// 포인터가 놓인 화면이 복제본이 되어 어느 화면에도 없으면 가장 가까운 화면으로 옮긴다. 두면 다음에 움직일
