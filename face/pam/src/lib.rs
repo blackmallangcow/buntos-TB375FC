@@ -112,9 +112,18 @@ fn is_remote(rhost: Option<&str>, var: impl Fn(&str) -> Option<String>) -> bool 
         .any(|name| var(name).is_some_and(|value| !value.is_empty()))
 }
 
-/// 사람에게 보일 글. 로캘이 한국어면 한국어, 아니면 영어다
+/// 사람에게 보일 글의 언어
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Language {
+    Korean,
+    /// 간체 중국어. 번체(zh_TW, zh_HK, zh_MO)는 번역이 없어 영어다(bunt_i18n의 zh-Hans, zh-Hant와 같다)
+    Chinese,
+    English,
+}
+
+/// 사람에게 보일 글. 로캘이 한국어면 한국어, 간체 중국어면 중국어, 아니면 영어다
 struct Text {
-    korean: bool,
+    language: Language,
 }
 
 impl Text {
@@ -124,12 +133,21 @@ impl Text {
             .find_map(|name| var(name).filter(|value| !value.is_empty()))
             .unwrap_or_default();
         Self {
-            korean: locale.starts_with("ko"),
+            language: language_of(&locale),
         }
     }
 
-    fn pick(&self, korean: &'static str, english: &'static str) -> &'static str {
-        if self.korean { korean } else { english }
+    fn pick(
+        &self,
+        korean: &'static str,
+        chinese: &'static str,
+        english: &'static str,
+    ) -> &'static str {
+        match self.language {
+            Language::Korean => korean,
+            Language::Chinese => chinese,
+            Language::English => english,
+        }
     }
 
     /// 확인 상태(VerifyStatus의 state, detail)에 맞는 글과 그 종류
@@ -137,16 +155,25 @@ impl Text {
         Some(match (state, detail) {
             ("scanning", _) => (
                 PAM_TEXT_INFO,
-                self.pick("얼굴을 확인하는 중입니다…", "Looking for your face…"),
+                self.pick(
+                    "얼굴을 확인하는 중입니다…",
+                    "正在识别面孔…",
+                    "Looking for your face…",
+                ),
             ),
             ("match", _) => (
                 PAM_TEXT_INFO,
-                self.pick("얼굴로 확인했습니다.", "Recognized your face."),
+                self.pick(
+                    "얼굴로 확인했습니다.",
+                    "已识别你的面孔。",
+                    "Recognized your face.",
+                ),
             ),
             ("no-match", _) => (
                 PAM_ERROR_MSG,
                 self.pick(
                     "얼굴이 맞지 않습니다. 암호를 입력하세요.",
+                    "无法识别面孔。请输入密码。",
                     "Your face was not recognized. Enter your password.",
                 ),
             ),
@@ -154,6 +181,7 @@ impl Text {
                 PAM_ERROR_MSG,
                 self.pick(
                     "너무 어둡습니다. 암호를 입력하세요.",
+                    "光线太暗。请输入密码。",
                     "It is too dark. Enter your password.",
                 ),
             ),
@@ -161,6 +189,7 @@ impl Text {
                 PAM_TEXT_INFO,
                 self.pick(
                     "다시 시작한 뒤에는 암호가 필요합니다.",
+                    "重新启动后需要输入密码。",
                     "Your password is required after a restart.",
                 ),
             ),
@@ -168,6 +197,7 @@ impl Text {
                 PAM_TEXT_INFO,
                 self.pick(
                     "한동안 암호를 쓰지 않아 암호가 필요합니다.",
+                    "已有一段时间未使用密码，需要输入密码。",
                     "Your password is required because it has not been used for a while.",
                 ),
             ),
@@ -175,11 +205,24 @@ impl Text {
                 PAM_TEXT_INFO,
                 self.pick(
                     "얼굴 확인에 여러 번 실패해 암호가 필요합니다.",
+                    "面部识别失败次数过多，需要输入密码。",
                     "Your password is required after several failed attempts.",
                 ),
             ),
             _ => return None,
         })
+    }
+}
+
+/// 로캘 이름(ko_KR.UTF-8, zh_CN.UTF-8, zh_TW@stroke)의 언어
+fn language_of(locale: &str) -> Language {
+    let name = locale.split(['.', '@']).next().unwrap_or_default();
+    let (language, region) = name.split_once('_').unwrap_or((name, ""));
+    match (language, region) {
+        ("ko", _) => Language::Korean,
+        ("zh", "TW" | "HK" | "MO") => Language::English,
+        ("zh", _) => Language::Chinese,
+        _ => Language::English,
     }
 }
 
@@ -501,5 +544,21 @@ mod tests {
             "Recognized your face."
         );
         assert_eq!(korean.status("cancelled", ""), None);
+        let chinese =
+            Text::from_env(|name: &str| (name == "LANG").then(|| "zh_CN.UTF-8".to_owned()));
+        assert_eq!(chinese.status("match", "").unwrap().1, "已识别你的面孔。");
+    }
+
+    #[test]
+    fn chinese_means_simplified_chinese() {
+        assert_eq!(language_of("zh_CN.UTF-8"), Language::Chinese);
+        assert_eq!(language_of("zh_SG"), Language::Chinese);
+        assert_eq!(language_of("zh"), Language::Chinese);
+        assert_eq!(language_of("zh_TW.UTF-8"), Language::English);
+        assert_eq!(language_of("zh_HK"), Language::English);
+        assert_eq!(language_of("zh_MO.UTF-8@stroke"), Language::English);
+        assert_eq!(language_of("ko_KR.UTF-8"), Language::Korean);
+        assert_eq!(language_of("en_US.UTF-8"), Language::English);
+        assert_eq!(language_of(""), Language::English);
     }
 }

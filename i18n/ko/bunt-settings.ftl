@@ -79,9 +79,9 @@ datetime-automatic = 자동으로 시간 맞추기
 datetime-automatic-error = 자동 시간 맞추기를 바꾸지 못했습니다: { $error }
 datetime-24h = 24시간제
 
-language-description = 바꾼 언어는 다시 시작하면 적용됩니다
+language-description = 바꾼 언어는 다시 로그인하면 적용됩니다
 language-display = 표시 언어
-language-saved = 다시 시작하면 { $language }(으)로 표시합니다
+language-saved = 다시 로그인하면 { $language }(으)로 표시합니다
 language-error = 언어 설정을 저장하지 못했습니다: { $error }
 
 wifi-description = Wi-Fi를 켜고 연결할 네트워크를 고르면 무선으로 인터넷에 연결합니다.

@@ -53,7 +53,7 @@ if [[ -e "$store" ]]; then
 	awk '
 		/^\[/ { entry = ($0 == "[Desktop Entry]") }
 		entry && /^Name\[/ { next }
-		entry && /^Name=/ { print "Name=Software"; print "Name[ko]=소프트웨어"; next }
+		entry && /^Name=/ { print "Name=Software"; print "Name[ko]=소프트웨어"; print "Name[zh_CN]=软件"; next }
 		{ print }
 	' "$store" >/usr/local/share/applications/org.gnome.Software.desktop
 fi

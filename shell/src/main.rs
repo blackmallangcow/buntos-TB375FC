@@ -86,6 +86,7 @@ const STYLE: &str = concat!(
 const TRANSLATIONS: &Sources = &[
     ("ko", include_str!("../../i18n/ko/bunt-shell.ftl")),
     ("en", include_str!("../../i18n/en/bunt-shell.ftl")),
+    ("zh-Hans", include_str!("../../i18n/zh-Hans/bunt-shell.ftl")),
 ];
 /// GNOME 공용 데스크톱 설정. 시스템 설정 앱이 시계 형식과 밝게·어둡게를 여기에 쓴다
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";

@@ -29,6 +29,10 @@ const STYLE: &str = concat!(
 const TRANSLATIONS: &Sources = &[
     ("ko", include_str!("../../i18n/ko/bunt-packages.ftl")),
     ("en", include_str!("../../i18n/en/bunt-packages.ftl")),
+    (
+        "zh-Hans",
+        include_str!("../../i18n/zh-Hans/bunt-packages.ftl"),
+    ),
 ];
 
 fn main() -> glib::ExitCode {

@@ -64,6 +64,18 @@ const TRANSLATIONS: &Sources = &[
             include_str!("../../i18n/en/bunt-settings-face.ftl"),
         ),
     ),
+    (
+        "zh-Hans",
+        concat!(
+            include_str!("../../i18n/zh-Hans/bunt-settings.ftl"),
+            include_str!("../../i18n/zh-Hans/bunt-settings-users.ftl"),
+            include_str!("../../i18n/zh-Hans/bunt-settings-agent.ftl"),
+            include_str!("../../i18n/zh-Hans/bunt-settings-shortcuts.ftl"),
+            include_str!("../../i18n/zh-Hans/bunt-settings-sound.ftl"),
+            include_str!("../../i18n/zh-Hans/bunt-settings-notifications.ftl"),
+            include_str!("../../i18n/zh-Hans/bunt-settings-face.ftl"),
+        ),
+    ),
 ];
 
 fn main() -> glib::ExitCode {
