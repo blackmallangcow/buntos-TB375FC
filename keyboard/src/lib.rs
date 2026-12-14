@@ -40,6 +40,10 @@ mod tests {
         bunt_i18n::check_same_messages(&[
             ("ko", include_str!("../../i18n/ko/bunt-keyboard.ftl")),
             ("en", include_str!("../../i18n/en/bunt-keyboard.ftl")),
+            (
+                "zh-Hans",
+                include_str!("../../i18n/zh-Hans/bunt-keyboard.ftl"),
+            ),
         ])
         .unwrap();
     }
@@ -51,6 +55,10 @@ mod tests {
         for (language, source) in [
             ("ko", include_str!("../../i18n/ko/bunt-keyboard.ftl")),
             ("en", include_str!("../../i18n/en/bunt-keyboard.ftl")),
+            (
+                "zh-Hans",
+                include_str!("../../i18n/zh-Hans/bunt-keyboard.ftl"),
+            ),
         ] {
             let tr = bunt_i18n::Translations::from_source(language, source);
             for name in [

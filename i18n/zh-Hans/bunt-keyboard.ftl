@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# 屏幕键盘（keyboard/，iPadOS 按键名称）。功能键的无障碍名称；字母键以其字母命名
+keyboard-title = 屏幕键盘
+keyboard-shift = Shift
+keyboard-caps-lock = 大写锁定
+keyboard-delete = 删除
+keyboard-return = 换行
+keyboard-space = 空格
+keyboard-next-keyboard = 下一个键盘
+keyboard-hide = 隐藏键盘
+keyboard-numbers = 数字
+keyboard-symbols = 符号
+keyboard-letters = 字母
+# 快捷栏按钮（与 App 菜单中的名称相同）
+keyboard-cut = 剪切
+keyboard-copy = 拷贝
+keyboard-paste = 粘贴
+keyboard-escape = Esc
+keyboard-tab = Tab
+keyboard-ctrl = Control
+keyboard-left = 左箭头
+keyboard-down = 下箭头
+keyboard-up = 上箭头
+keyboard-right = 右箭头

@@ -59,6 +59,7 @@ use crate::{
 pub(crate) const TRANSLATIONS: &Sources = &[
     ("ko", include_str!("../../i18n/ko/bunt-comp.ftl")),
     ("en", include_str!("../../i18n/en/bunt-comp.ftl")),
+    ("zh-Hans", include_str!("../../i18n/zh-Hans/bunt-comp.ftl")),
 ];
 
 /// 클립보드에 넣는 형식
