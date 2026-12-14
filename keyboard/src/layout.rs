@@ -85,6 +85,35 @@ pub enum Action {
     Turn(Page),
     /// 단축 줄의 명령
     Command(Command),
+    /// 단축 줄의 콘솔 키 (Esc, Tab, 방향키)
+    Key(Special),
+    /// 다음 글자 하나에 Ctrl을 건다
+    Ctrl,
+}
+
+/// 단축 줄의 콘솔 키. 터미널 같은 콘솔 앱에서 쓴다
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Special {
+    Escape,
+    Tab,
+    Left,
+    Down,
+    Up,
+    Right,
+}
+
+impl Special {
+    /// 컴포지터가 받는 이름 (comp/src/osk.rs의 parse_key)
+    pub fn key_name(self) -> &'static str {
+        match self {
+            Special::Escape => "Escape",
+            Special::Tab => "Tab",
+            Special::Left => "Left",
+            Special::Down => "Down",
+            Special::Up => "Up",
+            Special::Right => "Right",
+        }
+    }
 }
 
 /// 기능 키의 접근성 이름 (i18n/<언어>/bunt-keyboard.ftl의 메시지 ID). 글자 키는 그 글자가 이름이다
@@ -103,6 +132,13 @@ pub enum Name {
     Cut,
     Copy,
     Paste,
+    Escape,
+    Tab,
+    Ctrl,
+    Left,
+    Down,
+    Up,
+    Right,
 }
 
 impl Name {
@@ -121,6 +157,13 @@ impl Name {
             Name::Cut => "keyboard-cut",
             Name::Copy => "keyboard-copy",
             Name::Paste => "keyboard-paste",
+            Name::Escape => "keyboard-escape",
+            Name::Tab => "keyboard-tab",
+            Name::Ctrl => "keyboard-ctrl",
+            Name::Left => "keyboard-left",
+            Name::Down => "keyboard-down",
+            Name::Up => "keyboard-up",
+            Name::Right => "keyboard-right",
         }
     }
 }
@@ -260,6 +303,18 @@ pub fn jamo(latin: char) -> Option<char> {
         .map(|(_, jamo)| *jamo)
 }
 
+/// 그 글자 키와 Ctrl을 함께 누를 때의 라틴 소문자 (comp/src/osk.rs는 Ctrl+a~z만 받는다). 두벌식 자모는 그 자리의 라틴
+/// 글자다(ㅊ은 c). 숫자와 기호는 None이다
+pub fn latin_of(character: char) -> Option<char> {
+    if character.is_ascii_alphabetic() {
+        return Some(character.to_ascii_lowercase());
+    }
+    DUBEOLSIK
+        .iter()
+        .find(|(_, jamo)| *jamo == character)
+        .map(|(key, _)| key.to_ascii_lowercase())
+}
+
 /// 글자 쪽의 세 줄 (QWERTY 자리)
 const LETTER_ROWS: [&str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
 /// 숫자 쪽(.?123)의 세 줄
@@ -385,9 +440,9 @@ fn shift_key(shift: Shift) -> Slot {
     Slot::Key(key)
 }
 
-/// 단축 줄: 왼쪽 끝에 오려두기, 복사하기, 붙여넣기. 내놓지 않는 단추와 나머지 자리는 빈 칸이다. 빈 칸은 눌러도 아무 일이
-/// 없다(키 줄과 다르다. view.rs)
-pub fn bar(commands: Commands) -> Vec<Slot> {
+/// 단축 줄: 왼쪽 끝에 오려두기, 복사하기, 붙여넣기, 오른쪽 끝에 콘솔 앱의 키(esc, tab, ctrl, 방향키). 내놓지 않는 단추와
+/// 나머지 자리는 빈 칸이다. 빈 칸은 눌러도 아무 일이 없다(키 줄과 다르다. view.rs). `ctrl`이면 ctrl 키가 켜져 밝다
+pub fn bar(commands: Commands, ctrl: bool) -> Vec<Slot> {
     let button = |offered, command, icon, name| {
         if offered {
             function(Action::Command(command), Face::Icon(icon), name, BAR_BUTTON)
@@ -395,12 +450,30 @@ pub fn bar(commands: Commands) -> Vec<Slot> {
             Slot::Gap(BAR_BUTTON)
         }
     };
-    vec![
+    let text = |action, label: &str, name| {
+        function(action, Face::Text(label.into(), None), name, BAR_BUTTON)
+    };
+    let mut ctrl_key = text(Action::Ctrl, "ctrl", Name::Ctrl);
+    if let Slot::Key(key) = &mut ctrl_key {
+        key.on = ctrl;
+    }
+    let console = [
+        text(Action::Key(Special::Escape), "esc", Name::Escape),
+        text(Action::Key(Special::Tab), "tab", Name::Tab),
+        ctrl_key,
+        text(Action::Key(Special::Left), "←", Name::Left),
+        text(Action::Key(Special::Down), "↓", Name::Down),
+        text(Action::Key(Special::Up), "↑", Name::Up),
+        text(Action::Key(Special::Right), "→", Name::Right),
+    ];
+    let mut slots = vec![
         button(commands.cut, Command::Cut, Icon::Cut, Name::Cut),
         button(commands.copy, Command::Copy, Icon::Copy, Name::Copy),
         button(commands.paste, Command::Paste, Icon::Paste, Name::Paste),
-        Slot::Gap(COLUMNS - 3 * BAR_BUTTON),
-    ]
+        Slot::Gap(COLUMNS - (3 + console.len() as u8) * BAR_BUTTON),
+    ];
+    slots.extend(console);
+    slots
 }
 
 /// 그 쪽의 네 줄. `globe`는 입력 소스를 바꾸는 지구본 키를 둘지(입력 소스가 둘 이상일 때)
@@ -530,12 +603,14 @@ mod tests {
         }
     }
 
-    /// 단축 줄의 단추가 앞에서부터 차례로 놓인 자리 (칸 수) 와 하는 일
+    /// 단축 줄의 명령 단추가 앞에서부터 차례로 놓인 자리 (칸 수) 와 하는 일
     fn bar_buttons(commands: Commands) -> Vec<(u8, Action)> {
         let mut column = 0;
         let mut buttons = Vec::new();
-        for slot in bar(commands) {
-            if let Slot::Key(key) = &slot {
+        for slot in bar(commands, false) {
+            if let Slot::Key(key) = &slot
+                && matches!(key.action, Action::Command(_))
+            {
                 buttons.push((column, key.action));
             }
             column += slot.width();
@@ -567,19 +642,67 @@ mod tests {
             [(BAR_BUTTON, copy), (2 * BAR_BUTTON, paste)]
         );
         for commands in [all, password, terminal] {
-            let width: u32 = bar(commands)
+            let width: u32 = bar(commands, false)
                 .iter()
                 .map(|slot| u32::from(slot.width()))
                 .sum();
             assert_eq!(width, u32::from(COLUMNS));
         }
-        // 그림과 접근성 이름이 있다
-        for slot in bar(all) {
+        // 그림(명령)이나 글자(콘솔 키)와 접근성 이름이 있다
+        for slot in bar(all, false) {
             if let Slot::Key(key) = slot {
                 assert!(key.name.is_some(), "{key:?}");
-                assert!(matches!(key.face, Face::Icon(_)), "{key:?}");
+                if matches!(key.action, Action::Command(_)) {
+                    assert!(matches!(key.face, Face::Icon(_)), "{key:?}");
+                } else {
+                    assert!(matches!(key.face, Face::Text(..)), "{key:?}");
+                }
             }
         }
+    }
+
+    #[test]
+    fn the_console_keys_sit_at_the_right_end_of_the_bar() {
+        let mut column = 0;
+        let mut console = Vec::new();
+        for slot in bar(Commands::default(), false) {
+            column += slot.width();
+            if let Slot::Key(key) = &slot
+                && !matches!(key.action, Action::Command(_))
+            {
+                console.push((column, key.action));
+            }
+        }
+        let special = |special| Action::Key(special);
+        assert_eq!(
+            console,
+            [
+                (COLUMNS - 6 * BAR_BUTTON, special(Special::Escape)),
+                (COLUMNS - 5 * BAR_BUTTON, special(Special::Tab)),
+                (COLUMNS - 4 * BAR_BUTTON, Action::Ctrl),
+                (COLUMNS - 3 * BAR_BUTTON, special(Special::Left)),
+                (COLUMNS - 2 * BAR_BUTTON, special(Special::Down)),
+                (COLUMNS - BAR_BUTTON, special(Special::Up)),
+                (COLUMNS, special(Special::Right)),
+            ]
+        );
+        // 켜진 ctrl은 밝다
+        let ctrl_on = |ctrl| {
+            bar(Commands::default(), ctrl)
+                .iter()
+                .any(|slot| matches!(slot, Slot::Key(key) if key.action == Action::Ctrl && key.on))
+        };
+        assert!(ctrl_on(true));
+        assert!(!ctrl_on(false));
+    }
+
+    #[test]
+    fn ctrl_uses_the_latin_key_of_a_jamo() {
+        assert_eq!(latin_of('ㅊ'), Some('c'));
+        assert_eq!(latin_of('C'), Some('c'));
+        assert_eq!(latin_of('ㅃ'), Some('q'));
+        assert_eq!(latin_of('1'), None);
+        assert_eq!(latin_of('!'), None);
     }
 
     #[test]

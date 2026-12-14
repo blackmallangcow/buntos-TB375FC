@@ -123,14 +123,39 @@ pub enum OskKey {
     Char(char),
     BackSpace,
     Return,
+    /// 단축 줄의 콘솔 키
+    Escape,
+    Tab,
+    Left,
+    Down,
+    Up,
+    Right,
+    /// Ctrl과 함께 누르는 라틴 소문자 (a-z). 터미널의 Ctrl+C·Ctrl+D 같은 것이다. 그 밖의 Ctrl 조합(세션을 끝내는 것
+    /// 같은)은 받지 않는다
+    Ctrl(char),
 }
 
-/// 셸이 보낸 키 이름: 인쇄할 수 있는 ASCII 글자 하나(공백 포함)나 "BackSpace", "Return". 다른 키(Ctrl, 가상 터미널
-/// 전환 등)는 받지 않는다: 화면 키보드에 없는 키이고, 이 길로 세션을 끝내는 키 같은 것을 누르지 못하게 한다
+/// 셸이 보낸 키 이름: 인쇄할 수 있는 ASCII 글자 하나(공백 포함)나 "BackSpace", "Return", 단축 줄의 콘솔 키 "Escape",
+/// "Tab", "Left", "Down", "Up", "Right", 그리고 "Ctrl+a"~"Ctrl+z". 다른 키(Alt, Super, Ctrl과 다른 글자, 가상 터미널
+/// 전환 등)는 받지 않는다: 화면 키보드에 없는 키이고, 이 길로 세션을 끝내는 키(Ctrl+Alt+Backspace) 같은 것을 누르지
+/// 못하게 한다. Ctrl+라틴 소문자는 실제 키보드의 Ctrl 조합과 같은 키를 앱에 보낼 뿐이고 컴포지터 단축키는 보지 않는다
 pub fn parse_key(text: &str) -> Result<OskKey, String> {
     match text {
         "BackSpace" => Ok(OskKey::BackSpace),
         "Return" => Ok(OskKey::Return),
+        "Escape" => Ok(OskKey::Escape),
+        "Tab" => Ok(OskKey::Tab),
+        "Left" => Ok(OskKey::Left),
+        "Down" => Ok(OskKey::Down),
+        "Up" => Ok(OskKey::Up),
+        "Right" => Ok(OskKey::Right),
+        _ if text.starts_with("Ctrl+") => {
+            let mut chars = text["Ctrl+".len()..].chars();
+            match (chars.next(), chars.next()) {
+                (Some(letter), None) if letter.is_ascii_lowercase() => Ok(OskKey::Ctrl(letter)),
+                _ => Err(format!("{text:?} is not a key of the on-screen keyboard")),
+            }
+        }
         _ => {
             let mut chars = text.chars();
             match (chars.next(), chars.next()) {
@@ -239,6 +264,10 @@ impl OskKey {
             OskKey::Char(character) => character,
             OskKey::BackSpace => '\u{8}',
             OskKey::Return => '\r',
+            OskKey::Escape => '\u{1b}',
+            OskKey::Tab => '\t',
+            OskKey::Left | OskKey::Down | OskKey::Up | OskKey::Right => '\u{0}',
+            OskKey::Ctrl(letter) => letter,
         }
     }
 }
@@ -501,6 +530,13 @@ fn resolve(keymap: &xkb::Keymap, layout: u32, key: OskKey) -> Result<Press, char
         OskKey::Char(character) => xkb::utf32_to_keysym(u32::from(character)),
         OskKey::BackSpace => Keysym::BackSpace,
         OskKey::Return => Keysym::Return,
+        OskKey::Escape => Keysym::Escape,
+        OskKey::Tab => Keysym::Tab,
+        OskKey::Left => Keysym::Left,
+        OskKey::Down => Keysym::Down,
+        OskKey::Up => Keysym::Up,
+        OskKey::Right => Keysym::Right,
+        OskKey::Ctrl(letter) => xkb::utf32_to_keysym(u32::from(letter)),
     };
     if let Some(code) = find_key(keymap, layout, keysym, 0) {
         return Ok(Press { code, shift: false });
@@ -521,6 +557,11 @@ fn plan(
     key: OskKey,
 ) -> Result<(Keycode, Option<Keycode>), char> {
     let press = resolve(keymap, layout, key)?;
+    if let OskKey::Ctrl(_) = key {
+        return find_key(keymap, layout, Keysym::Control_L, 0)
+            .map(|ctrl| (press.code, Some(ctrl)))
+            .ok_or(key.character());
+    }
     if !press.shift {
         return Ok((press.code, None));
     }
@@ -937,22 +978,30 @@ mod tests {
     }
 
     /// evdev 키 코드 (linux/input-event-codes.h)
+    const KEY_ESC: u32 = 1;
     const KEY_1: u32 = 2;
     const KEY_2: u32 = 3;
     const KEY_0: u32 = 11;
     const KEY_BACKSPACE: u32 = 14;
+    const KEY_TAB: u32 = 15;
     const KEY_Q: u32 = 16;
     const KEY_P: u32 = 25;
     const KEY_ENTER: u32 = 28;
+    const KEY_LEFTCTRL: u32 = 29;
     const KEY_A: u32 = 30;
     const KEY_APOSTROPHE: u32 = 40;
     const KEY_GRAVE: u32 = 41;
     const KEY_BACKSLASH: u32 = 43;
+    const KEY_C: u32 = 46;
     const KEY_M: u32 = 50;
     const KEY_COMMA: u32 = 51;
     const KEY_DOT: u32 = 52;
     const KEY_SLASH: u32 = 53;
     const KEY_SPACE: u32 = 57;
+    const KEY_UP: u32 = 103;
+    const KEY_LEFT: u32 = 105;
+    const KEY_RIGHT: u32 = 106;
+    const KEY_DOWN: u32 = 108;
 
     fn press(code: u32, shift: bool) -> Press {
         Press {
@@ -962,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    fn only_printable_ascii_backspace_and_return_are_keys() {
+    fn only_printable_ascii_console_keys_and_ctrl_letters_are_keys() {
         assert_eq!(parse_key("q"), Ok(OskKey::Char('q')));
         assert_eq!(parse_key("Q"), Ok(OskKey::Char('Q')));
         assert_eq!(parse_key(" "), Ok(OskKey::Char(' ')));
@@ -979,11 +1028,20 @@ mod tests {
             "\n",
             "\u{7f}",
             "ctrl+c",
-            "Escape",
+            "Ctrl+C",
+            "Ctrl+1",
+            "Ctrl+Alt+Delete",
+            "Ctrl+",
+            "escape",
             "XF86Switch_VT_2",
         ] {
             assert!(parse_key(refused).is_err(), "{refused:?}");
         }
+        // 단축 줄의 콘솔 키와 Ctrl+라틴 소문자
+        assert_eq!(parse_key("Escape"), Ok(OskKey::Escape));
+        assert_eq!(parse_key("Tab"), Ok(OskKey::Tab));
+        assert_eq!(parse_key("Left"), Ok(OskKey::Left));
+        assert_eq!(parse_key("Ctrl+c"), Ok(OskKey::Ctrl('c')));
     }
 
     #[test]
@@ -1054,6 +1112,30 @@ mod tests {
             Ok((code(KEY_BACKSPACE), None))
         );
         assert_eq!(plan(&keymap, 0, OskKey::Char('€')), Err('€'));
+    }
+
+    /// 단축 줄의 콘솔 키는 그 키 하나, Ctrl+글자는 왼쪽 Ctrl과 함께 누른다
+    #[test]
+    fn console_keys_and_ctrl_letters_are_planned() {
+        let Some(keymap) = us_keymap() else {
+            eprintln!("xkeyboard-config is not installed; skipping the console key test");
+            return;
+        };
+        let code = |evdev: u32| Keycode::new(evdev + 8);
+        for (key, evdev) in [
+            (OskKey::Escape, KEY_ESC),
+            (OskKey::Tab, KEY_TAB),
+            (OskKey::Left, KEY_LEFT),
+            (OskKey::Down, KEY_DOWN),
+            (OskKey::Up, KEY_UP),
+            (OskKey::Right, KEY_RIGHT),
+        ] {
+            assert_eq!(plan(&keymap, 0, key), Ok((code(evdev), None)), "{key:?}");
+        }
+        assert_eq!(
+            plan(&keymap, 0, OskKey::Ctrl('c')),
+            Ok((code(KEY_C), Some(code(KEY_LEFTCTRL))))
+        );
     }
 
     /// Shift 키가 없는 배열에서는 Shift 글자를 치지 않는다. 그냥 누르면 다른 글자(q)가 되기 때문이다
