@@ -24,7 +24,12 @@ pub struct Translations {
 impl Translations {
     /// 현재 언어([`current_language`])의 리소스를 쓰고, 없으면 영어를 쓴다.
     pub fn load(sources: &Sources) -> Self {
-        let language = current_language();
+        Self::for_language(sources, &current_language())
+    }
+
+    /// `language`의 리소스를 쓰고, 없으면 영어를 쓴다. 바뀐 곳: 처음 켜기에서 고른 언어로 그 자리에서 글자를
+    /// 바꾸려고 [`Translations::load`]에서 나눴다
+    pub fn for_language(sources: &Sources, language: &str) -> Self {
         let (language, source) = sources
             .iter()
             .find(|(code, _)| *code == language)
@@ -32,6 +37,15 @@ impl Translations {
             .copied()
             .expect("an English Fluent resource");
         Self::from_source(language, source)
+    }
+
+    /// 실제로 읽은 리소스의 언어 코드 (없는 언어를 달라고 했으면 대체 언어)
+    pub fn language(&self) -> String {
+        self.bundle
+            .locales
+            .first()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| FALLBACK.to_owned())
     }
 
     pub fn from_source(language: &str, source: &str) -> Self {
@@ -70,6 +84,41 @@ impl Translations {
     }
 }
 
+/// 고를 수 있는 표시 언어 하나
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Language {
+    /// 번역 폴더 이름(i18n/<code>/)이자 [`Sources`]의 언어 코드
+    pub code: &'static str,
+    /// 세션의 LANG 값. 이미지가 만드는 로캘이어야 한다(image/mkosi.postinst.chroot의 locale.gen)
+    pub locale: &'static str,
+    /// 그 언어로 쓴 언어 이름
+    pub name: &'static str,
+}
+
+/// 처음 켜기와 시스템 설정에서 고를 수 있는 표시 언어. 로그인 화면(bunt-greeter)이 번역을 가진 언어만 둔다.
+/// 계정 만들기 서비스(buntd-setup)도 이 목록에 있는 로캘만 시스템 언어로 받는다.
+///
+/// 첫째 언어는 시스템 언어를 정하지 않았을 때 뜨는 언어다([`language_index`], 로그인 화면 세션 greeter-session,
+/// 사용자 세션 session). 바뀐 곳(2026-12-12 사용자 요청): 처음 켜는 사람이 한국어를 모를 수 있어 English를 맨 앞이자
+/// 기본으로 두고 한국어, 简体中文 차례로 바꿨다. 전에는 한국어가 맨 앞이자 기본이었다
+pub const LANGUAGES: [Language; 3] = [
+    Language {
+        code: "en",
+        locale: "en_US.UTF-8",
+        name: "English",
+    },
+    Language {
+        code: "ko",
+        locale: "ko_KR.UTF-8",
+        name: "한국어",
+    },
+    Language {
+        code: "zh-Hans",
+        locale: "zh_CN.UTF-8",
+        name: "简体中文",
+    },
+];
+
 /// LC_ALL, LC_MESSAGES, LANG 순으로 찾은 로캘의 언어 코드 (예: "ko_KR.UTF-8" → "ko")
 pub fn current_language() -> String {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
@@ -77,11 +126,43 @@ pub fn current_language() -> String {
         .filter_map(|name| std::env::var(name).ok())
         .find(|value| !value.is_empty())
         .unwrap_or_default();
-    language_of(&locale).to_owned()
+    language_code(&locale)
 }
 
-fn language_of(locale: &str) -> &str {
-    locale.split(['_', '.', '@']).next().unwrap_or_default()
+/// 로캘 이름(또는 언어 코드)을 번역 폴더의 언어 코드로 바꾼다. 중국어는 글자체로 나눈다.
+///
+/// 바뀐 곳(2026-12-12, 처음 켜기에 简体中文을 넣음): 전에는 로캘의 앞 조각만 써서 zh_CN이 "zh"가 되어
+/// i18n/zh-Hans/를 찾지 못했다. 간체(zh_CN·zh_SG)는 "zh-Hans", 번체(zh_TW·zh_HK·zh_MO)는 "zh-Hant"다
+pub fn language_code(locale: &str) -> String {
+    let language = locale.split(['_', '.', '@']).next().unwrap_or_default();
+    if language != "zh" && !language.starts_with("zh-") {
+        return language.to_owned();
+    }
+    // 이미 언어 코드(zh-Hans, zh-Hant)면 그대로 둔다
+    if let Some(script) = language.strip_prefix("zh-") {
+        return format!("zh-{script}");
+    }
+    let territory = locale
+        .strip_prefix("zh_")
+        .and_then(|rest| rest.split(['.', '@']).next())
+        .unwrap_or_default();
+    match territory {
+        "TW" | "HK" | "MO" => "zh-Hant".to_owned(),
+        _ => "zh-Hans".to_owned(),
+    }
+}
+
+/// 언어 코드로 [`LANGUAGES`]에서 찾는다
+pub fn language(code: &str) -> Option<&'static Language> {
+    LANGUAGES.iter().find(|language| language.code == code)
+}
+
+/// 언어 코드의 [`LANGUAGES`] 차례. 목록에 없는 언어(정하지 않은 C 로캘 포함)는 첫째(English)다
+pub fn language_index(code: &str) -> usize {
+    LANGUAGES
+        .iter()
+        .position(|language| language.code == code)
+        .unwrap_or(0)
 }
 
 /// 모든 언어의 리소스가 같은 메시지를 가지는지 확인한다. 컴포넌트의 테스트에서 쓴다.
@@ -124,10 +205,75 @@ mod tests {
 
     #[test]
     fn language_comes_from_the_locale_name() {
-        assert_eq!(language_of("ko_KR.UTF-8"), "ko");
-        assert_eq!(language_of("en_US"), "en");
-        assert_eq!(language_of("C.UTF-8"), "C");
-        assert_eq!(language_of(""), "");
+        assert_eq!(language_code("ko_KR.UTF-8"), "ko");
+        assert_eq!(language_code("en_US"), "en");
+        assert_eq!(language_code("C.UTF-8"), "C");
+        assert_eq!(language_code(""), "");
+    }
+
+    #[test]
+    fn chinese_is_split_by_script() {
+        assert_eq!(language_code("zh_CN.UTF-8"), "zh-Hans");
+        assert_eq!(language_code("zh_SG.UTF-8"), "zh-Hans");
+        assert_eq!(language_code("zh"), "zh-Hans");
+        assert_eq!(language_code("zh_TW.UTF-8"), "zh-Hant");
+        assert_eq!(language_code("zh_HK"), "zh-Hant");
+        assert_eq!(language_code("zh_MO.UTF-8@stroke"), "zh-Hant");
+        assert_eq!(language_code("zh-Hans"), "zh-Hans");
+        assert_eq!(language_code("zh-Hant"), "zh-Hant");
+        // 비슷하게 시작하는 다른 언어는 그대로다
+        assert_eq!(language_code("zu_ZA.UTF-8"), "zu");
+    }
+
+    #[test]
+    fn every_listed_language_maps_back_to_its_code() {
+        for language in LANGUAGES {
+            assert_eq!(language_code(language.locale), language.code);
+            assert_eq!(super::language(language.code), Some(&language));
+            assert!(language.locale.ends_with(".UTF-8"), "{}", language.locale);
+        }
+        assert_eq!(super::language("fr"), None);
+    }
+
+    /// 정하지 않은 시스템은 목록의 첫째 언어로 뜨고, 번역이 없는 글도 같은 언어로 물러나야 한 화면에 두 언어가 섞이지 않는다
+    #[test]
+    fn the_first_listed_language_is_english_and_the_fallback() {
+        assert_eq!(LANGUAGES[0].code, FALLBACK);
+        assert_eq!(LANGUAGES[0].locale, "en_US.UTF-8");
+        let codes: Vec<&str> = LANGUAGES.iter().map(|language| language.code).collect();
+        assert_eq!(codes, ["en", "ko", "zh-Hans"]);
+    }
+
+    #[test]
+    fn unknown_languages_pick_the_first_listed_one() {
+        for (index, language) in LANGUAGES.iter().enumerate() {
+            assert_eq!(language_index(language.code), index);
+        }
+        assert_eq!(language_index(&language_code("C.UTF-8")), 0);
+        assert_eq!(language_index(&language_code("")), 0);
+        assert_eq!(language_index(&language_code("fr_FR.UTF-8")), 0);
+        // 번체는 목록의 简体中文이 아니다
+        assert_eq!(language_index(&language_code("zh_TW.UTF-8")), 0);
+        assert_eq!(language_index(&language_code("ko_KR.UTF-8")), 1);
+        assert_eq!(language_index(&language_code("zh_CN.UTF-8")), 2);
+    }
+
+    /// 고를 수 있는 언어의 로캘을 이미지가 만들지 않으면 그 언어를 골라도 C 로캘로 뜬다
+    #[test]
+    fn the_image_generates_every_listed_locale() {
+        let script = include_str!("../../image/mkosi.postinst.chroot");
+        let line = script
+            .lines()
+            .find(|line| line.contains("/etc/locale.gen") && line.starts_with("sed "))
+            .expect("the locale.gen line");
+        for language in LANGUAGES {
+            let pattern = format!("({} UTF-8)", language.locale.replace('.', "\\."));
+            assert!(
+                line.contains(&pattern),
+                "{} is not generated",
+                language.locale
+            );
+        }
     }
 
     #[test]

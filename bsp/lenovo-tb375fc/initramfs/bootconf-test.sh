@@ -84,6 +84,28 @@ put default=roots/a try=roots/b tries=3 pending=0
 bootconf_read "$conf"
 if bootconf_bless roots/a try; then bad "try가 아닌 루트를 올렸다"; else ok "켠 루트가 try가 아니면 올리지 않는다"; fi
 
+# 바뀐 곳(2026-12-12): 한 번 켜 보기(trial=1, buntos-factory try)
+put default=roots/a pending=0
+bootconf_read "$conf"; bootconf_set_trial roots/b; bootconf_write "$conf"
+grep -qx try=roots/b "$conf" && grep -qx tries=1 "$conf" && grep -qx trial=1 "$conf" && grep -qx default=roots/a "$conf" &&
+	ok "set_trial: try 한 번과 trial=1" || bad "set_trial: $(cat "$conf")"
+boot; [ "$r" = "try roots/b" ] && grep -qx trial=1 "$conf" && grep -qx tries=0 "$conf" &&
+	ok "trial도 try처럼 켜고 trial을 남긴다" || bad "trial 켜기: $r $(cat "$conf")"
+bootconf_read "$conf"; bootconf_bless roots/b try && bootconf_write "$conf"
+grep -qx default=roots/a "$conf" && ! grep -q '^try' "$conf" && ! grep -q '^trial' "$conf" && grep -qx pending=0 "$conf" &&
+	ok "trial이 잘 켜지면 default로 올리지 않고 try·trial만 지운다" || bad "trial 올리기: $(cat "$conf")"
+boot; [ "$r" = "default roots/a" ] && ok "그다음 켜기는 원래 default" || bad "trial 뒤: $r"
+put default=roots/a try=roots/b tries=1 trial=1 pending=2
+boot >/dev/null; boot
+[ "$r" = "default roots/a" ] && ! grep -q '^trial' "$conf" && ! grep -q '^try' "$conf" && grep -qx pending=3 "$conf" &&
+	ok "trial이 안 뜨면 try와 함께 trial도 지우고 default를 센다" || bad "trial 실패: $r $(cat "$conf")"
+put default=roots/a try=roots/b tries=1 trial=1 pending=0
+bootconf_read "$conf"; bc_try='' bc_tries=''; bootconf_write "$conf"
+! grep -q '^trial' "$conf" && ok "try를 지운 쪽이 trial을 몰라도 trial이 남지 않는다" || bad "trial이 남았다: $(cat "$conf")"
+put default=roots/a try=roots/b tries=2 trial=0 pending=0
+bootconf_read "$conf"; bootconf_bless roots/b try && bootconf_write "$conf"
+grep -qx default=roots/b "$conf" && ok "trial이 1이 아니면 보통 try처럼 올린다" || bad "trial=0: $(cat "$conf")"
+
 put default=roots/a try=roots/gone tries=3
 boot; [ "$r" = "default roots/a" ] && ok "없는 try는 건너뛴다" || bad "없는 try: $r"
 case $bc_note in *"not a subvolume"*) ok "까닭: $bc_note" ;; *) bad "까닭: $bc_note" ;; esac
@@ -194,6 +216,13 @@ bootok_cases() {
 		ok "try가 잘 켜지면 default로 올린다: $out" || bad "try: $out / $(cat "$b/top/boot.conf")"
 
 	printf 'kind=try\nroot=roots/b\n' >"$b/run/boot-choice"
+	printf 'default=roots/a\ntry=roots/b\ntries=0\ntrial=1\npending=0\n' >"$b/top/boot.conf"
+	out=$(FAKE_FSROOT=/roots/b run)
+	grep -qx default=roots/a "$b/top/boot.conf" && ! grep -q '^tr' "$b/top/boot.conf" &&
+		case $out in *one-time*) true ;; *) false ;; esac &&
+		ok "한 번 켜 보기(trial)는 default로 올리지 않는다: $out" || bad "trial: $out / $(cat "$b/top/boot.conf")"
+
+	printf 'kind=try\nroot=roots/b\n' >"$b/run/boot-choice"
 	printf 'default=roots/a\ntry=roots/b\ntries=1\npending=0\n' >"$b/top/boot.conf"
 	cp "$b/top/boot.conf" "$b/before"
 	if out=$(FAKE_FSROOT=/buntos-full run); then bad "다른 루트인데 성공했다"; else
@@ -299,6 +328,10 @@ tool_cases() {
 	printf 'future=1\n' >>"$conf"
 	out=$(run try roots/b)
 	grep -qx tries=3 "$conf" && grep -qx future=1 "$conf" && ok "횟수를 빼면 3, 모르는 줄은 남긴다" || bad "try 기본: $(cat "$conf")"
+	# 바뀐 곳(2026-12-12): 한 번 켜 보기가 남긴 trial은 보통 try가 지운다
+	printf 'trial=1\n' >>"$conf"
+	out=$(run try roots/b)
+	! grep -q '^trial' "$conf" && grep -qx future=1 "$conf" && ok "보통 try는 trial을 지운다" || bad "trial 남음: $(cat "$conf")"
 	cp "$conf" "$b/before"
 	for bad_try in "buntos-full" "../x" "roots/gone" "plain" "/roots/b" "roots/b 0" "roots/b 10" "roots/b x" "roots/b 2 3" ""; do
 		# shellcheck disable=SC2086 # 인자 여러 개를 낱말로 나눈다

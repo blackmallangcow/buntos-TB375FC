@@ -7,10 +7,11 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `boot/mkimages.sh` | boot·init_boot·vendor_boot·dtbo를 만든다. 헤더 v4, 커널은 LZ4 legacy, vendor_boot의 DTB 영역은 DT 표(`dt_table.py`), dtbo는 빈 오버레이 하나 |
 | `boot/test.sh` | 넷을 만들어 다시 풀고 넣은 것과 바이트를 견준다. 원래 이미지가 있으면 머리 필드도 견준다(`check_images.py`) |
 | `initramfs/` | busybox initramfs. 화면·UART에 셸을 띄우고, 직전 부팅의 pstore 기록을 떠 둔다. 명령줄에 `root=`가 있으면 그 파티션으로 넘어간다(`switch_root`). 못 넘어가면 까닭을 남기고 복구 메뉴(아래 절)를 띄운다. 메뉴가 뜨지 못하면 셸과 USB 가젯(ACM + NCM, 기기 172.16.42.1)으로 남아 nvdata·nvcfg·persist를 읽기 전용으로 붙인다 |
-| `initramfs/test.sh` | 루트 전환을 QEMU virt에서 시험한다. 쪽 4096바이트 GPT 디스크, 넘어가지 못하는 경우 열아홉 가지, boot.conf, `@home` 붙이기(2026-12-12, 경우 이름 `home`), 복구 메뉴(화면을 `buntos-recovery preview`와 픽셀까지 맞대고 키를 넣는다. 2026-12-12부터 스냅숏에 지금 커널의 모듈이 없을 때 "이전 시스템으로 켜기"가 아무것도 바꾸지 않고 멈추는 길도 본다), `--root`를 주면 systemd·가젯·SSH까지 본다. 시험 이미지 설정은 `initramfs/test-image/` |
-| `initramfs/recovery-action-test.sh` | 복구 메뉴의 디스크 일(`recovery-action`)과 `buntos-recovery`의 도구(스냅숏, 슬롯, 파일 꺼내기 서버)를 루프 장치의 진짜 btrfs에서 시험한다. 기기와 QEMU 없이 루트 권한만 있으면 busybox sh와 dash로 돈다. 2026-12-11부터 `buntos-bootimg install`로 구운 뒤 "이전 커널로 켜기"로 되돌리는 길과, "이전 시스템으로 켜기"가 커널도 그 스냅숏에 맞추는 길(맞는 이전 커널이 없으면 멈추는지, 루트를 돌리지 못하면 커널도 되돌리는지)을 본다 |
+| `initramfs/test.sh` | 루트 전환을 QEMU virt에서 시험한다. 쪽 4096바이트 GPT 디스크, 넘어가지 못하는 경우 열아홉 가지, boot.conf, `@home` 붙이기(2026-12-12, 경우 이름 `home`), 복구 메뉴(화면을 `buntos-recovery preview`와 픽셀까지 맞대고 키를 넣는다. 2026-12-12부터 스냅숏에 지금 커널의 모듈이 없을 때 "이전 시스템으로 켜기"가 아무것도 바꾸지 않고 멈추는 길도 본다), 공장 초기화(2026-12-12, 경우 이름 `factory`: 메뉴에서 고르고 전원 키 3초, 끊긴 초기화를 루트로 넘어가지 않고 마저 하기, 메뉴 없이 마저 하기, 꺼진 채 충전에서는 손대지 않기. 다음 부팅에서 새 루트와 맨 위에 남은 것, boot_b를 본다. btrfs-progs 6.12 이상), `--root`를 주면 systemd·가젯·SSH까지 본다. 시험 이미지 설정은 `initramfs/test-image/` |
+| `initramfs/recovery-action-test.sh` | 복구 메뉴의 디스크 일(`recovery-action`)과 `buntos-recovery`의 도구(스냅숏, 슬롯, 파일 꺼내기 서버)를 루프 장치의 진짜 btrfs에서 시험한다. 기기와 QEMU 없이 루트 권한만 있으면 busybox sh와 dash로 돈다. 2026-12-11부터 `buntos-bootimg install`로 구운 뒤 "이전 커널로 켜기"로 되돌리는 길과, "이전 시스템으로 켜기"가 커널도 그 스냅숏에 맞추는 길(맞는 이전 커널이 없으면 멈추는지, 루트를 돌리지 못하면 커널도 되돌리는지)을 본다. 2026-12-12부터 공장 초기화(보임 조건, 출시용·개발용, 부트 이미지 쓰기 실패, 차례마다 끊은 뒤 이어 하기)도 본다 |
 | `initramfs/bootimg-test.sh` | 루트에서 부트 이미지를 굽는 `buntos-bootimg`의 단위 시험(2026-12-11). boot_b를 보통 파일로 두고 root 없이 dash와 busybox sh로 돈다. 다시 읽기가 틀리는 장치와 자리 모자람은 대역(`dd`, `df`)으로 흉내 낸다. 프로필, 꾸러미가 부르는 `kernel-installed`·`kernel-removable`, `apt-guard rollback`이 부르는 `fit-root`도 본다 |
 | `initramfs/home-test.sh` | 홈을 서브볼륨 `@home`으로 옮기는 `buntos-home`(아래 "/home 분리" 절)의 시험(2026-12-12). 루프 장치의 진짜 btrfs에서 root로, 기기의 `/bin/sh`인 dash로 돈다. 거절할 때(로그인한 사용자, /home 아래를 연 프로세스·마운트·서브볼륨, 여유, 꺼진 서비스, `@home`을 모르는 initramfs, 함께 도는 `buntos-home`), 복사 중 바뀜과 실패, 옮긴 내용(도구와 따로 만든 목록: 내용 해시, 확장 속성, 하드 링크, 나노초 시각), `undo`·`finish`·`mount`를 본다 |
+| `initramfs/factory-test.sh` | 공장 초기화를 마련하는 `buntos-factory`(아래 "공장 초기화" 절)의 시험(2026-12-12). 루프 장치의 진짜 btrfs에서 root로, dash로 돈다. 진짜 `btrfs send` 흐름을 받고(해시·크기 틀림, 잘린 흐름, 서브볼륨 둘, 쓸 수 없는 이미지, 옛 판 갈기, 멈춘 receive의 찌꺼기), 꾸러미에 없는 펌웨어만 모으는지, `try`가 한 번만 켜 보게 적는지 본다. `buntos-recovery`가 빌드돼 있으면 끝에 그 맨 위에서 `recovery-action factory`까지 돌린다 |
 | `mkosi.extra/` | 진짜 루트에 넣는 것: 개발용 USB 길(가젯 스크립트, 서비스 셋), 프리셋, apt 보호와 buntOS apt 저장소의 공개 키·원천·고정(아래 절), 파일 시스템 늘리기 설정, UFS를 데스크톱에서 가리는 udev 규칙(`usr/lib/udev/rules.d/90-buntos-tb375fc-hide-ufs.rules`), UFS 부트 LU(프리로더)를 떼어 내는 udev 규칙(`usr/lib/udev/rules.d/60-buntos-tb375fc-ufs-boot-lu.rules`), 부팅 때 드라이버를 올리는 서비스(`buntos-display`, `buntos-gpu`, `buntos-wifi`, `buntos-charge`) |
 | `video/test.sh` | `video-up`을 가짜 sysfs·modprobe·systemctl과 가짜 시계로 시험한다. 덮개를 닫고 켠 깜빡임, 3초 경계, 올리는 도중 꺼짐, 바깥 화면만 켜짐, `--late`에서 화면이 켜진 뒤 올리는지, 모듈이 실패할 때를 본다. 기기와 루트 권한이 필요 없다 |
 | `wifi/test.sh` | `wifi-boot-kick`을 가짜 busybox·modprobe·systemctl·sleep으로 시험한다. 주소가 있을 때 손대지 않는지, 없을 때 내리고 올리는 차례, Bluetooth 서비스의 상태(돌았음·실패·돌지 않음)마다 주소를 넣는 길, 실패를 실패로 끝내는지 본다. 기기와 루트 권한이 필요 없다 |
@@ -187,6 +188,7 @@ pending=0
 - 로그인 화면(greetd)이 뜨고 20초 동안 그대로면 `buntos-boot-check.service`가 `boot-complete.target`을 통과시키고, `buntos-boot-ok.service`가 `try`를 `default`로 올리거나 `pending`을 0으로 되돌린다(systemd의 자동 부팅 평가와 같은 꼴). 지금 `/`가 initramfs가 고른 서브볼륨이 아니면 적지 않는다.
 - `default`도 세 번 이어서 잘 켜지지 않으면(`pending=3`) 복구 메뉴로 간다. LK가 복구 모드(부팅 모드 2)로 켰을 때도 같다.
 - 꺼진 채 충전(부팅 모드 8·9)은 `default`로 켜되 세지 않는다.
+- 바뀐 곳(2026-12-12): `try`와 함께 `trial=1`이 있으면 한 번 켜 보기다. 잘 켜져도 `boot-ok`가 `default`로 올리지 않고 `try`만 지워, 그다음 켜기는 원래 `default`다(`buntos-factory try`가 쓴다, 아래 "공장 초기화" 절). `trial`은 `try`가 있을 때만 쓰이고, `buntos-bootconf try`는 그것을 지운다. `trial`을 모르는 옛 `boot-ok`는 모르는 줄로 두고 `try`를 올리므로 켜 볼 루트에는 이 판의 것이 있어야 한다.
 - 고른 것은 `/run/buntos/boot-choice`(`kind=try|default|charger|recovery|legacy`, `root=`)에 남는다. 바뀐 곳(2026-12-12): 홈을 붙였는지(`home=@home|none`, 아래 절)도 남는다. `boot.conf`가 이상하면(`default`가 서브볼륨이 아님, 이상한 글자, `..`) 믿지 않고 명령줄로 켠다. 모르는 줄은 남겨 쓴다.
 - 읽고 쓰는 코드는 initramfs와 루트가 함께 쓰는 `mkosi.extra/usr/lib/buntos/bootconf.sh` 하나다. 쓰기는 새 파일에 쓰고 디스크에 내린 뒤 이름을 바꾼다.
 - 루트에서 만들고 고치는 도구는 `buntos-bootconf`다(2026-12-10). `status`는 boot.conf와 이번 시동이 고른 것, `init`은 boot.conf가 없을 때 지금 `/`의 서브볼륨을 `default`로 만든다(손으로 옮겨 온 지금 기기용. 새 설치는 설치기가 만든다). `try <서브볼륨> [횟수]`는 새 루트를 1~9번(기본 3) 먼저 켜 보게 하고, `cancel`은 그것을 지운다. `init`은 initramfs가 `boot-choice`를 남기지 않거나(boot.conf를 읽지 못하는 부트 이미지) `buntos-boot-check`·`buntos-boot-ok.service`가 켜져 있지 않으면 만들지 않는다. 그러면 켜기마다 실패로 세어 넷째 켜기에서 복구 메뉴가 뜨기 때문이다.
@@ -235,7 +237,7 @@ buntos-home undo     # finish 전에만. 그 뒤로 @home이 바뀌지 않았으
 | 이전 커널로 켜기 | 루트의 `/var/lib/buntos/boot/prev.img`(이전 부트 이미지)를 지금 슬롯의 boot에 쓰고, 다시 읽어 해시를 맞댄다. 다르면 원래 것을 되써 둔다. `prev.img`는 루트에서 `buntos-bootimg install`로 구울 때 생긴다(아래) |
 | 파일 꺼내기 | 루트를 읽기 전용으로 붙이고 USB 네트워크에 홈 폴더를 보인다. 맥 브라우저로 `http://172.16.42.1`을 연다. 폴더는 tar로 받는다 |
 | 안드로이드로 돌아가기 | misc에서 슬롯 a를 활성으로 하고 다시 켠다(fastboot `--set-active=a`와 같은 값) |
-| 공장 초기화 | 전원 키를 3초 잡아야 한다. 새 배치(`images/`)가 있는 기기에서만 된다. 지금 기기에서는 까닭을 보이고 아무것도 하지 않는다 |
+| 공장 초기화 | 전원 키를 3초 잡아야 한다. 바뀐 곳(2026-12-12): 맨 위에 `images/<판>`과 `firmware/`가 있고 확인이 맞을 때만 보인다. 시스템을 그 판으로 되돌리고 사용자 것을 모두 지운다(아래 "공장 초기화" 절). 처음에는 `images/`가 없어 까닭을 보이고 아무것도 하지 않았다 |
 | 터미널 (개발자용) | USB 직렬(ttyGS0)에 root 셸을 연다. 메뉴로 돌아가면 닫는다 |
 
 - 디스크 일은 `mkosi.extra/usr/libexec/buntos/recovery-action`(busybox sh)이 한다. 실패 화면은 디스크를 바꾸기 전에 멈췄을 때만 "아무것도 바꾸지 않았습니다"라고 쓴다.
@@ -249,6 +251,54 @@ buntos-home undo     # finish 전에만. 그 뒤로 @home이 바뀌지 않았으
 ```bash
 sudo bsp/lenovo-tb375fc/initramfs/recovery-action-test.sh
 limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initramfs/test.sh --only recovery'
+```
+
+### 공장 초기화(`images/`, `buntos-factory`)
+
+2026-12-12부터(설치기·복구 설계안 4.1b절) 복구 메뉴의 공장 초기화가 시스템을 btrfs 맨 위의 `images/<판>`(마지막으로 넣은 판)으로 되돌리고, 사용자 것은 모두 지운다.
+
+```
+<btrfs 맨 위>
+├── boot.conf
+├── images/<판>/      읽기 전용 서브볼륨. 받은 그대로의 루트이고, 그 판의 커널 꾸러미가 부트 이미지를
+│                     /usr/lib/buntos/boot/<커널 판>/boot-dev.img·boot-release.img에, 판 정보를 /usr/lib/buntos/image.info에 둔다
+├── firmware/         files/(새 루트의 /usr/lib/firmware에 넣을 것)과 SHA256SUMS. 기기에서 뽑은 레노버·MediaTek 파일
+├── roots/<판>-<시각>/ 공장 초기화가 만든 루트
+└── @home/
+```
+
+- 하는 일(`recovery-action factory`): `images/<판>`의 쓰기 가능한 스냅숏을 `roots/<판>-<시각>`으로 만들어 `firmware/files`를 넣고(개발용 프로필이면 root의 SSH 공개 키도. 바뀐 곳(2026-12-12): 이미지에 `/home`이 없으면 `@home`을 붙일 자리도 만든다. `try`도 같다), `boot.conf`의 `default`로 한다. 맨 위에서 `boot.conf`, `images/`의 그 판, `firmware/`, 새 루트 밖의 것(옛 루트, apt-guard 스냅숏, 옛 사본, `@home`)을 모두 지우고 빈 `@home`을 만든 뒤 FITRIM을 한다. 부트 이미지는 켜진 프로필의 그 판 것으로 맞춘다(같으면 쓰지 않는다. 다시 읽어 다르면 원래 것을 되쓰고, 그때는 새 루트에 옮겨 둔 지금 커널의 모듈로 켜진다).
+- 끊겨도 이어 한다: 차례마다 맨 위의 `factory.pending`·`factory.kernel`에 적어 두고, initramfs가 그것을 보면 루트로 넘어가지 않고 복구 메뉴에서 묻지 않고 같은 이름으로 마저 한다(메뉴를 못 띄우면 `recovery-action factory`를 바로 부른다).
+- 보이는 조건: 읽기 전용이고, `image.info`의 `kernel=` 판의 모듈과 켜진 프로필의 부트 이미지가 있는 판, 그리고 `firmware/`의 파일이 `SHA256SUMS`와 같을 때. 옛 루트를 지우면 펌웨어를 되찾을 곳이 없어 지우기 전에도 다시 본다.
+- 잃는 것: 이미지에 없고 손으로 넣은 것(DisplayLink, `/usr/local/bin` 도구, Wi-Fi SSH 서비스 따위)은 초기화 뒤에 없다. 처음 켜면 계정 만들기 화면이 뜨고 Wi-Fi는 다시 잡아야 한다. SSH 호스트 키도 새로 생긴다.
+
+맨 위를 마련하는 루트 도구는 `buntos-factory`다(root).
+
+```
+buntos-factory status                  # images/의 판과 확인, firmware/의 확인, 공장 초기화와 try가 되는지
+buntos-factory receive <sha256> <바이트> # 표준 입력의 btrfs send 흐름을 받는다(맞으면 images/<판>, 다른 판은 지운다)
+buntos-factory firmware                # /usr/lib/firmware에서 어느 꾸러미도 갖지 않은 파일을 firmware/로 모은다
+buntos-factory try                     # images/<판>을 roots/<판>-try로 떠서 다음 켜기 한 번만 켜 본다(trial=1)
+```
+
+- `receive`는 `images/.incoming`에 `btrfs receive --chroot`로 받고, 다 받은 뒤 해시와 크기, 서브볼륨이 하나인지, 위의 조건(두 프로필의 부트 이미지와 `modules.dep`까지)을 본다. 하나라도 틀리면 받은 것을 지우고 있던 판은 그대로 둔다. 받은 읽기 전용 서브볼륨은 다른 디렉터리로 옮길 수 없어(그 안의 `..`를 고쳐야 한다) `images/`에 읽기 전용 스냅숏을 떠서 이름을 바꾼다. 흐름 크기의 1.2배보다 여유가 적으면 읽기 전에 멈춘다.
+- `firmware`는 `dpkg-query`의 설치 파일 목록(옛 `/lib/firmware` 경로도 같이 본다)에 없는 파일만 reflink로 복사하고, 원본에서 센 해시로 복사본을 맞댄 뒤 바꿔 넣는다. 꾸러미의 파일과 같은 경로의 손으로 넣은 파일은 꾸러미 것으로 보아 옮기지 않는다. 역빗금이나 줄바꿈이 든 이름은 받지 않는다(복구 쪽 busybox가 목록을 읽어야 한다).
+- `try`는 부트 이미지를 바꾸지 않으므로 그 판의 커널이 지금 켜진 커널과 같아야 하고, 그 판의 `bootconf.sh`가 `trial`을 알아야 한다. 켜 본 루트가 뜨든 안 뜨든 그다음 켜기는 지금 루트다. 다시 `try`하면 지난 try 루트를(처음 켤 때 생긴 `/swap` 서브볼륨까지) 지우고 새로 뜬다.
+
+이미지는 빌드 VM에서 `tools/image/factory-image.sh`로 만든다. mkosi의 루트 파티션을 작업 사본으로 떠서 맨 위 스냅숏에 커널 꾸러미(`buntos-tb375fc-kernel-<n>`)를 `dpkg --root`로 더 깔고(지금 이미지의 `linux-image-7.2.12-tb375fc`는 판 이름에 빌드 번호가 없어 개발 부트 이미지와 모듈 판이 맞지 않는다), `image.info`를 적어 읽기 전용으로 바꾼 뒤 `btrfs send` 흐름을 zstd로 줄여 `.handoff/factory-image/<날짜>-<커밋>/`에 둔다. `SHA256SUMS`와 크기는 푼 흐름의 것이고 `receive.txt`에 넣는 명령이 있다.
+
+```bash
+# 빌드 VM(이미지와 커널 꾸러미를 빌드한 뒤)
+sudo tools/image/factory-image.sh --kernel ~/buntos-build/tb375fc/kernel-deb/buntos-tb375fc-kernel-<n>_<판>_arm64.deb
+# 맥에서(zstd가 없으면 brew install zstd). 해시와 크기는 receive.txt에 있다
+zstd -dc root-<판>.btrfs.zst | ssh root@172.16.42.1 buntos-factory receive <sha256> <바이트>
+ssh root@172.16.42.1 buntos-factory firmware
+```
+
+```bash
+sudo bsp/lenovo-tb375fc/initramfs/factory-test.sh
+sudo tools/image/factory-image-test.sh
+sudo bsp/lenovo-tb375fc/initramfs/recovery-action-test.sh
 ```
 
 ### 루트에서 부트 이미지 굽기(`buntos-bootimg`)

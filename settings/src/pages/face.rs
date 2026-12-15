@@ -11,6 +11,9 @@
 //! 얼굴 확인 서비스(buntos-faced, 시스템 버스의 org.buntos.Face1)가 카메라와 얼굴 정보를 쥐고 이 페이지는
 //! 묻기만 한다. 얼굴 사진은 보이지 않는다: 등록하는 동안 원 안의 사람 모양 그림이 서비스가 알린 고개
 //! 방향을 따라 움직인다.
+//!
+//! 바뀐 곳: 처음 켜기의 얼굴 카드(first_run_face.rs)가 이 묶음을 화면에 붙이지 않고 만들어 상태([`FaceState`])를
+//! 듣고 등록 시트를 연다. 그래서 등록 흐름(암호 확인 포함)이 한 곳에만 있다
 
 use std::{
     cell::{Cell, RefCell},
@@ -103,6 +106,18 @@ fn date_text(tr: &Translations, created: i64) -> String {
     tr.get_with("face-date", &args)
 }
 
+/// 상태를 듣는 처리기 ([`FaceSection::on_state`])
+type StateWatch = Box<dyn Fn(FaceState)>;
+
+/// 서비스와 이 사용자의 등록 상태 (처음 켜기의 얼굴 카드가 듣는다)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaceState {
+    /// 서비스에 닿지 못했거나 카메라·엔진이 없다
+    Unavailable,
+    NotEnrolled,
+    Enrolled,
+}
+
 pub struct FaceSection {
     context: Rc<Context>,
     proxy: RefCell<Option<gio::DBusProxy>>,
@@ -127,6 +142,8 @@ pub struct FaceSection {
     syncing: Cell<bool>,
     enroll: RefCell<Option<Rc<EnrollSheet>>>,
     test: RefCell<Option<Rc<TestSheet>>>,
+    /// 상태를 다시 읽을 때마다 부르는 처리기 ([`FaceSection::on_state`])
+    watch: RefCell<Option<StateWatch>>,
 }
 
 /// 로그인 암호 묶음 아래에 얼굴 인식 묶음을 만든다. 돌려준 값은 페이지가 붙든다
@@ -227,6 +244,7 @@ pub fn build(context: &Rc<Context>, column: &gtk::Box) -> Rc<FaceSection> {
         syncing: Cell::new(false),
         enroll: RefCell::default(),
         test: RefCell::default(),
+        watch: RefCell::default(),
     });
     for (switch, purpose) in [
         (&section.unlock, "unlock"),
@@ -331,6 +349,17 @@ fn status_row() -> (gtk::ListBoxRow, gtk::Label, gtk::Label) {
 impl FaceSection {
     fn tr(&self) -> &Translations {
         &self.context.tr
+    }
+
+    /// 상태를 다시 읽을 때마다(처음, 시트를 닫은 뒤, 서비스가 다시 뜬 뒤) `watch`를 부른다
+    pub fn on_state(&self, watch: impl Fn(FaceState) + 'static) {
+        self.watch.replace(Some(Box::new(watch)));
+    }
+
+    fn report(&self, state: FaceState) {
+        if let Some(watch) = self.watch.borrow().as_ref() {
+            watch(state);
+        }
     }
 
     fn connect(self: &Rc<Self>) {
@@ -478,6 +507,7 @@ impl FaceSection {
         self.status.set_visible(true);
         self.count.set_text("");
         self.show_rows(false, false);
+        self.report(FaceState::Unavailable);
     }
 
     /// 등록 상태를 줄과 스위치에 보인다
@@ -515,6 +545,11 @@ impl FaceSection {
             switch.set_state(on);
         }
         self.syncing.set(false);
+        self.report(if enrollment.enrolled {
+            FaceState::Enrolled
+        } else {
+            FaceState::NotEnrolled
+        });
     }
 
     /// 등록했으면 칸을, 아니면 등록 줄을 보인다
@@ -645,7 +680,7 @@ impl FaceSection {
         }
     }
 
-    fn open_enroll(self: &Rc<Self>, alternate: bool) {
+    pub(crate) fn open_enroll(self: &Rc<Self>, alternate: bool) {
         let slot = if alternate {
             self.enrollment.borrow().extras().len() + 1
         } else {
@@ -931,7 +966,7 @@ fn page_box() -> gtk::Box {
         .build()
 }
 
-fn buttons_row() -> gtk::Box {
+pub(crate) fn buttons_row() -> gtk::Box {
     gtk::Box::builder()
         .spacing(8)
         .halign(gtk::Align::End)
@@ -939,7 +974,7 @@ fn buttons_row() -> gtk::Box {
         .build()
 }
 
-fn centered_label(class: &str, text: &str) -> gtk::Label {
+pub(crate) fn centered_label(class: &str, text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
         .wrap(true)
@@ -950,7 +985,7 @@ fn centered_label(class: &str, text: &str) -> gtk::Label {
         .build()
 }
 
-fn centered_glyph(size: i32) -> FaceGlyph {
+pub(crate) fn centered_glyph(size: i32) -> FaceGlyph {
     let glyph = FaceGlyph::new(size);
     glyph.set_halign(gtk::Align::Center);
     glyph

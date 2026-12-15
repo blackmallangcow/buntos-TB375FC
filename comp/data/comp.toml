@@ -93,8 +93,9 @@ shell = ["bunt-shell"]
 # buntOS만 준다
 input-method = ["env", "XDG_CURRENT_DESKTOP=buntOS", "fcitx5"]
 # 그 밖에 셸 다음에 실행할 프로그램. 에이전트 데몬은 사용자가 허용한 AI가 있으면 접근성을 켜고
-# 끝난다. Chromium·Electron 앱은 뜰 때만 접근성이 켜졌는지 보므로 앱이 뜨기 전에 켠다
-startup = [["buntd-agent", "--prepare-session"]]
+# 끝난다. Chromium·Electron 앱은 뜰 때만 접근성이 켜졌는지 보므로 앱이 뜨기 전에 켠다.
+# 바뀐 곳: first-run은 처음 켜기에서 만든 계정의 첫 로그인 때만 얼굴 인식 카드를 띄우고, 그 밖에는 바로 끝난다
+startup = [["buntd-agent", "--prepare-session"], ["/usr/libexec/buntos/first-run"]]
 # Alt+Enter로 여는 터미널
 terminal = ["foot"]
 # 잠금 화면. ⌃⌘Q, 로고 메뉴의 화면 잠금, loginctl lock-session, 잠자기 직전에 컴포지터가 먼저 화면을

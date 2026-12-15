@@ -9,6 +9,8 @@ face-footnote = 绝不会保存面部照片。只有从你的面孔提取的特�
 face-not-enrolled = 尚未设置面孔
 face-not-enrolled-description = 设置面孔后，看着相机即可解锁屏幕。
 face-enroll = 设置面孔…
+# 首次开机的面部识别卡片（first_run_face.rs）中不设置即结束
+face-first-run-later = 以后设置
 face-base = 主要外貌
 face-extra = 替用外貌 { $index }
 face-date = { $month }月{ $day }日
