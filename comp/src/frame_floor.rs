@@ -21,6 +21,9 @@
 //!
 //! 최소 클럭 파일을 이 사용자가 쓸 수 없으면(기기 BSP의 udev 규칙이 연다) 아무것도 하지 않는다. x86 PC의 GPU는
 //! devfreq가 없어 해당하지 않는다. 판단([`FrameFloor`])은 파일을 읽고 쓰지 않아 모형으로 시험한다.
+//!
+//! power-profiles-daemon이 저전력 모드(power-saver)면 클럭을 올리지 않고 걸어 둔 최소 클럭도 푼다: 그 모드에서는
+//! 부드러움보다 배터리가 먼저다 (power_saver.rs).
 
 use std::{
     collections::VecDeque,
@@ -29,6 +32,8 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+
+use crate::power_saver::PowerSaver;
 
 /// 프레임 수를 재는 창
 const WINDOW: Duration = Duration::from_millis(100);
@@ -482,6 +487,10 @@ pub struct GpuFloor {
     last_frame: Option<Instant>,
     /// 최소 클럭을 쓰지 못했다. 다시 쓰려 하지 않는다
     broken: bool,
+    /// power-profiles-daemon의 저전력 모드
+    saver: PowerSaver,
+    /// 저전력 모드라 클럭을 올리지 않는 중이다
+    paused: bool,
 }
 
 impl GpuFloor {
@@ -499,6 +508,8 @@ impl GpuFloor {
             devfreq,
             last_frame: None,
             broken: false,
+            saver: PowerSaver::start(),
+            paused: false,
         })
     }
 
@@ -511,6 +522,20 @@ impl GpuFloor {
     /// ([`Self::idle`])
     pub fn frame(&mut self, key: u64, refresh: Duration, now: Instant, interactive: bool) -> bool {
         if self.broken {
+            return false;
+        }
+        let saver = self.saver.on();
+        if saver != self.paused {
+            tracing::info!(
+                "frame floor {} (power saver)",
+                if saver { "paused" } else { "resumed" }
+            );
+            if saver {
+                self.release(now);
+            }
+            self.paused = saver;
+        }
+        if self.paused {
             return false;
         }
         self.last_frame = Some(now);
