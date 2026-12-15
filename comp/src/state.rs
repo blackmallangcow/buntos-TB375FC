@@ -371,7 +371,7 @@ impl BuntState {
 
         // 화면 잠금(ext-session-lock)과 세션(셸, 로그아웃, logind)
         let session_lock = SessionLock::new(&dh);
-        let session = Session::new(&loop_handle, &config)?;
+        let session = Session::new(&loop_handle)?;
         // 입력 모드: 장치가 붙기 전에는 comp.toml의 덮어쓰기만 본다
         let input_devices = crate::input_mode::InputDevices::start(config.input.mode, &dbus);
         // 셸의 화면 키보드(bunt_osk_v1): 컴포지터가 셸로 띄운 클라이언트만 본다 (osk.rs)
