@@ -105,21 +105,19 @@ impl ShellRestarts {
 impl Session {
     pub fn new(
         loop_handle: &LoopHandle<'static, BuntState>,
-        config: &Config,
+        _config: &Config,
     ) -> Result<Self, Box<dyn Error>> {
-        let logind = if config.session.lock.is_empty() {
-            None
-        } else {
-            let (events, receiver) = channel::channel();
-            loop_handle
-                .insert_source(receiver, |event, _, state| {
-                    if let channel::Event::Msg(event) = event {
-                        state.logind_event(event);
-                    }
-                })
-                .map_err(|err| err.error)?;
-            Some(Logind::start(events))
-        };
+        // 잠금 화면이 없어도(로그인 화면) 잠자기 신호는 듣는다: 깬 뒤 쓰지 않을 때 끈 화면을 켜는 일은 잠금과 따로다.
+        // 잠금이 없으면 lock_before_sleep이 잠그지 않고 잠자기 지연을 바로 놓는다
+        let (events, receiver) = channel::channel();
+        loop_handle
+            .insert_source(receiver, |event, _, state| {
+                if let channel::Event::Msg(event) = event {
+                    state.logind_event(event);
+                }
+            })
+            .map_err(|err| err.error)?;
+        let logind = Some(Logind::start(events));
         Ok(Self {
             shell: None,
             logging_out: None,
