@@ -59,6 +59,18 @@ impl PowerSaver {
     pub fn on(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }
+
+    /// 버스 없이 정한 값으로 (시험)
+    #[cfg(test)]
+    pub fn fixed(on: bool) -> Self {
+        Self(Arc::new(AtomicBool::new(on)))
+    }
+
+    /// 저전력 모드를 바꾼다 (시험)
+    #[cfg(test)]
+    pub fn set(&self, on: bool) {
+        self.0.store(on, Ordering::Relaxed);
+    }
 }
 
 /// 지금 프로필. ppd가 답하지 않으면 None
@@ -102,8 +114,7 @@ fn run(on: Arc<AtomicBool>) {
             }
         }
     };
-    refresh();
-
+    // 구독을 먼저 걸고 지금 값을 읽는다. 읽은 뒤에 걸면 그 사이에 바뀐 프로필을 다음 변경까지 놓친다
     // ppd가 다시 뜨면 지금 값을 읽는다
     let owner = MatchRule::builder()
         .msg_type(MessageType::Signal)
@@ -113,6 +124,17 @@ fn run(on: Arc<AtomicBool>) {
         .and_then(|b| b.arg(0, name))
         .map(|b| b.build())
         .and_then(|rule| blocking::MessageIterator::for_match_rule(rule, &connection, None));
+    let changed = MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .sender(name)
+        .and_then(|b| b.path(path))
+        .and_then(|b| b.interface("org.freedesktop.DBus.Properties"))
+        .and_then(|b| b.member("PropertiesChanged"))
+        .and_then(|b| b.arg(0, iface))
+        .map(|b| b.build())
+        .and_then(|rule| blocking::MessageIterator::for_match_rule(rule, &connection, None));
+    refresh();
+
     match owner {
         Ok(messages) => {
             let refresh = refresh.clone();
@@ -129,16 +151,6 @@ fn run(on: Arc<AtomicBool>) {
         }
         Err(err) => tracing::warn!("cannot follow {name} restarting: {err}"),
     }
-
-    let changed = MatchRule::builder()
-        .msg_type(MessageType::Signal)
-        .sender(name)
-        .and_then(|b| b.path(path))
-        .and_then(|b| b.interface("org.freedesktop.DBus.Properties"))
-        .and_then(|b| b.member("PropertiesChanged"))
-        .and_then(|b| b.arg(0, iface))
-        .map(|b| b.build())
-        .and_then(|rule| blocking::MessageIterator::for_match_rule(rule, &connection, None));
     match changed {
         Ok(messages) => {
             for _ in messages.flatten() {
