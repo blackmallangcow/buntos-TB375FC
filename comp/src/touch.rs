@@ -65,6 +65,12 @@ const SWIPE_VELOCITY: f64 = 0.5;
 /// (UILongPressGestureRecognizer의 기본 minimumPressDuration 0.5초)
 const REST_LIMIT_MS: u32 = 500;
 
+/// 뒤로·앞으로 스와이프가 시작하는 왼쪽·오른쪽 가장자리 띠 (논리 픽셀). 아래 띠와 같다
+const SIDE_BAND: f64 = 20.0;
+/// 왼쪽·오른쪽 가장자리에서 이만큼 안쪽으로 밀면 뒤로·앞으로 간다. 막대 꺼내기보다 길게 둔다: 가장자리 가까이에서
+/// 시작한 가로 스크롤이 뒤로 가지 않게
+const BACK_DISTANCE: f64 = 80.0;
+
 /// 기기에 붙은 화면의 커넥터 이름 앞부분 (udev.rs가 `<커넥터 종류>-<번호>`로 이름 짓는다)
 const BUILTIN_CONNECTORS: [&str; 3] = ["eDP-", "DSI-", "LVDS-"];
 
@@ -113,6 +119,77 @@ pub struct EdgeSwipe {
     started_at: u32,
     /// 문턱(SLOP)보다 안쪽으로 밀었다
     moved: bool,
+}
+
+/// 한 손가락이 창의 왼쪽(뒤로)이나 오른쪽(앞으로) 가장자리에서 안쪽으로 미는지 알아본다. 알아보면 그 창에 Alt+←,
+/// Alt+→를 보낸다(Firefox, Chromium, 파일, GNOME 앱의 뒤로·앞으로). 시스템 설정의 디스플레이에서 끈다
+#[derive(Clone, Copy, Debug)]
+pub struct SideSwipe {
+    pub slot: TouchSlot,
+    /// 오른쪽 가장자리: 앞으로
+    pub forward: bool,
+    start: Point<f64, Logical>,
+    started_at: u32,
+    moved: bool,
+}
+
+impl SideSwipe {
+    /// `pos`가 화면 `screen`의 왼쪽이나 오른쪽 가장자리 띠 안이면 알아보기를 시작한다
+    pub fn begin(
+        slot: TouchSlot,
+        pos: Point<f64, Logical>,
+        time: u32,
+        screen: Rectangle<i32, Logical>,
+    ) -> Option<Self> {
+        let screen = screen.to_f64();
+        if !screen.contains(pos) {
+            return None;
+        }
+        let forward = if pos.x < screen.loc.x + SIDE_BAND {
+            false
+        } else if pos.x >= screen.loc.x + screen.size.w - SIDE_BAND {
+            true
+        } else {
+            return None;
+        };
+        Some(Self {
+            slot,
+            forward,
+            start: pos,
+            started_at: time,
+            moved: false,
+        })
+    }
+
+    /// 손가락이 장치 시각 `time`(ms)에 `pos`로 왔다
+    pub fn update(&mut self, pos: Point<f64, Logical>, time: u32) -> Swipe {
+        let inward = if self.forward {
+            self.start.x - pos.x
+        } else {
+            pos.x - self.start.x
+        };
+        let sideways = (pos.y - self.start.y).abs();
+        let elapsed = time.wrapping_sub(self.started_at);
+        // 세로로 끌거나(스크롤) 가장자리 쪽으로 되돌아 나갔다
+        if (sideways > SLOP && sideways > inward / 2.0) || inward < -SLOP {
+            return Swipe::Failed;
+        }
+        if !self.moved && elapsed >= REST_LIMIT_MS {
+            return Swipe::Failed;
+        }
+        if inward >= SLOP {
+            self.moved = true;
+        }
+        if inward >= BACK_DISTANCE {
+            return Swipe::Recognized;
+        }
+        // 튕기기는 막대 꺼내기만큼은 밀어야 한다
+        if inward >= SWIPE_DISTANCE && elapsed > 0 && inward / f64::from(elapsed) >= SWIPE_VELOCITY
+        {
+            return Swipe::Recognized;
+        }
+        Swipe::Undecided
+    }
 }
 
 /// 가장자리 스와이프를 알아본 결과
@@ -226,6 +303,8 @@ pub struct Touch {
     devices: Vec<String>,
     fingers: Vec<Finger>,
     swipe: Option<EdgeSwipe>,
+    /// 뒤로·앞으로 스와이프 (창의 왼쪽·오른쪽 가장자리)
+    side: Option<SideSwipe>,
     /// 손가락으로 꺼내 둔 막대 (Bar::index 순서)
     held: [bool; 2],
     /// 손가락을 쓴 뒤로 포인터를 움직이지 않았다. 그동안 포인터 자리로는 막대를 꺼내거나 붙들지 않는다
@@ -844,6 +923,7 @@ impl BuntState {
         self.touch.pointer_idle = true;
         // 다른 손가락이 닿으면 가장자리 스와이프가 아니다. 여러 손가락의 제스처는 앱의 것이다
         self.touch.swipe = None;
+        self.touch.side = None;
         self.queue_redraw_all();
         let focus_before = self.keyboard_focus();
         let serial = SERIAL_COUNTER.next_serial();
@@ -924,6 +1004,11 @@ impl BuntState {
         }
         if self.touch.fingers.is_empty() && self.screenshot_area.is_none() {
             self.touch.swipe = self.begin_edge_swipe(finger.slot, finger.start, time);
+            self.touch.side = if self.touch.swipe.is_none() {
+                self.begin_side_swipe(finger, time)
+            } else {
+                None
+            };
         }
     }
 
@@ -959,6 +1044,21 @@ impl BuntState {
                 return;
             }
             Some((_, Swipe::Failed)) => self.touch.swipe = None,
+            Some((_, Swipe::Undecided)) | None => {}
+        }
+        let side = self
+            .touch
+            .side
+            .as_mut()
+            .filter(|side| side.slot == slot)
+            .map(|side| (side.forward, side.update(pos, time)));
+        match side {
+            Some((forward, Swipe::Recognized)) => {
+                self.touch.side = None;
+                self.claim_side_swipe(index, forward);
+                return;
+            }
+            Some((_, Swipe::Failed)) => self.touch.side = None,
             Some((_, Swipe::Undecided)) | None => {}
         }
         self.pointer_leaves_on_drag(index, pos, time);
@@ -1028,6 +1128,9 @@ impl BuntState {
         if self.touch.swipe.is_some_and(|swipe| swipe.slot == slot) {
             self.touch.swipe = None;
         }
+        if self.touch.side.is_some_and(|side| side.slot == slot) {
+            self.touch.side = None;
+        }
     }
 
     /// 뗐거나 장치가 거둔 손가락을 마무리한다: smithay에 떼기를 보내고(앱에서 거둔 손가락은 표면이 비어 아무에게도 가지
@@ -1050,6 +1153,53 @@ impl BuntState {
             self.update_bars(None);
         }
         self.queue_redraw_all();
+    }
+
+    /// 첫 손가락이 창(앱의 최상위 창)의 왼쪽·오른쪽 가장자리 띠를 눌렀으면 뒤로·앞으로 스와이프를 알아보기 시작한다.
+    /// 셸(막대, Dock, 키보드)과 잠금 화면은 아니다. 설정에서 끄면 하지 않는다
+    fn begin_side_swipe(&self, finger: &Finger, time: u32) -> Option<SideSwipe> {
+        if !self.prefs.edge_back_swipe.unwrap_or(false) || self.session_lock.is_locked() {
+            return None;
+        }
+        let (surface, _) = finger.focus.as_ref()?;
+        self.window_for_surface(&self.root_surface(surface))?;
+        let screen = self
+            .space
+            .outputs()
+            .filter_map(|output| self.space.output_geometry(output))
+            .find(|geometry| geometry.to_f64().contains(finger.start))?;
+        SideSwipe::begin(finger.slot, finger.start, time, screen)
+    }
+
+    /// 뒤로·앞으로 스와이프로 잡았다: 그 앱의 터치를 거두고 Alt+←(뒤로)나 Alt+→(앞으로)를 보낸다. 키보드 포커스는
+    /// 누를 때 그 창에 갔다
+    fn claim_side_swipe(&mut self, index: usize, forward: bool) {
+        let focus = self.touch.fingers[index]
+            .focus
+            .as_ref()
+            .map(|(surface, _)| surface.clone());
+        if let Some(surface) = focus {
+            self.cancel_fingers(|other| other.id().same_client_as(&surface.id()));
+        }
+        self.touch.fingers[index].route = Route::Gesture;
+        tracing::info!(
+            "an edge swipe goes {}",
+            if forward { "forward" } else { "back" }
+        );
+        let key = crate::shortcuts::Key {
+            mods: crate::shortcuts::Mods {
+                ctrl: false,
+                alt: true,
+                shift: false,
+                logo: false,
+            },
+            sym: if forward {
+                smithay::input::keyboard::Keysym::Right
+            } else {
+                smithay::input::keyboard::Keysym::Left
+            },
+        };
+        self.send_keys(&[key]);
     }
 
     /// 가장자리 스와이프로 잡았다: 그 손가락을 받던 앱의 터치를 거두고 막대를 꺼내 붙든다
@@ -1125,6 +1275,7 @@ impl BuntState {
             finger.held_bar = None;
         }
         self.touch.swipe = None;
+        self.touch.side = None;
         self.touch.held = [false; 2];
     }
 
@@ -2066,5 +2217,25 @@ mod tests {
             world.pump();
             assert_eq!(world.take(a), []);
         }
+    }
+
+    #[test]
+    fn a_swipe_in_from_the_left_or_right_edge_goes_back_or_forward() {
+        let screen = Rectangle::new((0, 0).into(), (1472, 920).into());
+        let begin = |x, y| SideSwipe::begin(slot(0), point(x, y), 0, screen);
+        assert!(begin(400.0, 400.0).is_none());
+        let mut back = begin(5.0, 400.0).unwrap();
+        assert!(!back.forward);
+        assert_eq!(back.update(point(40.0, 402.0), 200), Swipe::Undecided);
+        assert_eq!(back.update(point(90.0, 405.0), 400), Swipe::Recognized);
+        let mut forward = begin(1470.0, 400.0).unwrap();
+        assert!(forward.forward);
+        assert_eq!(forward.update(point(1380.0, 400.0), 300), Swipe::Recognized);
+        // 가장자리 가까이에서 시작한 세로 스크롤은 아니다
+        let mut scroll = begin(10.0, 400.0).unwrap();
+        assert_eq!(scroll.update(point(14.0, 460.0), 100), Swipe::Failed);
+        // 가장자리에서 길게 누르고 있으면 앱의 것이다
+        let mut rest = begin(10.0, 400.0).unwrap();
+        assert_eq!(rest.update(point(12.0, 401.0), 600), Swipe::Failed);
     }
 }

@@ -393,6 +393,8 @@ display-mirror-size = While mirroring, the display size follows { $name }.
 display-mirror-description = Shows the screen of { $name } centered in its own proportions, with black bars in the space left over.
 display-clamshell = Clamshell Mode
 display-clamshell-description = Keep using the external display with the lid closed. Needs an external keyboard or mouse.
+display-edge-back = Swipe From the Edge to Go Back
+display-edge-back-description = Swipe in from the left edge of the screen to go back, or from the right edge to go forward.
 display-size = Display Size
 
 keyboard-description = Change key repeat and input sources (Korean, English, and more).
