@@ -190,3 +190,50 @@ face-glyph.face-test-glyph {
     opacity: 1;
   }
 }
+
+/* 처음 켜기의 얼굴 인식 카드 (first_run_face.rs, 시안 캔버스 "처음 켜기"의 Setup-Face). 로그인 화면의 단계 카드와
+ * 같은 크기: 제목 26px, 글자 15px, 단추 44px */
+.first-run-face-page {
+  margin: 36px 44px 28px;
+}
+
+.first-run-face-title {
+  margin-top: 4px;
+  font-size: var(--text-large-title);
+  font-weight: 700;
+}
+
+.first-run-face-page > .face-sheet-text {
+  font-size: var(--text-title3);
+}
+
+.first-run-face-footnote {
+  margin-top: 14px;
+  padding: 14px 18px;
+  border-radius: var(--radius-md);
+  background: var(--group-bg);
+}
+
+.first-run-face-footnote image {
+  color: var(--accent);
+}
+
+.first-run-face-footnote label {
+  font-size: var(--text-body);
+}
+
+.first-run-face-buttons {
+  margin-top: 18px;
+}
+
+.first-run-face-buttons > button {
+  min-height: 44px;
+  padding: 0 22px;
+  border-radius: var(--radius-md);
+  font-size: 16px;
+}
+
+.first-run-face-buttons > button.suggested-action {
+  min-width: 76px;
+  font-weight: 600;
+}

@@ -31,6 +31,10 @@ use crate::{
 const TRANSLATIONS: &Sources = &[
     ("ko", include_str!("../../i18n/ko/bunt-keyboard.ftl")),
     ("en", include_str!("../../i18n/en/bunt-keyboard.ftl")),
+    (
+        "zh-Hans",
+        include_str!("../../i18n/zh-Hans/bunt-keyboard.ftl"),
+    ),
 ];
 /// 키보드 모양. 앱의 CSS(theme/tokens.css 포함)는 앱이 먼저 읽는다
 const STYLE: &str = include_str!("../data/keyboard.css");
@@ -130,10 +134,13 @@ struct Inner {
     placed: RefCell<Vec<Placed>>,
     touches: RefCell<Vec<Touch>>,
     globe: Cell<bool>,
+    /// 단축 줄에 콘솔 키를 둔다 (xkb 자판일 때, fcitx.rs의 console_keys_of)
+    console: Cell<bool>,
     row: Cell<i32>,
     on_next_source: RefCell<Option<Rc<dyn Fn()>>>,
     on_hide: RefCell<Option<Rc<dyn Fn()>>>,
     on_concealed: RefCell<Option<Rc<dyn Fn()>>>,
+    on_return: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 /// 화면 키보드 하나
@@ -223,10 +230,12 @@ impl Keyboard {
             placed: RefCell::default(),
             touches: RefCell::default(),
             globe: Cell::new(false),
+            console: Cell::new(true),
             row: Cell::new(MIN_ROW),
             on_next_source: RefCell::default(),
             on_hide: RefCell::default(),
             on_concealed: RefCell::default(),
+            on_return: RefCell::default(),
         }));
         keyboard.listen();
         keyboard.0.rebuild();
@@ -277,6 +286,16 @@ impl Keyboard {
         }
     }
 
+    /// 단축 줄에 콘솔 키(esc, tab, ctrl, 방향키)를 둘지 (xkb 자판일 때만). 없애면 켜 둔 ctrl도 끈다
+    pub fn set_console_keys(&self, console: bool) {
+        if self.0.console.replace(console) != console {
+            if !console {
+                self.0.board.borrow_mut().drop_ctrl();
+            }
+            self.0.rebuild();
+        }
+    }
+
     /// 입력 소스를 바꾸는 지구본 키를 둘지 (입력 소스가 둘 이상일 때)
     pub fn set_globe(&self, globe: bool) {
         if self.0.globe.replace(globe) != globe {
@@ -298,6 +317,11 @@ impl Keyboard {
     /// 지구본 키를 눌렀다
     pub fn connect_next_source(&self, f: impl Fn() + 'static) {
         self.0.on_next_source.replace(Some(Rc::new(f)));
+    }
+
+    /// Enter를 보냈다 (글을 냈다)
+    pub fn connect_return(&self, f: impl Fn() + 'static) {
+        self.0.on_return.replace(Some(Rc::new(f)));
     }
 
     /// 키보드 가리기 키를 눌렀다
@@ -563,6 +587,9 @@ impl Inner {
         let outcome = self.board.borrow_mut().press(action, Instant::now());
         if let Some(output) = outcome.output {
             self.sink.send(output);
+            if output == Output::Return {
+                call(&self.on_return);
+            }
         }
         if outcome.redraw {
             self.rebuild();
@@ -731,7 +758,7 @@ impl Inner {
             let mut column = 0u8;
             for slot in row {
                 if let Slot::Key(key) = slot {
-                    let slot_widget = self.key_widget(key);
+                    let slot_widget = self.key_widget(key, false);
                     self.grid.attach(
                         &slot_widget,
                         i32::from(column),
@@ -762,10 +789,11 @@ impl Inner {
             bar.remove(&child);
         }
         let mut column = 0u8;
-        for slot in layout::bar(self.commands.get()) {
+        let ctrl = self.board.borrow().ctrl();
+        for slot in layout::bar(self.commands.get(), self.console.get(), ctrl) {
             let widget = match &slot {
                 Slot::Key(key) => {
-                    let widget = self.key_widget(key);
+                    let widget = self.key_widget(key, true);
                     placed.push(Placed {
                         slot: widget.clone(),
                         key: key.clone(),
@@ -787,9 +815,8 @@ impl Inner {
         }
     }
 
-    /// 칸 하나: 누를 자리이고 접근성 단추인 칸 안에 보이는 키. 단축 줄의 단추는 키의 바탕이 없다
-    fn key_widget(&self, key: &Key) -> gtk::Box {
-        let on_bar = matches!(key.action, Action::Command(_));
+    /// 칸 하나: 누를 자리이고 접근성 단추인 칸 안에 보이는 키. 단축 줄(`on_bar`)의 단추는 키의 바탕이 없다
+    fn key_widget(&self, key: &Key, on_bar: bool) -> gtk::Box {
         let mut classes = vec![if on_bar { "osk-bar-button" } else { "osk-key" }];
         if key.function && !on_bar {
             classes.push("function");

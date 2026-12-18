@@ -5,13 +5,16 @@
 Type=Application
 Name=Package Manager
 Name[ko]=패키지 매니저
+Name[zh_CN]=软件包管理器
 Comment=Install downloaded apps (.deb, AppImage, Flatpak) and remove the apps you installed
 Comment[ko]=받은 앱(.deb, AppImage, Flatpak)을 설치하고 설치한 앱을 제거합니다
+Comment[zh_CN]=安装下载的应用（.deb、AppImage、Flatpak），卸载你安装的应用
 Exec=bunt-packages %U
 Icon=org.buntos.PackageManager
 Terminal=false
 Categories=GTK;System;PackageManager;
 Keywords=Install;Uninstall;Remove;Package;Software;App;deb;AppImage;Flatpak;
 Keywords[ko]=설치;제거;삭제;패키지;소프트웨어;앱;설치 프로그램;마법사;deb;AppImage;Flatpak;
+Keywords[zh_CN]=安装;卸载;删除;软件包;软件;应用;安装程序;deb;AppImage;Flatpak;
 MimeType=application/vnd.debian.binary-package;application/x-deb;application/vnd.appimage;application/x-iso9660-appimage;application/vnd.flatpak;application/vnd.flatpak.ref;application/vnd.flatpak.repo;application/x-rpm;application/vnd.snap;
 StartupNotify=true

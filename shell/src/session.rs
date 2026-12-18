@@ -40,9 +40,13 @@ const CONFIRM_ICON_SIZE: i32 = 64;
 const FALLBACK_APP_ICON: &str = "application-x-executable";
 /// 로그아웃 확인 창의 그림 (로고 메뉴의 아이콘)
 const LOGO_ICON: &str = "org.buntos.Logo-symbolic";
+/// 전원 메뉴의 타일 그림 (로그인 화면의 시스템 종료 단추와 같은 기호)
+const POWER_ICON: &str = "system-shutdown-symbolic";
 /// 레이어 이름이자 창의 접근성 이름
 const LOGOUT_NAMESPACE: &str = "bunt-logout";
 const FORCE_QUIT_NAMESPACE: &str = "bunt-force-quit";
+/// 전원 키를 길게 눌렀을 때의 전원 메뉴 (휴대폰처럼)
+const POWER_MENU_NAMESPACE: &str = "bunt-power-menu";
 
 /// 로고 메뉴의 세션 항목
 #[derive(Clone)]
@@ -54,6 +58,7 @@ struct Inner {
     app: gtk::Application,
     tr: Rc<Translations>,
     logout: RefCell<Option<gtk::ApplicationWindow>>,
+    power_menu: RefCell<Option<gtk::ApplicationWindow>>,
     force_quit: RefCell<Option<Rc<ForceQuit>>>,
 }
 
@@ -65,6 +70,7 @@ impl Session {
                 app: app.clone(),
                 tr: tr.clone(),
                 logout: RefCell::default(),
+                power_menu: RefCell::default(),
                 force_quit: RefCell::default(),
             }),
         };
@@ -101,6 +107,24 @@ impl Session {
         }
         let window = logout_dialog(&self.inner);
         if let Some(old) = self.inner.logout.replace(Some(window)) {
+            old.destroy();
+        }
+    }
+
+    /// 전원 메뉴를 띄운다: 시스템 종료, 다시 시작, 잠자기, 취소. 컴포지터가 전원 키를 길게 누르면 청한다
+    /// (session.power-menu). 이미 떠 있으면 그대로 둔다
+    pub fn show_power_menu(&self) {
+        let shown = self
+            .inner
+            .power_menu
+            .borrow()
+            .as_ref()
+            .map(|window| window.is_visible());
+        if shown == Some(true) {
+            return;
+        }
+        let window = power_menu(&self.inner);
+        if let Some(old) = self.inner.power_menu.replace(Some(window)) {
             old.destroy();
         }
     }
@@ -381,6 +405,89 @@ fn logout_dialog(inner: &Rc<Inner>) -> gtk::ApplicationWindow {
     });
     // 창을 띄우기 전에 포커스를 정한다: Enter는 로그아웃, Esc는 취소다
     GtkWindowExt::set_focus(&window, Some(&log_out));
+    window.present();
+    window
+}
+
+/// 전원 메뉴 창 (macOS의 전원 키 창, 로그아웃 확인 창과 같은 모양): 그래파이트 타일의 전원 기호, 굵은 질문,
+/// 패널 너비의 캡슐 단추를 세로로 [시스템 종료](빨강) [다시 시작] [잠자기] [취소]. 고르면 바로 한다(길게 누른
+/// 것이 이미 확인이다). 시스템 종료와 다시 시작은 logind가 하고, 허용은 polkit이 정한다
+fn power_menu(inner: &Rc<Inner>) -> gtk::ApplicationWindow {
+    let tr = &inner.tr;
+    let window = dialog_window(&inner.app, POWER_MENU_NAMESPACE);
+    let panel = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["auth-panel", "power-menu-panel"])
+        .build();
+    let icon = gtk::Image::builder()
+        .icon_name(POWER_ICON)
+        .pixel_size(36)
+        .width_request(64)
+        .height_request(64)
+        .halign(gtk::Align::Center)
+        .css_classes(["auth-icon", "auth-lock-tile"])
+        .build();
+    panel.append(&icon);
+    panel.append(&wrapped_label(
+        &tr.get("power-off-confirm"),
+        30,
+        gtk::Justification::Center,
+        &["auth-title"],
+    ));
+    let buttons = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .homogeneous(true)
+        .css_classes(["auth-buttons", "power-menu-buttons"])
+        .build();
+    let button = |label: &str, classes: &[&str]| {
+        gtk::Button::builder()
+            .label(label)
+            .css_classes(classes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+            .build()
+    };
+    let power_off = button(&tr.get("dialog-power-off"), &["destructive-action"]);
+    let restart = button(&tr.get("dialog-restart"), &[]);
+    let sleep = button(&tr.get("menu-sleep"), &[]);
+    let cancel = button(&tr.get("dialog-cancel"), &[]);
+    for widget in [&power_off, &restart, &sleep, &cancel] {
+        buttons.append(widget);
+    }
+    panel.append(&buttons);
+    window.set_child(Some(&panel));
+
+    let close = {
+        let inner = Rc::downgrade(inner);
+        move || {
+            if let Some(inner) = inner.upgrade()
+                && let Some(window) = inner.power_menu.take()
+            {
+                window.destroy();
+            }
+        }
+    };
+    let logind = |close: &dyn Fn(), method: &'static str| {
+        close();
+        glib::spawn_future_local(async move {
+            // interactive: polkit이 인증을 물을 수 있게 한다
+            if let Err(err) = call_logind(method, Some((true,).to_variant())).await {
+                eprintln!("bunt-shell: {method} failed: {}", err.message());
+            }
+        });
+    };
+    let on_close = close.clone();
+    power_off.connect_clicked(move |_| logind(&on_close, "PowerOff"));
+    let on_close = close.clone();
+    restart.connect_clicked(move |_| logind(&on_close, "Reboot"));
+    let on_close = close.clone();
+    sleep.connect_clicked(move |_| {
+        on_close();
+        suspend();
+    });
+    let on_close = close.clone();
+    cancel.connect_clicked(move |_| on_close());
+    close_on_escape(&window, close);
+    GtkWindowExt::set_focus(&window, Some(&cancel));
     window.present();
     window
 }

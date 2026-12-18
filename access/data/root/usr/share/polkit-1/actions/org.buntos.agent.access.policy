@@ -18,8 +18,10 @@ auth_admin_keep으로 두면 인증한 뒤 몇 분 동안 같은 세션의 다�
   <action id="org.buntos.agent.access.change">
     <description>Change which AI agents can control this computer</description>
     <description xml:lang="ko">이 컴퓨터를 제어할 수 있는 AI 바꾸기</description>
+    <description xml:lang="zh_CN">更改可以控制这台电脑的 AI 智能体</description>
     <message>System Settings wants to change which AI agents can control this computer.</message>
     <message xml:lang="ko">시스템 설정이 이 컴퓨터를 제어할 수 있는 AI를 바꾸려고 합니다.</message>
+    <message xml:lang="zh_CN">“系统设置”想要更改可以控制这台电脑的 AI 智能体。</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

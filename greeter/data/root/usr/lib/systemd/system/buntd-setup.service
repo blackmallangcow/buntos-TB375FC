@@ -10,7 +10,8 @@ Description=buntOS first-boot account setup
 Type=dbus
 BusName=org.buntos.Setup1
 ExecStart=/usr/libexec/buntos/buntd-setup
-# 계정 도구(useradd, chpasswd)가 /etc와 /home에 쓴다. 나머지는 막는다
+# 계정 도구(useradd, chpasswd)와 처음 켜기의 시스템 언어(/etc/locale.conf, /etc/default/locale)가 /etc와 /home에
+# 쓴다. 나머지는 막는다
 ProtectSystem=yes
 PrivateTmp=yes
 PrivateDevices=yes

@@ -103,7 +103,7 @@ VMCTL_ID=mine tools/image/vmctl.sh stop
 ```
 
 - `wait-login`은 직렬 콘솔의 자동 로그인을 기다린 뒤 로그인 화면에 QMP로 암호를 쳐 그래픽 세션까지 들어간다(`VMCTL_GREETER_LOGIN=0`이면 들어가지 않는다). `login`은 로그인 화면에서 다시 들어간다(로그아웃한 뒤 등).
-- `VMCTL_ACCOUNT="계정 이름:별칭:암호"`로 계정을 바꾸고, `VMCTL_ACCOUNT=`(빈 값)으로 계정 없이 띄워 처음 켤 때의 계정 만들기를 본다. QMP는 영문 소문자와 숫자만 치므로 암호도 그렇게 정한다.
+- `VMCTL_ACCOUNT="계정 이름:별칭:암호"`로 계정을 바꾸고, `VMCTL_ACCOUNT=`(빈 값)으로 계정 없이 띄워 처음 켜기 설정(언어와 지역, Wi-Fi, 계정)을 본다. QMP는 영문 소문자와 숫자만 치므로 암호도 그렇게 정한다.
 - 임시 덮어쓰기는 기본 16G(`VMCTL_DISK_SIZE`, 빈 값이면 이미지 크기 그대로)이고, buntOS가 처음 켤 때 루트를 디스크 끝까지 늘린다. 덮어쓰기는 쓴 만큼만 자리를 차지한다.
 - `push 파일 경로`는 빌드 VM의 파일을 직렬 콘솔로 게스트의 경로에 넣는다(실행 권한을 주고 sha256으로 견준다). 시험용 프로그램을 넣을 때 쓴다. 예: 예제 클라이언트 `comp/examples/glass-window`(앱 창 흐림과 dmabuf 시험)는 `cargo build --release -p bunt-comp --example glass-window`로 빌드해 `strip`한 뒤(약 0.9MB) 넣고, 세션 사용자로 띄운다: `sudo -u buntos env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 /tmp/glass-window --toggle --seconds=20`
 - `VMCTL_GPU=virgl`이면 3D 가상 GPU(virtio-gpu-gl, virglrenderer)로 띄워 GPU 경로(linux-dmabuf, GTK의 GL)를 본다. 게스트의 GL은 빌드 VM이 그린다(GPU가 없으면 llvmpipe라 빨라지지는 않는다). 화면은 egl-headless로 받으므로 QMP 화면 저장이 된다.
@@ -193,7 +193,7 @@ x86-64는 보드 이름만 `x86_64-generic`으로 바꾸면 된다. Apple Silico
 
 이미지 빌드는 자체 컴포넌트(bunt-comp, bunt-shell, bunt-settings, bunt-greeter, 에이전트)를 먼저 컴파일해 이미지에 넣는다.
 
-이미지에는 사용자 계정이 없다. 처음 켜면 로그인 화면이 계정 만들기를 보인다. 개발·시험용 VM 도구(`tools/image/vmctl.sh`, `tools/image/view-mac.sh`, e2e)는 부팅 때 systemd 자격 증명 `buntos.account`로 시험 계정 `buntos`(uid 1000, 암호 `buntos`, 관리자)를 만들어 주므로 로그인 화면이 뜬다. 암호를 치고 들어가면 컴포지터가 셸(bunt-shell)과 입력기(fcitx5)를 띄운다. 직렬 콘솔은 그대로 root로 자동 로그인한다.
+이미지에는 사용자 계정이 없다. 처음 켜면 로그인 화면이 처음 켜기 설정(언어와 지역, Wi-Fi, 계정)을 보인다. 개발·시험용 VM 도구(`tools/image/vmctl.sh`, `tools/image/view-mac.sh`, e2e)는 부팅 때 systemd 자격 증명 `buntos.account`로 시험 계정 `buntos`(uid 1000, 암호 `buntos`, 관리자)를 만들어 주므로 로그인 화면이 뜬다. 암호를 치고 들어가면 컴포지터가 셸(bunt-shell)과 입력기(fcitx5)를 띄운다. 직렬 콘솔은 그대로 root로 자동 로그인한다.
 
 직렬 콘솔에서 앱을 띄우는 명령(`sudo -u buntos env ... setsid <앱> &`)은 그대로 쓸 수 있다. 이 sudo는 root가 쓰는 것이라 암호를 묻지 않는다. 그래픽 세션 안의 sudo는 `buntos` 암호를 묻는다.
 
@@ -223,7 +223,7 @@ tools/image/view-mac.sh
 빌드 VM에서 이미지(약 5.9GB)를 `~/Library/Caches/buntos/`로 가져온 뒤 HVF 가속으로 띄운다. 로그인 화면에서 `buntos`를 치고 들어간다.
 - 디스크: 가져온 이미지를 `--size=크기`(기본 16G)로 성기게 늘리고, buntOS가 처음 켤 때 루트를 디스크 끝까지 늘린다. 그래서 VM에 앱(Claude 데스크톱 앱 등)을 설치할 자리가 있다. 이미지 파일은 게스트가 쓴 만큼만 Mac 자리를 차지한다.
 - 바꾼 내용: 기본은 snapshot 모드라 창을 닫으면 사라진다. `--keep`이면 설치한 앱, 로그인, 키링이 이미지에 남는다. 이때 끌 때는 buntOS에서 시스템 종료를 한다.
-- 한 번 띄워 바뀐 이미지는 새 빌드로 덮어쓰지 않고 멈춘다. 그 이미지를 계속 쓰려면 `--no-copy`로 띄우고, 새 이미지를 받으려면 지운다. `--setup`이면 계정 없이 띄워 계정 만들기를 본다. 같은 이미지를 다시 볼 때는 `--no-copy`를 붙이면 가져오는 단계를 건너뛰며, 이때는 빌드 VM이 꺼져 있어도 된다. Mac 메모리가 16GB 이하이면 이미지를 가져온 뒤 빌드 VM을 끄고(`limactl stop buntos-dev`) `--no-copy`로 띄우는 편이 낫다. 빌드 VM이 8GiB, 보기용 QEMU가 최대 4GiB를 쓴다.
+- 한 번 띄워 바뀐 이미지는 새 빌드로 덮어쓰지 않고 멈춘다. 그 이미지를 계속 쓰려면 `--no-copy`로 띄우고, 새 이미지를 받으려면 지운다. `--setup`이면 계정 없이 띄워 처음 켜기 설정을 본다. 같은 이미지를 다시 볼 때는 `--no-copy`를 붙이면 가져오는 단계를 건너뛰며, 이때는 빌드 VM이 꺼져 있어도 된다. Mac 메모리가 16GB 이하이면 이미지를 가져온 뒤 빌드 VM을 끄고(`limactl stop buntos-dev`) `--no-copy`로 띄우는 편이 낫다. 빌드 VM이 8GiB, 보기용 QEMU가 최대 4GiB를 쓴다.
 
 **⌘ 단축키.** Mac 키보드의 Command(⌘)가 buntOS의 ⌘(Super)다. QEMU 창이 입력을 잡았을 때(포인터가 창 안에 있을 때)만 ⌘ 조합이 VM으로 가고, ⌃⌥G로 입력을 놓는다. ⌘⇥, ⌘스페이스, ⌃스페이스, ⇧⌘3·⇧⌘4처럼 macOS가 먼저 받는 단축키는 `--full-grab`을 붙여야 VM으로 간다. 이때 macOS 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 이 스크립트를 실행하는 앱(터미널 앱)을 허용해야 한다. macOS는 QEMU보다 QEMU를 띄운 앱의 권한을 본다. 권한이 없으면 QEMU가 "Could not create event tap, system key combos will not be captured" 경고를 내고, 그 단축키는 macOS가 받는다(2026-10-29 확인).
 

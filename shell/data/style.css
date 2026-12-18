@@ -1337,6 +1337,25 @@ passwordentry.auth-field:disabled {
   min-width: 300px;
 }
 
+/* 전원 메뉴(session.rs, macOS의 전원 키 창): 로그아웃 확인 창과 같은 패널과 그래파이트 타일. 단추는 패널 너비의
+ * 캡슐을 세로로 쌓고, 시스템 종료는 빨강이다 */
+.power-menu-panel {
+  min-width: 300px;
+}
+
+.power-menu-buttons > button.destructive-action {
+  background: var(--red);
+  color: #ffffff;
+}
+
+.power-menu-buttons > button.destructive-action:hover {
+  background: color-mix(in srgb, var(--red) 85%, black);
+}
+
+.power-menu-buttons > button.destructive-action:active {
+  background: color-mix(in srgb, var(--red) 70%, black);
+}
+
 /* 응용 프로그램 강제 종료 창(session.rs, macOS의 강제 종료 창): 제목 줄, 설명, 앱 목록, 단축키 안내와 단추 */
 .force-quit-panel {
   min-width: 380px;

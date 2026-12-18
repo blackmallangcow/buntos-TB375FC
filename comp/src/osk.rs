@@ -96,10 +96,15 @@ const TAP_SLOP: f64 = 10.0;
 /// 앱이 켜진 글 입력을 다시 켜는 것을 뗀 뒤 얼마까지 그 누르기의 결과로 볼지. 앱은 바쁘면 늦는다: 메모리가 빠듯한 시험 VM에서
 /// GTK가 3초 걸렸다. 다시 켜기는 초기화나 글 커서로 가리므로 넉넉히 둔다
 const TAP_WINDOW: Duration = Duration::from_secs(10);
-/// 꺼진 글 입력을 켜는 것을 뗀 뒤 얼마까지 그 누르기의 결과로 볼지. 글 커서로 가리지 못하므로(Firefox는 칸을 켤 때 전에 쓰던
-/// 자리나 0을 알린다) 짧게 둔다: 누른 뒤 뜬 페이지의 자동 포커스 칸은 이보다 늦으면 칸을 누른 것이 아니다. 바쁜 시험 VM에서
-/// Firefox가 2~4초 걸렸다. 넘으면 칸을 다시 누르면 된다
-const TURN_ON_WINDOW: Duration = Duration::from_secs(3);
+/// 꺼진 글 입력을 켜는 것이나 초기화 뒤 다시 켜는 것을 뗀 뒤 얼마까지 그 누르기의 결과로 볼지. 이보다 늦으면 누른 뒤 뜬
+/// 페이지·앱이 스스로 켠 칸(자동 포커스)이다. 바쁜 시험 VM에서 Firefox가 2~4초 걸려 3초였지만, TB375FC에서는 링크나 앱
+/// 아이콘을 누른 뒤 1~2초 안에 뜬 페이지·앱의 자동 포커스 칸이 눌린 칸으로 잡혀 키보드가 먼저 떴다(2026-12-13). 기기는 칸을
+/// 누르면 바로 켜므로 짧게 둔다. 넘으면 칸을 다시 누르면 된다
+const TURN_ON_WINDOW: Duration = Duration::from_millis(1000);
+/// 뗀 뒤 이만큼 안에 꺼진 글 입력을 켜면 글 커서를 보지 않고 누른 칸으로 본다(Firefox만, [`TapWatch::enabled`]). 더
+/// 늦으면(TURN_ON_WINDOW까지) 글 커서가 누른 자리에 나올 때만 누른 칸이다. TB375FC에서 즐겨찾기나 링크를 누른 뒤 뜬
+/// 페이지(네이버)가 0.47~0.52초 만에 검색 칸을 스스로 켜 키보드가 먼저 떴다(2026-12-13)
+const TURN_ON_FAST: Duration = Duration::from_millis(300);
 /// 글 칸의 위아래 여백 (논리 픽셀). 글 커서는 줄 하나의 높이이고 칸은 더 크다. 이보다 위는 칸이 아니다: Firefox의 탭 줄과 창
 /// 닫기 단추는 글 커서 위 32px다
 const CURSOR_MARGIN: i32 = 20;
@@ -118,14 +123,39 @@ pub enum OskKey {
     Char(char),
     BackSpace,
     Return,
+    /// 단축 줄의 콘솔 키
+    Escape,
+    Tab,
+    Left,
+    Down,
+    Up,
+    Right,
+    /// Ctrl과 함께 누르는 라틴 소문자 (a-z). 터미널의 Ctrl+C·Ctrl+D 같은 것이다. 그 밖의 Ctrl 조합(세션을 끝내는 것
+    /// 같은)은 받지 않는다
+    Ctrl(char),
 }
 
-/// 셸이 보낸 키 이름: 인쇄할 수 있는 ASCII 글자 하나(공백 포함)나 "BackSpace", "Return". 다른 키(Ctrl, 가상 터미널
-/// 전환 등)는 받지 않는다: 화면 키보드에 없는 키이고, 이 길로 세션을 끝내는 키 같은 것을 누르지 못하게 한다
+/// 셸이 보낸 키 이름: 인쇄할 수 있는 ASCII 글자 하나(공백 포함)나 "BackSpace", "Return", 단축 줄의 콘솔 키 "Escape",
+/// "Tab", "Left", "Down", "Up", "Right", 그리고 "Ctrl+a"~"Ctrl+z". 다른 키(Alt, Super, Ctrl과 다른 글자, 가상 터미널
+/// 전환 등)는 받지 않는다: 화면 키보드에 없는 키이고, 이 길로 세션을 끝내는 키(Ctrl+Alt+Backspace) 같은 것을 누르지
+/// 못하게 한다. Ctrl+라틴 소문자는 실제 키보드의 Ctrl 조합과 같은 키를 앱에 보낼 뿐이고 컴포지터 단축키는 보지 않는다
 pub fn parse_key(text: &str) -> Result<OskKey, String> {
     match text {
         "BackSpace" => Ok(OskKey::BackSpace),
         "Return" => Ok(OskKey::Return),
+        "Escape" => Ok(OskKey::Escape),
+        "Tab" => Ok(OskKey::Tab),
+        "Left" => Ok(OskKey::Left),
+        "Down" => Ok(OskKey::Down),
+        "Up" => Ok(OskKey::Up),
+        "Right" => Ok(OskKey::Right),
+        _ if text.starts_with("Ctrl+") => {
+            let mut chars = text["Ctrl+".len()..].chars();
+            match (chars.next(), chars.next()) {
+                (Some(letter), None) if letter.is_ascii_lowercase() => Ok(OskKey::Ctrl(letter)),
+                _ => Err(format!("{text:?} is not a key of the on-screen keyboard")),
+            }
+        }
         _ => {
             let mut chars = text.chars();
             match (chars.next(), chars.next()) {
@@ -234,6 +264,10 @@ impl OskKey {
             OskKey::Char(character) => character,
             OskKey::BackSpace => '\u{8}',
             OskKey::Return => '\r',
+            OskKey::Escape => '\u{1b}',
+            OskKey::Tab => '\t',
+            OskKey::Left | OskKey::Down | OskKey::Up | OskKey::Right => '\u{0}',
+            OskKey::Ctrl(letter) => letter,
         }
     }
 }
@@ -324,13 +358,16 @@ struct Pressing {
 /// 사람이 글 칸을 눌렀는지 안다. 앱은 칸의 자리를 알리지 않으므로(text-input-v3는 글 커서 자리뿐이다) 누르기와 앱의 글
 /// 입력 요청을 함께 본다. 끌기와 스크롤은 누르기가 아니다. 아래가 누른 칸이다.
 ///
-/// - 누른 표면이 누르는 동안이나 뗀 뒤 곧 꺼진 글 입력을 켠다: Firefox는 뗀 뒤에 칸에 포커스를 주며 켜고, GTK는 누르는 동안
-///   켠다. 글 커서로는 가리지 못한다: Firefox는 칸을 켤 때 전에 쓰던 자리나 0을 알리고, 다시 켤 때까지 고치지 않는다. 사람이
-///   누른 결과로 켜진 칸이므로 칸이 아닌 것을 눌렀어도(찾기 단추) 띄운다. 누른 뒤 뜬 새 창이나 팝업의 칸은 누른 표면이 아니고,
-///   한참 뒤에 켠 칸(누른 뒤 뜬 페이지의 자동 포커스 칸)은 누른 결과가 아니다.
-/// - 입력기를 초기화한 뒤 켜진 글 입력을 다시 켠다: GTK의 글 칸은 눌리면 입력기를 초기화해 enable 없는 commit을 보내고, 떼면
-///   다시 켠다(gtk_text_click_gesture_released. 이 판의 text-input-v3에는 show_input_panel이 없어 gtk_im_context_activate_osk가
-///   enable을 보낸다). 글 커서가 먼 곳이어도(문서의 빈 곳) 칸을 누른 것이다.
+/// - 누른 표면이 누르는 동안 꺼진 글 입력을 켠다(GTK), 또는 Firefox가 뗀 뒤 곧([`TURN_ON_FAST`]) 켠다: Firefox는 뗀 뒤에
+///   칸에 포커스를 주며 켠다. 이때는 글 커서로 가리지 못한다: Firefox는 칸을 켤 때 전에 쓰던 자리나 0을 알리고, 다시 켤
+///   때까지 고치지 않는다. 사람이 누른 결과로 켜진 칸이므로 칸이 아닌 것을 눌렀어도(찾기 단추) 띄운다. 그보다 늦게
+///   ([`TURN_ON_WINDOW`]까지) 켰거나 Firefox가 아닌 앱이 뗀 뒤에 켰으면, 누른 것(링크, 탭, 앱 아이콘) 뒤에 페이지·앱이
+///   스스로 옮긴 포커스일 수 있어 글 커서가 누른 자리에 나와야 칸이다. 누른 뒤 뜬 새 창이나 팝업의 칸은 누른 표면이 아니고,
+///   한참 뒤에 켠 칸은 누른 결과가 아니다.
+/// - 입력기를 초기화한 뒤 누르는 동안이나 뗀 뒤 [`TURN_ON_WINDOW`] 안에 켜진 글 입력을 다시 켠다: GTK의 글 칸은 눌리면
+///   입력기를 초기화해 enable 없는 commit을 보내고, 떼면 다시 켠다(gtk_text_click_gesture_released. 이 판의 text-input-v3에는
+///   show_input_panel이 없어 gtk_im_context_activate_osk가 enable을 보낸다). 글 커서가 먼 곳이어도(문서의 빈 곳) 칸을 누른
+///   것이다. 더 늦으면 글 커서가 누른 자리에 나와야 칸이다.
 /// - 초기화 없이 켜진 글 입력을 다시 켜고 글 커서가 누른 자리 바로 옆에 있다: GTK3 앱(Firefox)은 칸이 켜진 동안 창의 어디를
 ///   눌러도 다시 켠다(입력기 모듈의 released_cb). 그래서 칸 위의 창 닫기 단추와 탭 줄, 칸 옆의 단추, 먼 곳은 칸을 누른 것이
 ///   아니다.
@@ -391,23 +428,45 @@ impl TapWatch {
     /// 눌린 앱이 켜진 글 입력을 다시 켰다
     fn enabled_again(&mut self, now: Instant) {
         if let Some(press) = self.press.as_mut() {
-            if press.reset {
+            // 초기화 뒤 곧바로(누르는 동안이나 뗀 뒤 TURN_ON_WINDOW 안) 다시 켜면 그 칸을 누른 것이다. 더 늦으면 누른
+            // 것(링크, 앱의 다른 단추) 뒤에 앱이 스스로 옮긴 포커스일 수 있다: 글 커서가 누른 자리에 나올 때만 누른 칸이다
+            let soon = press
+                .released
+                .is_none_or(|released| now.duration_since(released) <= TURN_ON_WINDOW);
+            if press.reset && soon {
+                tracing::debug!("tap: enabled again right after a reset");
                 press.on_field = true;
                 self.settle(now);
             } else {
+                tracing::debug!(
+                    reset = press.reset,
+                    "tap: enabled again; waiting for the cursor"
+                );
                 press.enabled_again = true;
             }
         }
     }
 
-    /// 누른 표면이 꺼진 글 입력을 켰다
-    fn enabled(&mut self, now: Instant) {
+    /// 누른 표면이 꺼진 글 입력을 켰다. `trust_fast`면 뗀 뒤 곧(TURN_ON_FAST) 켠 것을 글 커서 없이 누른 칸으로 본다:
+    /// Firefox만 그렇다. 칸을 누르면 뗀 뒤에 켜고 글 커서를 옛 자리나 0으로 알리기 때문이다. GTK 앱은 누른 칸을 누르는
+    /// 동안 켜므로, 뗀 뒤에 켠 칸은 앱이 스스로 옮긴 포커스일 수 있다(소프트웨어 앱은 탭을 누르면 4~50ms 뒤 검색 칸을
+    /// 켰다, TB375FC 2026-12-13): 글 커서가 누른 자리에 나올 때만 누른 칸이다
+    fn enabled(&mut self, now: Instant, trust_fast: bool) {
         let Some(press) = self.press.as_mut() else {
             return;
         };
         match press.released {
             None => press.on_field |= !std::mem::take(&mut press.focus_arrived),
-            Some(released) => self.tapped |= now.duration_since(released) <= TURN_ON_WINDOW,
+            Some(released) => {
+                let after = now.duration_since(released);
+                tracing::debug!(?after, "tap: field turned on after the release");
+                if after <= TURN_ON_FAST && trust_fast {
+                    self.tapped = true;
+                } else if after <= TURN_ON_WINDOW {
+                    // 늦게 켰다: 페이지가 스스로 옮긴 포커스일 수 있다. 글 커서가 누른 자리에 나오는지 본다
+                    press.enabled_again = true;
+                }
+            }
         }
     }
 
@@ -471,6 +530,13 @@ fn resolve(keymap: &xkb::Keymap, layout: u32, key: OskKey) -> Result<Press, char
         OskKey::Char(character) => xkb::utf32_to_keysym(u32::from(character)),
         OskKey::BackSpace => Keysym::BackSpace,
         OskKey::Return => Keysym::Return,
+        OskKey::Escape => Keysym::Escape,
+        OskKey::Tab => Keysym::Tab,
+        OskKey::Left => Keysym::Left,
+        OskKey::Down => Keysym::Down,
+        OskKey::Up => Keysym::Up,
+        OskKey::Right => Keysym::Right,
+        OskKey::Ctrl(letter) => xkb::utf32_to_keysym(u32::from(letter)),
     };
     if let Some(code) = find_key(keymap, layout, keysym, 0) {
         return Ok(Press { code, shift: false });
@@ -491,6 +557,11 @@ fn plan(
     key: OskKey,
 ) -> Result<(Keycode, Option<Keycode>), char> {
     let press = resolve(keymap, layout, key)?;
+    if let OskKey::Ctrl(_) = key {
+        return find_key(keymap, layout, Keysym::Control_L, 0)
+            .map(|ctrl| (press.code, Some(ctrl)))
+            .ok_or(key.character());
+    }
     if !press.shift {
         return Ok((press.code, None));
     }
@@ -798,7 +869,13 @@ impl BuntState {
             .focus()
             .is_some_and(|focus| same_surface(pressed, &focus))
         {
-            self.osk.tap.enabled(Instant::now());
+            let trust_fast = self
+                .window_for_surface(&self.root_surface(pressed))
+                .is_some_and(|window| {
+                    let (_, app_id) = crate::toplevels::title_and_app_id(&window);
+                    app_id.starts_with("firefox")
+                });
+            self.osk.tap.enabled(Instant::now(), trust_fast);
         }
     }
 
@@ -901,22 +978,30 @@ mod tests {
     }
 
     /// evdev 키 코드 (linux/input-event-codes.h)
+    const KEY_ESC: u32 = 1;
     const KEY_1: u32 = 2;
     const KEY_2: u32 = 3;
     const KEY_0: u32 = 11;
     const KEY_BACKSPACE: u32 = 14;
+    const KEY_TAB: u32 = 15;
     const KEY_Q: u32 = 16;
     const KEY_P: u32 = 25;
     const KEY_ENTER: u32 = 28;
+    const KEY_LEFTCTRL: u32 = 29;
     const KEY_A: u32 = 30;
     const KEY_APOSTROPHE: u32 = 40;
     const KEY_GRAVE: u32 = 41;
     const KEY_BACKSLASH: u32 = 43;
+    const KEY_C: u32 = 46;
     const KEY_M: u32 = 50;
     const KEY_COMMA: u32 = 51;
     const KEY_DOT: u32 = 52;
     const KEY_SLASH: u32 = 53;
     const KEY_SPACE: u32 = 57;
+    const KEY_UP: u32 = 103;
+    const KEY_LEFT: u32 = 105;
+    const KEY_RIGHT: u32 = 106;
+    const KEY_DOWN: u32 = 108;
 
     fn press(code: u32, shift: bool) -> Press {
         Press {
@@ -926,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    fn only_printable_ascii_backspace_and_return_are_keys() {
+    fn only_printable_ascii_console_keys_and_ctrl_letters_are_keys() {
         assert_eq!(parse_key("q"), Ok(OskKey::Char('q')));
         assert_eq!(parse_key("Q"), Ok(OskKey::Char('Q')));
         assert_eq!(parse_key(" "), Ok(OskKey::Char(' ')));
@@ -943,11 +1028,20 @@ mod tests {
             "\n",
             "\u{7f}",
             "ctrl+c",
-            "Escape",
+            "Ctrl+C",
+            "Ctrl+1",
+            "Ctrl+Alt+Delete",
+            "Ctrl+",
+            "escape",
             "XF86Switch_VT_2",
         ] {
             assert!(parse_key(refused).is_err(), "{refused:?}");
         }
+        // 단축 줄의 콘솔 키와 Ctrl+라틴 소문자
+        assert_eq!(parse_key("Escape"), Ok(OskKey::Escape));
+        assert_eq!(parse_key("Tab"), Ok(OskKey::Tab));
+        assert_eq!(parse_key("Left"), Ok(OskKey::Left));
+        assert_eq!(parse_key("Ctrl+c"), Ok(OskKey::Ctrl('c')));
     }
 
     #[test]
@@ -1018,6 +1112,30 @@ mod tests {
             Ok((code(KEY_BACKSPACE), None))
         );
         assert_eq!(plan(&keymap, 0, OskKey::Char('€')), Err('€'));
+    }
+
+    /// 단축 줄의 콘솔 키는 그 키 하나, Ctrl+글자는 왼쪽 Ctrl과 함께 누른다
+    #[test]
+    fn console_keys_and_ctrl_letters_are_planned() {
+        let Some(keymap) = us_keymap() else {
+            eprintln!("xkeyboard-config is not installed; skipping the console key test");
+            return;
+        };
+        let code = |evdev: u32| Keycode::new(evdev + 8);
+        for (key, evdev) in [
+            (OskKey::Escape, KEY_ESC),
+            (OskKey::Tab, KEY_TAB),
+            (OskKey::Left, KEY_LEFT),
+            (OskKey::Down, KEY_DOWN),
+            (OskKey::Up, KEY_UP),
+            (OskKey::Right, KEY_RIGHT),
+        ] {
+            assert_eq!(plan(&keymap, 0, key), Ok((code(evdev), None)), "{key:?}");
+        }
+        assert_eq!(
+            plan(&keymap, 0, OskKey::Ctrl('c')),
+            Ok((code(KEY_C), Some(code(KEY_LEFTCTRL))))
+        );
     }
 
     /// Shift 키가 없는 배열에서는 Shift 글자를 치지 않는다. 그냥 누르면 다른 글자(q)가 되기 때문이다
@@ -1230,6 +1348,8 @@ mod tests {
     struct Tap {
         watch: TapWatch,
         now: Instant,
+        /// 눌린 앱이 Firefox다 (뗀 뒤 곧 켠 칸을 믿는다)
+        firefox: bool,
     }
 
     impl Tap {
@@ -1237,6 +1357,15 @@ mod tests {
             Self {
                 watch: TapWatch::default(),
                 now: Instant::now(),
+                firefox: true,
+            }
+        }
+
+        /// 눌린 앱이 GTK 앱이다
+        fn gtk() -> Self {
+            Self {
+                firefox: false,
+                ..Self::new()
             }
         }
 
@@ -1266,7 +1395,7 @@ mod tests {
         /// 꺼진 글 입력을 켠다
         fn enable(&mut self) -> &mut Self {
             self.watch.enable_in_cycle = true;
-            self.watch.enabled(self.now);
+            self.watch.enabled(self.now, self.firefox);
             self
         }
 
@@ -1304,8 +1433,9 @@ mod tests {
     fn enabling_again_after_a_reset_is_a_tapped_field() {
         let mut tap = Tap::new();
         assert!(!tap.press().commit().release().tapped());
-        // 바쁜 앱은 한참 뒤에 켠다
-        assert!(tap.wait(Duration::from_secs(3)).enable_again().tapped());
+        // 한참 뒤에 다시 켠 것은 앱이 스스로 옮긴 포커스일 수 있다: 글 커서가 누른 자리에 나와야 누른 칸이다
+        assert!(!tap.wait(Duration::from_secs(3)).enable_again().tapped());
+        assert!(tap.cursor(295).tapped());
         tap.commit();
         // 앱이 바쁘면 손가락을 뗀 뒤에야 초기화와 다시 켜기를 차례로 보낸다
         assert!(tap.press().release().commit().enable_again().tapped());
@@ -1334,12 +1464,49 @@ mod tests {
     fn a_field_turned_on_soon_after_a_tap_is_a_tapped_field() {
         let mut tap = Tap::new();
         assert!(!tap.press().release().tapped());
-        assert!(tap.wait(TURN_ON_WINDOW / 2).enable().tapped());
+        assert!(tap.wait(TURN_ON_FAST / 2).enable().tapped());
         // 칸을 옮기며 끈 뒤 또 켜도 그 누르기의 결과다
-        assert!(tap.wait(TURN_ON_WINDOW / 4).enable().tapped());
+        assert!(tap.wait(TURN_ON_FAST / 4).enable().tapped());
         // 앱이 한참 뒤에 켠 칸(누른 뒤 뜬 페이지의 자동 포커스 칸)은 상관없다
         tap.press().release().wait(TURN_ON_WINDOW * 2);
         assert!(!tap.enable().tapped());
+    }
+
+    /// GTK 앱(소프트웨어)은 탭을 누르고 떼자 곧 검색 칸을 켰다. 뗀 뒤 켠 칸은 글 커서가 누른 자리에 나올 때만 누른
+    /// 칸이다
+    #[test]
+    fn a_gtk_app_turning_on_its_search_field_after_a_tab_tap_is_not_a_tap() {
+        // 소프트웨어 앱: 탭(y 300)을 누르고 떼자 5ms 뒤 검색 칸(y 400)을 켰다
+        let mut tap = Tap::gtk();
+        tap.press()
+            .release()
+            .wait(Duration::from_millis(5))
+            .enable();
+        assert!(!tap.tapped());
+        tap.cursor(400);
+        assert!(!tap.tapped());
+        // 뗀 뒤 곧 켰어도 글 커서가 누른 자리에 나오면 누른 칸이다
+        let mut tap = Tap::gtk();
+        tap.press()
+            .release()
+            .wait(Duration::from_millis(5))
+            .enable();
+        tap.cursor(295);
+        assert!(tap.tapped());
+    }
+
+    /// 링크를 누른 뒤 0.5초 만에 뜬 페이지가 검색 칸을 스스로 켰다(네이버). 글 커서가 누른 자리에 나올 때만 누른 칸이다
+    #[test]
+    fn a_field_turned_on_late_needs_the_cursor_where_the_finger_was() {
+        let mut tap = Tap::new();
+        tap.press().release().wait(Duration::from_millis(500));
+        assert!(!tap.enable().tapped());
+        // 페이지 위쪽의 검색 칸
+        assert!(!tap.cursor(120).tapped());
+        // 누른 자리의 칸이면 띄운다
+        tap.press().release().wait(Duration::from_millis(500));
+        assert!(!tap.enable().tapped());
+        assert!(tap.cursor(295).tapped());
     }
 
     /// GTK3(Firefox)는 칸이 켜진 동안 창의 어디를 눌러도 초기화 없이 다시 켠다. 글 커서로 가린다

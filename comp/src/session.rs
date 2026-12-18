@@ -70,6 +70,7 @@ pub const TRUSTED_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const TRANSLATIONS: &Sources = &[
     ("ko", include_str!("../../i18n/ko/bunt-comp.ftl")),
     ("en", include_str!("../../i18n/en/bunt-comp.ftl")),
+    ("zh-Hans", include_str!("../../i18n/zh-Hans/bunt-comp.ftl")),
 ];
 
 /// 세션 상태 (BuntState::session)
@@ -265,16 +266,21 @@ impl BuntState {
         match event {
             logind::Event::Lock => self.lock_screen("logind asked to lock the session"),
             logind::Event::PrepareForSleep(true) => {
+                self.idle.sleeping = true;
                 if let Some(logind) = &self.session.logind {
                     logind.darken_screen(true);
                 }
                 self.lock_before_sleep();
             }
             logind::Event::PrepareForSleep(false) => {
+                self.idle.sleeping = false;
+                self.idle.resumed_at = Some(Instant::now());
                 if let Some(logind) = &self.session.logind {
                     logind.take_sleep_inhibitor();
                     logind.darken_screen(false);
                 }
+                // 잠자기에서 깨면 쓰지 않을 때 끈 화면도 켠다 (idle.rs)
+                self.idle_wake();
             }
         }
     }

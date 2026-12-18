@@ -42,6 +42,31 @@ setup-error-password-invalid = The password can’t contain line breaks or be to
 setup-error-password-mismatch = The passwords don’t match. Enter them again.
 setup-error-failed = Couldn’t create the account: { $error }
 
+# Steps before the account in first-boot setup (greeter/src/first_run.rs). Same card as the account
+setup-back = Back
+setup-later = Not Now
+# Accessible name of the dots under the card
+setup-step = Step { $step } of { $total }
+setup-language-title = Language & Region
+setup-language-display = Display Language
+setup-timezone = Time Zone
+setup-input-sources = Input Sources
+setup-input-abc = ABC
+setup-input-hangul = 2-Set Korean
+setup-language-error = Couldn’t change the language: { $error }
+setup-timezone-error = Couldn’t change the time zone: { $error }
+setup-wifi-title = Choose a Wi-Fi Network
+setup-wifi-searching = Looking for networks…
+setup-wifi-password = Password
+setup-wifi-join = Join
+setup-wifi-joining = Joining…
+setup-wifi-connected = Connected
+# Accessible name of the lock symbol
+setup-wifi-secured = Password required
+setup-wifi-wrong-password = Couldn’t join “{ $name }”. Check the password.
+setup-wifi-error = Couldn’t join: { $error }
+setup-wifi-enterprise = Enterprise (802.1X) networks aren’t supported yet.
+
 # Lock screen (bunt-lock, like Lock Screen on macOS). The clock, password field and wrong-password text above are shared
 # After several wrong passwords. $count: seconds or minutes left
 lock-retry-seconds = { $count ->

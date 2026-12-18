@@ -20,6 +20,22 @@ pub struct Prefs {
     /// 클램쉘 모드 (lid.rs): 덮개를 닫아도 바깥 화면으로 계속 쓴다. 없으면 켬. 표보다 앞에 와야 한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clamshell: Option<bool>,
+    /// 사람의 입력이 이만큼(초) 없으면 화면을 끈다 (idle.rs). 없으면 기본값, 0이면 끄지 않는다. 표보다 앞에 와야
+    /// 한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_blank_secs: Option<u32>,
+    /// 배터리로 쓰는 중 사람의 입력이 이만큼(초) 없으면 잠든다 (idle.rs). 없으면 기본값, 0이면 잠들지 않는다.
+    /// 충전기나 컴퓨터에 꽂혀 있으면 잠들지 않는다(노트북처럼 쓴다). 표보다 앞에 와야 한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_sleep_secs: Option<u32>,
+    /// 깨어 있기 (idle.rs). 로그아웃과 재부팅 뒤에도 그대로 둔다: 다시 로그인할 때마다 꺼지면 사람이 매번 다시
+    /// 켜야 한다. 없으면 꺼짐. 표보다 앞에 와야 한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stay_awake: Option<bool>,
+    /// 화면이 꺼진 뒤 잠그기까지의 초 (idle.rs). 없으면 0(바로), u32::MAX면 잠그지 않는다(잠들 때도). 표보다 앞에
+    /// 와야 한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_after_blank_secs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<KeyRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

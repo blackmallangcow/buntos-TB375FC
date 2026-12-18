@@ -1,20 +1,23 @@
 // SPDX-FileCopyrightText: 2026 buntOS contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! bunt-greeter: 로그인 화면과 처음 켤 때의 계정 만들기. greetd가 로그인 화면 사용자(_greetd)로
-//! 띄운 컴포지터(bunt-comp, /etc/buntos/greeter.toml)의 셸로 뜬다. 정규 계정이 없으면 macOS 설정
-//! 지원처럼 계정을 만들고(buntd-setup) 바로 그 계정으로 로그인한다. 계정이 있으면 macOS 로그인
-//! 창처럼 흐린 배경화면 위에 시각, 사진, 이름, 암호 칸을 보인다. 로그인은 greetd IPC로 한다.
+//! bunt-greeter: 로그인 화면과 처음 켜기 설정. greetd가 로그인 화면 사용자(_greetd)로 띄운 컴포지터(bunt-comp,
+//! /etc/buntos/greeter.toml)의 셸로 뜬다. 정규 계정이 없으면 macOS 설정 지원처럼 언어와 지역, Wi-Fi, 계정을
+//! 차례로 정하고(first_run.rs, 시스템에 쓰는 일은 buntd-setup) 바로 그 계정으로 로그인한다. 계정이 있으면 macOS
+//! 로그인 창처럼 흐린 배경화면 위에 시각, 사진, 이름, 암호 칸을 보인다. 로그인은 greetd IPC로 한다.
 //!
 //! 개발할 때는 `bunt-greeter --preview login|create|signing-in`로 greetd 없이 화면만 볼 수 있다
+//! (create는 처음 켜기 설정 전체다)
 
 mod accounts;
 mod avatar;
 mod background;
 mod clock;
 mod create;
+mod first_run;
 mod login;
 mod startup_sound;
+mod wifi;
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -28,9 +31,14 @@ const STYLE: &str = concat!(
     include_str!("../../theme/tokens.css"),
     include_str!("../data/style.css")
 );
+/// 바뀐 곳: 처음 켜기에서 고를 수 있는 표시 언어(bunt_i18n::LANGUAGES)마다 번역이 있어야 한다(간체 중국어를 더함)
 const TRANSLATIONS: &Sources = &[
     ("ko", include_str!("../../i18n/ko/bunt-greeter.ftl")),
     ("en", include_str!("../../i18n/en/bunt-greeter.ftl")),
+    (
+        "zh-Hans",
+        include_str!("../../i18n/zh-Hans/bunt-greeter.ftl"),
+    ),
 ];
 /// 로그인한 뒤 greetd가 띄우는 사용자 세션
 const SESSION_COMMAND: &str = "/usr/libexec/buntos/session";
@@ -67,7 +75,8 @@ fn loading_fraction(elapsed: Duration) -> f64 {
 
 /// 로그인 화면이 함께 쓰는 것
 pub struct Shared {
-    pub tr: Rc<Translations>,
+    /// 지금 표시 언어의 번역. 바뀐 곳: 처음 켜기에서 언어를 고르면 바뀌므로 RefCell에 두고 [`Shared::tr`]로 읽는다
+    tr: RefCell<Rc<Translations>>,
     /// greetd 없이 화면만 보는 중 (--preview)
     pub preview: bool,
     stack: gtk::Stack,
@@ -79,6 +88,23 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// 지금 표시 언어의 번역
+    pub fn tr(&self) -> Rc<Translations> {
+        self.tr.borrow().clone()
+    }
+
+    /// 표시 언어를 바꾼다 (처음 켜기). 이미 만든 화면은 부른 쪽이 다시 만든다. 창에 `lang-<코드>` 클래스를 달아
+    /// 한자를 그 언어의 글자 모양으로 그리게 한다(style.css)
+    pub fn set_language(&self, code: &str) {
+        let tr = Translations::for_language(TRANSLATIONS, code);
+        let old = std::mem::replace(&mut *self.tr.borrow_mut(), Rc::new(tr));
+        self.window
+            .remove_css_class(&language_class(&old.language()));
+        let tr = self.tr();
+        self.window.add_css_class(&language_class(&tr.language()));
+        self.window.set_title(Some(&tr.get("app-title")));
+    }
+
     /// 정규 계정을 다시 읽어 로그인 화면으로 간다 (예: 계정이 이미 있다는 답을 받았을 때)
     pub fn show_login(self: &Rc<Self>) {
         if let Some(old) = self.login.take() {
@@ -132,6 +158,11 @@ impl Shared {
     }
 }
 
+/// 창의 언어 클래스 (예: zh-Hans → lang-zh-hans)
+fn language_class(code: &str) -> String {
+    format!("lang-{}", code.to_lowercase())
+}
+
 /// 사용자 세션 명령과 환경 (greetd start_session)
 pub fn session() -> (Vec<String>, Vec<String>) {
     (
@@ -178,7 +209,7 @@ fn build(app: &gtk::Application, tr: &Rc<Translations>, preview: Option<View>) {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title(tr.get("app-title"))
-        .css_classes(["greeter"])
+        .css_classes(["greeter".to_owned(), language_class(&tr.language())])
         .build();
     let titlebar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     titlebar.set_visible(false);
@@ -225,7 +256,7 @@ fn build(app: &gtk::Application, tr: &Rc<Translations>, preview: Option<View>) {
     keyboard.connect_next_source(move || fcitx.next());
 
     let shared = Rc::new(Shared {
-        tr: tr.clone(),
+        tr: RefCell::new(tr.clone()),
         preview: preview.is_some(),
         stack: stack.clone(),
         window: window.clone(),
@@ -246,7 +277,8 @@ fn build(app: &gtk::Application, tr: &Rc<Translations>, preview: Option<View>) {
     match view {
         View::Login => shared.show_login(),
         View::Create => {
-            let view = create::build(&shared);
+            // 바뀐 곳: 계정 카드 하나 대신 처음 켜기 설정(언어와 지역, Wi-Fi, 계정)을 띄운다
+            let view = first_run::build(&shared);
             stack.add_named(&view, Some("create"));
             stack.set_visible_child(&view);
         }
@@ -317,5 +349,24 @@ mod tests {
     #[test]
     fn every_language_has_the_same_messages() {
         bunt_i18n::check_same_messages(TRANSLATIONS).unwrap();
+    }
+
+    #[test]
+    fn every_listed_language_has_a_translation() {
+        for language in bunt_i18n::LANGUAGES {
+            assert!(
+                TRANSLATIONS.iter().any(|(code, _)| *code == language.code),
+                "no bunt-greeter.ftl for {}",
+                language.code
+            );
+            let tr = Translations::for_language(TRANSLATIONS, language.code);
+            assert_eq!(tr.language(), language.code);
+        }
+    }
+
+    #[test]
+    fn language_classes_match_the_style_sheet() {
+        assert_eq!(language_class("zh-Hans"), "lang-zh-hans");
+        assert!(STYLE.contains(".lang-zh-hans"));
     }
 }
