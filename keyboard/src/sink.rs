@@ -81,6 +81,9 @@ impl KeySink for EditableKeys {
             Output::Command(_) => {}
             // 단축 줄의 콘솔 키와 ctrl도 마찬가지다
             Output::Key(_) | Output::Ctrl(_) => {}
+            // 천지인은 셸의 창에서만 쓴다(view.rs). 이 창들에는 입력기가 없어 두벌식 자리의 라틴 글자가 그대로 들어가므로
+            // 혹시 와도 넣지 않는다
+            Output::Replace { .. } => {}
         }
     }
 }

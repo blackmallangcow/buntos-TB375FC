@@ -913,6 +913,14 @@ impl BuntState {
         let layer = map
             .layers()
             .find(|layer| self.is_keyboard(layer.namespace(), layer.wl_surface()))?;
+        // 떠 있는 키보드(셸의 천지인 자판. 화면 왼쪽 끝에 붙지 않고 오른쪽 아래 모서리에 뜬다)는 창을 줄이지 않는다
+        let anchor = layer.cached_state().anchor;
+        if !anchor.contains(
+            smithay::wayland::shell::wlr_layer::Anchor::LEFT
+                | smithay::wayland::shell::wlr_layer::Anchor::RIGHT,
+        ) {
+            return None;
+        }
         let geo = map.layer_geometry(layer)?;
         let top = with_states(layer.wl_surface(), |states| {
             input_top(
