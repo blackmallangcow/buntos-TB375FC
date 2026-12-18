@@ -219,7 +219,8 @@ impl KeyboardPage {
             return;
         };
         let compositor = Remote::new(&bus, COMPOSITOR, COMPOSITOR_PATH);
-        let fcitx = Remote::new(&bus, FCITX, FCITX_PATH);
+        // fcitx5는 컴포지터가 띄운다. 꺼져 있을 때 이 페이지가 D-Bus로 띄우면 입력기가 키보드와 이어지지 못한다
+        let fcitx = Remote::new(&bus, FCITX, FCITX_PATH).without_auto_start();
         self.compositor.replace(Some(compositor.clone()));
         self.fcitx.replace(Some(fcitx.clone()));
         if self.shortcuts_changed.borrow().is_none() {
