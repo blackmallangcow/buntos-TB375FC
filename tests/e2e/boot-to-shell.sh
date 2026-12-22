@@ -481,7 +481,7 @@ if [[ "$agent_refs" != NONE ]]; then
 	echo "e2e 6번(키보드 단축키): ${SECONDS}초, ${passed}개 통과"
 fi
 
-# e2e 4번: 한글 입력. 키는 QMP로 넣어 libinput → 컴포지터 → fcitx5(input-method-v2, fcitx5-hangul) → 앱
+# e2e 4번: 한글과 병음 입력. 키는 QMP로 넣어 libinput → 컴포지터 → fcitx5(input-method-v2) → 앱
 # (text-input-v3)의 실제 길로 조합하게 하고, 결과는 게스트 쪽 도우미(tests/e2e/hangul.sh)가 에이전트(앱의 글)와
 # 입력기 상태로 읽는다. 기대값은 macOS 한국어 두벌식과 fcitx5-hangul의 기본 동작이다. e2e 5·6번이 연 텍스트
 # 편집기와 시스템 설정을 그대로 쓰고, 터미널(foot)과 Firefox는 새로 띄운다
@@ -602,9 +602,35 @@ if [[ "$agent_refs" != NONE ]]; then
 		guest firefox-focus first
 		check "Firefox: 조합 중 같은 창의 다른 칸에 포커스를 옮겨도 조합하던 글자가 남는다" "$answer" "[안녕][한글 한]"
 	fi
+
+	# 병음(拼音): 입력 소스에 더하면 메뉴 막대가 따라가고, 실제 키로 친 병음이 한자가 된다. 후보의 차례는 사전과 쓴 기록에
+	# 달려, 첫 후보가 분명한 你好로만 본다. 키보드가 있어 화면 키보드가 없으므로 후보는 입력기의 후보 창에 뜬다(e2e 11번은
+	# 화면 키보드의 후보 줄을 본다). 끝나면 입력 소스를 이미지의 기본으로 되돌린다
+	guest sources pinyin
+	check "입력 소스에 병음을 더한다" "$answer" 3
+	guest clear pinyin
+	[[ "$answer" == ready ]] || fail "e2e 4번: 병음을 준비하지 못했다 ($answer)"
+	guest state
+	check "병음을 고르면 메뉴 막대가 '拼'이다" "$answer" "pinyin 拼"
+	keys type:nihao keys:spc sleep:0.5
+	guest value
+	check "병음 nihao와 스페이스: 你好" "$answer" "[你好]"
+	keys type:nihao keys:comma sleep:0.5
+	guest value
+	check "병음을 치는 중 쉼표는 첫 후보를 넣고 전각 쉼표가 된다: 你好你好，" "$answer" "[你好你好，]"
+	guest clear pinyin
+	keys type:nihaoo keys:backspace keys:spc type:abc keys:ret sleep:0.5
+	guest value
+	check "치는 중 Backspace는 글자 하나를 지우고 Enter는 친 글자를 그대로 넣는다: 你好abc" "$answer" "[你好abc]"
+	guest clear pinyin
+	keys type:ni keys:shift type:hao keys:spc sleep:0.5
+	guest value
+	check "왼쪽 Shift만 눌렀다 떼도 병음이 이어진다: 你好" "$answer" "[你好]"
+	guest sources default
+	check "입력 소스를 ABC와 두벌식으로 되돌린다" "$answer" 2
 	guest cleanup
-	((failed == 0)) || fail "e2e 4번(한글 입력): ${failed}개 실패"
-	echo "e2e 4번(한글 입력): ${SECONDS}초, ${passed}개 통과"
+	((failed == 0)) || fail "e2e 4번(한글과 병음 입력): ${failed}개 실패"
+	echo "e2e 4번(한글과 병음 입력): ${SECONDS}초, ${passed}개 통과"
 fi
 
 # e2e 7번: 화면 잠금(ARCHITECTURE 6.5). ⌃⌘Q로 잠그면 잠금 화면이 뜨고, 잠긴 동안 에이전트의 화면 읽기와 앱
@@ -933,7 +959,7 @@ if [[ "$agent_refs" != NONE ]]; then
 fi
 
 # e2e 11번: 화면 키보드와 단축 줄(ARCHITECTURE 5.1, 5.2). 키보드와 태블릿을 떼고 터치 화면을 붙여 터치 모드로 간 뒤, 손가락만으로
-# 친 글을 단축 줄로 오려두고 복사해 붙여 넣는다. 결과는 게스트 쪽 도우미(tests/e2e/touch-keyboard.sh)가 앱의 글과 터미널이 받은
+# 친 글을 단축 줄로 오려두고 복사해 붙여 넣고, 병음의 후보를 단축 줄에서 고른다. 결과는 게스트 쪽 도우미(tests/e2e/touch-keyboard.sh)가 앱의 글과 터미널이 받은
 # 바이트로 읽는다. 화면 키보드는 에이전트에 보이지 않으므로(6.3절) 단추는 화면의 픽셀로 본다
 if [[ "$agent_refs" != NONE ]]; then
 	push tests/e2e/touch-keyboard.sh /tmp/e2e-touch-keyboard.sh
@@ -945,6 +971,11 @@ if [[ "$agent_refs" != NONE ]]; then
 	copy_key=touch:128,$bar_y
 	paste_key=touch:211,$bar_y
 	return_key=touch:1168,626
+	# 후보 줄은 붙여넣기 다음 칸(9칸)에서 시작해 펼치는 단추(마지막 3칸) 앞까지다. 두 글자 후보의 너비는 92픽셀이다. 펼친 판은
+	# 글자판 자리에 여섯 칸씩이고 한 줄이 48픽셀이다
+	first_candidate=touch:299,$bar_y
+	expand_key=touch:1234,$bar_y
+	first_in_panel=touch:110,548
 	# 글자 하나의 손가락 동작 (글자 쪽의 QWERTY. 글자 키는 4칸이고, 둘째 줄은 2칸, 셋째 줄은 5칸 들였다)
 	osk_letter() {
 		local row letters start y head
@@ -975,6 +1006,10 @@ if [[ "$agent_refs" != NONE ]]; then
 			fi
 		done
 		echo "${shown[*]:-none}"
+	}
+	# 단축 줄의 후보 자리에 글이 있는지 (펼치는 단추는 빼고 본다)
+	candidate_row() {
+		if (($(keys "dark:$work/bar.ppm,256,$((bar_y - 16)),1180,$((bar_y + 16))") > 15)); then echo shown; else echo empty; fi
 	}
 
 	guest prepare
@@ -1020,6 +1055,31 @@ if [[ "$agent_refs" != NONE ]]; then
 	check "암호 시트를 닫으면 텍스트 편집기로 돌아온다" "$answer" org.gnome.TextEditor
 	keys sleep:1 touch:640,200 sleep:2
 	check "보통 칸으로 돌아오면 세 단추가 다시 있다" "$(bar_buttons)" "cut copy paste"
+
+	# 병음: 손가락으로 치면 후보가 단축 줄의 빈 자리에 뜨고, 누른 후보가 들어간다. 단추 셋은 그대로다. 앞의 글을 모두 고르고 쳐서
+	# 바꾼다. 클립보드의 글은 아래의 잠금 화면과 터미널이 쓴다
+	guest sources pinyin
+	check "입력 소스를 병음으로 바꾼다" "$answer" pinyin
+	check "치기 전에는 후보 줄이 비어 있다" "$(candidate_row)" empty
+	guest select-all
+	osk_type nihao
+	keys sleep:1
+	check "병음을 치면 단축 줄에 후보가 있다" "$(candidate_row)" shown
+	check "후보가 떠도 단추 셋은 그대로다" "$(bar_buttons)" "cut copy paste"
+	keys "$first_candidate" sleep:1
+	guest value
+	check "후보 줄의 첫 후보를 누르면 들어간다" "$answer" "[你好]"
+	check "넣고 나면 후보 줄이 빈다" "$(candidate_row)" empty
+	osk_type nihao
+	keys sleep:1 "$expand_key" sleep:1 "$first_in_panel" sleep:1
+	guest value
+	check "펼친 판에서 후보를 누르면 들어간다" "$answer" "[你好你好]"
+	osk_type nihao
+	keys sleep:1 "$first_candidate" sleep:1
+	guest value
+	check "판은 후보를 넣으면 접혀 글자판으로 다시 친다" "$answer" "[你好你好你好]"
+	guest sources default
+	check "입력 소스를 영문으로 되돌린다" "$answer" keyboard-us
 
 	# 잠금 화면의 키보드에는 단축 줄이 없다. 단축 줄의 붙여넣기 자리를 눌러도 클립보드의 글이 암호 칸에 들어가지 않아, 그대로 친
 	# 암호로 풀린다

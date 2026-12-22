@@ -67,11 +67,11 @@ VM 안에서 다음을 확인한다.
 limactl shell buntos-dev tools/image/build.sh qemu-aarch64
 ```
 
-e2e 1번(부팅 → 로그인 화면 → 셸), e2e 8번(데스크탑 항목), e2e 5번(에이전트의 앱 간 제어), e2e 6번(키보드 단축키), e2e 4번(한글 입력), e2e 7번(화면 잠금), e2e 10번(클립보드), e2e 9번(패키지 매니저), e2e 11번(화면 키보드와 단축 줄)을 이 차례로 한 부팅에서 돌린다.
+e2e 1번(부팅 → 로그인 화면 → 셸), e2e 8번(데스크탑 항목), e2e 5번(에이전트의 앱 간 제어), e2e 6번(키보드 단축키), e2e 4번(한글과 병음 입력), e2e 7번(화면 잠금), e2e 10번(클립보드), e2e 9번(패키지 매니저), e2e 11번(화면 키보드와 단축 줄)을 이 차례로 한 부팅에서 돌린다.
 - e2e 1번은 들어갈 때와 맨 끝에 로그아웃할 때 컴포지터가 앞 화면의 모드를 이어받았는지 저널로 본다(`keeping the mode of the previous compositor`, `comp/src/handover.rs`). 로그아웃 뒤에 로그인 화면이 다시 떠야 전원을 끈다.
 - 시험 계정을 자격 증명으로 넘겨 부팅하고, 로그인 화면에 QMP로 암호를 쳐 들어간 뒤 sudo가 암호를 묻는지 보고, 에이전트로 그래픽 셸을 확인한 다음 e2e 5번(`tests/e2e/agent-apps.sh`)을 돌린다. 그 뒤 "사람과 AI가 함께 쓰기" 블록(`together-*`, 약 30~60초)이 돈다. AI가 편집기에 치는 동안 QMP로 사람이 설정 검색 칸을 누르고 친다. 사람이 누를 자리는 AI가 그 칸을 포인터로 누른 답의 화면 좌표에서 읽는다.
 - e2e 6번은 QMP로 단축키를 넣고 게스트 쪽 도우미(`tests/e2e/shortcuts.sh`)로 결과를 읽는다.
-- e2e 4번은 QMP로 두벌식 자판의 키를 쳐(`dkssud` → 안녕) fcitx5가 조합하게 하고, 게스트 쪽 도우미(`tests/e2e/hangul.sh`)가 앱의 글(에이전트), 입력기 상태(`fcitx5-remote`, fcitx5 D-Bus `DebugInfo`), 메뉴 막대의 입력 소스 표시, 터미널(foot)의 cat이 받은 바이트를 읽는다. 텍스트 편집기, 시스템 설정, foot, Firefox(새 프로필)를 쓴다.
+- e2e 4번은 QMP로 두벌식 자판의 키를 쳐(`dkssud` → 안녕) fcitx5가 조합하게 하고, 게스트 쪽 도우미(`tests/e2e/hangul.sh`)가 앱의 글(에이전트), 입력기 상태(`fcitx5-remote`, fcitx5 D-Bus `DebugInfo`), 메뉴 막대의 입력 소스 표시, 터미널(foot)의 cat이 받은 바이트를 읽는다. 텍스트 편집기, 시스템 설정, foot, Firefox(새 프로필)를 쓴다. 병음은 입력 소스에 더해 편집기에서 보고, 끝나면 뺀다.
 - e2e 7번은 QMP로 ⌃⌘Q를 넣어 화면을 잠그고 잠금 화면에 암호를 쳐 푼다. 게스트 쪽 도우미(`tests/e2e/session-lock.sh`)가 컴포지터 API(`GetLocked`)와 저널로 잠김과 에이전트 거절을 읽는다.
 - e2e 9번은 게스트에서 작은 `.deb`와 AppImage를 만들어(`tests/e2e/packages.sh`) 패키지 매니저로 설치, 실행, 제거한다. 인증 창의 암호는 QMP로 친다. apt 보호(설계안 5.5.1절)도 여기서 본다.
 - e2e 10번은 `wl-copy`·`wl-paste`와 작은 Wayland 클라이언트(`tests/e2e/wayland-probe.py`)로 포커스 없는 클립보드 프로토콜과 샌드박스 클라이언트 막기를 보고(`tests/e2e/clipboard.sh`), 모든 앱 패널의 클립보드 기록에는 QMP로 키를 넣는다. 사람만 답하는 창이라 에이전트로는 고르지 못한다.
