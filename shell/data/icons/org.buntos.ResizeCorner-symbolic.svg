@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 buntOS contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- 제어 항목의 크기 조절 손잡이: 항목의 둥근 모서리를 따라가는 활. 28px로 그리면 그림의 오른쪽 아래에서 2px 안이 항목의
+     모서리이고, 활은 항목의 모서리(반지름 32px)에 걸친 5px 선이다 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#000" d="M14.78 2.49A19.14 19.14 0 0 1 2.49 14.78A1.43 1.43 0 0 1 1.6 12.06A16.29 16.29 0 0 0 12.06 1.6A1.43 1.43 0 0 1 14.78 2.49Z"/>
+</svg>
