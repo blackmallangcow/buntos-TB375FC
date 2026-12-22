@@ -381,3 +381,10 @@ face-hud-dark = 너무 어둡습니다
 auth-face-scanning = 얼굴을 확인하는 중…
 auth-face-match = 확인했습니다
 auth-face-no-match = 얼굴을 인식하지 못했습니다. 암호를 입력하십시오.
+
+## 하루 한 번 업데이트 확인의 알림 (shell/src/updates.rs). 누르면 시스템 설정의 소프트웨어 업데이트를 연다
+updates-title = 업데이트가 있습니다
+updates-kernel = 커널 #{ $build }
+updates-packages = 앱과 시스템 부품 { $count }개
+updates-packages-security = 앱과 시스템 부품 { $count }개(보안 고침 { $security }개)
+updates-separator = { ", " }

@@ -350,6 +350,7 @@ dependencies = [
  "bunt-face-glyph",
  "bunt-i18n",
  "bunt-keyboard",
+ "bunt-packagekit",
  "bunt-sound",
  "gdk4-wayland",
  "gio-unix",

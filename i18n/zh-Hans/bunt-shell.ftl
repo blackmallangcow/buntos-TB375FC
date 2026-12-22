@@ -382,3 +382,10 @@ face-hud-dark = 太暗
 auth-face-scanning = 正在检查你的面孔…
 auth-face-match = 已验证
 auth-face-no-match = 未能识别你的面孔。请输入你的密码。
+
+## 每天检查更新的通知（shell/src/updates.rs）。点按后打开“系统设置”中的“软件更新”
+updates-title = 有可用更新
+updates-kernel = 内核 #{ $build }
+updates-packages = { $count } 个应用和系统组件
+updates-packages-security = { $count } 个应用和系统组件（{ $security } 个安全修复）
+updates-separator = 、
