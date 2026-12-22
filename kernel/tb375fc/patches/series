@@ -378,3 +378,5 @@
 0275-wifi-mt76-mt7921-send-the-RX-filter-again-after-a-SoC-restart.patch
 # 0276: SCP 센서 허브의 빛 센서(IIO tb375fc-als). 화면 밝기 자동 조절이 쓴다
 0276-iio-light-add-the-Lenovo-TB375FC-SCP-sensor-hub-ambient-light.patch
+# 0277: 가젯을 뗀 채 잠들었다 깨면 포트 0의 전원을 다시 켠다. 잠자기 훅이 가젯을 떼므로 USB-C가 양쪽 역할이 된 뒤로 깰 때마다 USB가 끊겼다
+0277-usb-mtu3-power-port-0-on-again-after-a-sleep-without-a-gadget.patch
