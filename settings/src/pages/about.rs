@@ -113,16 +113,22 @@ fn device_name(context: &Rc<Context>) -> gtk::Box {
         }
         apply.set_sensitive(false);
         let name = entry.text().to_string();
-        let context = context.clone();
+        let (context, apply) = (context.clone(), apply.clone());
         glib::spawn_future_local(async move {
-            let args = (name.as_str(), false).to_variant();
+            let args = (name.as_str(), true).to_variant();
             match HOSTNAME.call("SetStaticHostname", &args).await {
                 Ok(_) => {
                     let mut args = FluentArgs::new();
                     args.set("name", name);
                     context.notify(&context.tr.get_with("about-device-name-saved", &args));
                 }
-                Err(err) => context.notify_error("about-device-name-error", err.message()),
+                Err(err) => {
+                    // 다시 누를 수 있게 한다. 인증 창에서 취소한 것은 알리지 않는다
+                    apply.set_sensitive(true);
+                    if !system::authentication_dismissed(&err) {
+                        context.notify_error("about-device-name-error", err.message());
+                    }
+                }
             }
         });
     };

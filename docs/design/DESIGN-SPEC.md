@@ -765,7 +765,7 @@ macOS 26 시스템 설정을 따른다. 코드는 `settings/src/window.rs`(틀),
 | `mouse` | 마우스 | 회색 | 컴포지터 API, `org.gnome.desktop.peripherals.mouse`, `org.gnome.desktop.interface` |
 | `trackpad` | 트랙패드 | 회색 | 컴포지터 API |
 | `language` | 언어 | 남색 | 사용자 환경(`~/.config/environment.d`) |
-| `datetime` | 날짜와 시간 | 회색 | timedated |
+| `datetime` | 날짜와 시간 | 회색 | timedated, systemd-timesyncd(`/run/systemd/timesync/synchronized`) |
 | `default-apps` | 기본 앱 | 파랑 | mimeapps.list (GIO), shared-mime-info |
 | `users` | 사용자 및 그룹 | 파랑 | AccountsService, passwd(script) |
 | `agent` | AI 에이전트 | 분홍 | `/etc/buntos/agent-access.toml`(`bunt-access-helper`, pkexec), 요청 기록 |
@@ -789,6 +789,12 @@ macOS 26 시스템 설정을 따른다. 코드는 `settings/src/window.rs`(틀),
 | 완충 | 충전 완료됨 |
 | 연결됐지만 충전하지 않음 | 전원 연결됨, 배터리 충전 중이 아님 |
 | 배터리 사용 중 | 배터리 사용 중, 3시간 48분 남음. 모르면 배터리 사용 중 |
+
+**날짜와 시간 페이지.** 시간에 관한 것은 모두 이 페이지에 둔다.
+- 첫 묶음: "자동으로 시간 맞추기", "시간 동기화"(마지막 동기화 때와 "지금 동기화" 단추), "날짜와 시간"(지금 시각과 "설정…" 단추). 앞의 둘은 시간 동기화 서비스(systemd-timesyncd)가 있을 때만 보인다.
+- "지금 동기화"는 서비스를 다시 띄워 다음 차례(길면 34분 뒤)를 기다리지 않고 시간 서버에 묻는다. 25초 동안 답이 없으면 인터넷 연결을 확인하라고 알린다. 자동으로 맞추기가 꺼져 있으면 한 번 맞추고 도로 끈다.
+- "설정…"은 달력과 시·분 칸이 있는 시트를 연다. 자동으로 맞추는 동안에는 timedated가 거절하므로 단추를 흐리게 하고 이유를 행에 적는다.
+- 둘째 묶음: 시간대, 24시간제.
 
 **메뉴 막대 페이지.** macOS 26의 메뉴 막대를 따른다.
 - 맨 위 묶음: "자동으로 메뉴 막대 가리기 및 보기"(항상, 최대화하거나 전체 화면일 때, 전체 화면일 때, 안 함)와 "메뉴 막대 배경 보기".

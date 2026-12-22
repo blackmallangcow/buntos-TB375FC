@@ -611,6 +611,61 @@ checkbutton.sheet-indent {
   margin-left: 74px;
 }
 
+/* 날짜와 시간 설정 시트: 달력과 시·분 칸. GTK 기본 모양의 테두리와 단추 판을 벗긴다 */
+.sheet calendar {
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--group-bg);
+  color: var(--label);
+}
+
+.sheet calendar > header {
+  border: none;
+  background: none;
+}
+
+.sheet calendar > header button {
+  padding: 2px 8px;
+  background: none;
+}
+
+.sheet calendar > header button:hover {
+  background: var(--pressed);
+}
+
+.sheet calendar > grid > label.day-number {
+  min-height: 24px;
+  border-radius: var(--radius-sm);
+}
+
+.sheet calendar > grid > label.day-number:selected {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+spinbutton.time-spin {
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--content-bg);
+  box-shadow: inset 0 0 0 1px var(--separator);
+  color: var(--label);
+}
+
+spinbutton.time-spin:focus-within {
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.sheet spinbutton.time-spin > button {
+  min-width: 30px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  background: none;
+}
+
+.sheet spinbutton.time-spin > button:hover {
+  background: var(--pressed);
+}
+
 list.source-picker > row {
   padding: 6px 0;
 }
@@ -732,4 +787,14 @@ window.touch switch {
 .arrangement-sheet-canvas {
   border-radius: 10px;
   background: var(--control-bg);
+}
+
+/* 날짜와 시간 설정 시트: 달력의 날과 시·분 단추 */
+window.sheet.touch calendar > grid > label.day-number {
+  min-height: 36px;
+}
+
+window.sheet.touch spinbutton.time-spin > button {
+  min-width: 44px;
+  min-height: 40px;
 }
