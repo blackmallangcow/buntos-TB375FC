@@ -115,7 +115,12 @@ if [[ -n "${E2E_LOG_DIR:-}" ]]; then
 	journal_port=(-device "virtio-serial-pci,id=e2e-serial" -chardev "file,id=e2e-journal,path=$work/journal.log"
 		-device "virtserialport,bus=e2e-serial.0,chardev=e2e-journal,name=org.buntos.e2e.journal")
 fi
-BUNTOS_IMAGE_DIR="$image_dir" "$repo/tools/image/build.sh" "$board" vm -- -S -qmp "unix:$work/qmp.sock,server=on,wait=off" \
+# x86-64의 QEMU는 PS/2 키보드와 마우스를 기본으로 단다. 뗄 수 없어 e2e 11번이 터치 모드로 가지 못하므로 뺀다
+machine=()
+if [[ "$board" == x86_64* ]]; then
+	machine=(-machine i8042=off)
+fi
+BUNTOS_IMAGE_DIR="$image_dir" "$repo/tools/image/build.sh" "$board" vm -- "${machine[@]}" -S -qmp "unix:$work/qmp.sock,server=on,wait=off" \
 	-device virtio-gpu-pci \
 	-device pcie-root-port,id=e2e-keyboard-port,chassis=11,slot=11 \
 	-device virtio-keyboard-pci,id=e2e-keyboard,bus=e2e-keyboard-port \
