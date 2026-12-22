@@ -24,3 +24,5 @@ keyboard-left = Left Arrow
 keyboard-down = Down Arrow
 keyboard-up = Up Arrow
 keyboard-right = Right Arrow
+keyboard-more-candidates = More candidates
+keyboard-fewer-candidates = Fewer candidates

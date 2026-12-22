@@ -33,6 +33,15 @@ pub fn console_keys_of(input_method: &str) -> bool {
     input_method.starts_with("keyboard-")
 }
 
+/// 입력기가 내는 후보의 언어. 간체와 한국 한자는 같은 글자(코드)도 모양이 달라 글꼴을 언어로 고른다
+pub fn candidate_language(input_method: &str) -> Option<&'static str> {
+    match input_method {
+        "pinyin" | "shuangpin" => Some("zh-cn"),
+        "hangul" => Some("ko"),
+        _ => None,
+    }
+}
+
 /// 그룹에서 지금 입력기 다음의 입력기 (끝에서는 처음으로)
 pub fn next_in_group(group: &[String], current: &str) -> Option<String> {
     let index = group.iter().position(|item| item == current)?;

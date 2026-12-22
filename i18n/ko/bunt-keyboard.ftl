@@ -24,3 +24,5 @@ keyboard-left = 왼쪽 화살표
 keyboard-down = 아래쪽 화살표
 keyboard-up = 위쪽 화살표
 keyboard-right = 오른쪽 화살표
+keyboard-more-candidates = 후보 더 보기
+keyboard-fewer-candidates = 후보 접기

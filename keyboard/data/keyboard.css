@@ -86,3 +86,29 @@
 .osk-slot.pressed > .osk-bar-button {
   background: var(--osk-key-function);
 }
+
+/* 입력기의 후보: 단축 줄의 단추처럼 바탕이 없다. 스페이스가 고를 후보와 누르는 후보만 바탕이 보인다.
+ * 글자 크기와 좌우 여백은 src/candidates.rs의 TEXT_SIZE, TEXT_PADDING과 같아야 한다 */
+.osk-candidates,
+.osk-candidates > viewport {
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+.osk-candidate {
+  margin: var(--space-1);
+  padding: 0 20px;
+  border-radius: var(--radius-md);
+  color: var(--label);
+  font-family: var(--font-family);
+  font-size: var(--osk-candidate-text);
+}
+
+.osk-candidate.on {
+  background: var(--osk-key);
+}
+
+.osk-slot.pressed > .osk-candidate {
+  background: var(--osk-key-function);
+}

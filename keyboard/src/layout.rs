@@ -89,6 +89,8 @@ pub enum Action {
     Key(Special),
     /// 다음 글자 하나에 Ctrl을 건다
     Ctrl,
+    /// 후보 줄을 글자판 자리에 펼치거나 접는다
+    Expand,
 }
 
 /// 단축 줄의 콘솔 키. 터미널 같은 콘솔 앱에서 쓴다
@@ -139,6 +141,8 @@ pub enum Name {
     Down,
     Up,
     Right,
+    MoreCandidates,
+    FewerCandidates,
 }
 
 impl Name {
@@ -164,6 +168,8 @@ impl Name {
             Name::Down => "keyboard-down",
             Name::Up => "keyboard-up",
             Name::Right => "keyboard-right",
+            Name::MoreCandidates => "keyboard-more-candidates",
+            Name::FewerCandidates => "keyboard-fewer-candidates",
         }
     }
 }
@@ -181,6 +187,8 @@ pub enum Icon {
     Cut,
     Copy,
     Paste,
+    Expand,
+    Collapse,
 }
 
 impl Icon {
@@ -196,6 +204,8 @@ impl Icon {
             Icon::Cut => "org.buntos.KeyCut-symbolic",
             Icon::Copy => "org.buntos.KeyCopy-symbolic",
             Icon::Paste => "org.buntos.KeyPaste-symbolic",
+            Icon::Expand => "org.buntos.KeyExpand-symbolic",
+            Icon::Collapse => "org.buntos.KeyCollapse-symbolic",
         }
     }
 
@@ -212,6 +222,8 @@ impl Icon {
             Icon::Cut => "✂",
             Icon::Copy => "⧉",
             Icon::Paste => "📋",
+            Icon::Expand => "⌄",
+            Icon::Collapse => "⌃",
         }
     }
 }
@@ -241,18 +253,19 @@ pub struct Key {
     pub width: u8,
 }
 
-/// 줄의 한 자리: 키나 빈 칸(둘째 줄의 들여쓰기)
+/// 줄의 한 자리: 키, 빈 칸(둘째 줄의 들여쓰기), 단축 줄의 후보 자리
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
     Key(Key),
     Gap(u8),
+    Candidates(u8),
 }
 
 impl Slot {
     pub fn width(&self) -> u8 {
         match self {
             Slot::Key(key) => key.width,
-            Slot::Gap(width) => *width,
+            Slot::Gap(width) | Slot::Candidates(width) => *width,
         }
     }
 }
@@ -436,11 +449,23 @@ fn shift_key(shift: Shift) -> Slot {
     Slot::Key(key)
 }
 
+/// 단축 줄의 후보 자리
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Strip {
+    /// 후보가 없다. 빈 칸이다
+    #[default]
+    Empty,
+    /// 후보가 한 줄로 있다
+    Row,
+    /// 글자판 자리에도 펼쳤다
+    Expanded,
+}
+
 /// 단축 줄: 왼쪽 끝에 오려두기, 복사하기, 붙여넣기, `console`이면 오른쪽 끝에 콘솔 앱의 키(esc, tab, ctrl, 방향키).
 /// 콘솔 키는 xkb 자판에서만 둔다: 조합하는 입력기에서는 오른쪽을 후보 자리로 비운다(fcitx.rs의 console_keys_of).
 /// 내놓지 않는 단추와 나머지 자리는 빈 칸이다. 빈 칸은 눌러도 아무 일이 없다(키 줄과 다르다. view.rs). `ctrl`이면
-/// ctrl 키가 켜져 밝다
-pub fn bar(commands: Commands, console: bool, ctrl: bool) -> Vec<Slot> {
+/// ctrl 키가 켜져 밝다. 후보가 있으면(`strip`) 그 빈 칸에 후보와 펼치는 단추를 둔다. 단추들은 움직이지 않는다
+pub fn bar(commands: Commands, console: bool, ctrl: bool, strip: Strip) -> Vec<Slot> {
     let button = |offered, command, icon, name| {
         if offered {
             function(Action::Command(command), Face::Icon(icon), name, BAR_BUTTON)
@@ -472,8 +497,20 @@ pub fn bar(commands: Commands, console: bool, ctrl: bool) -> Vec<Slot> {
         button(commands.cut, Command::Cut, Icon::Cut, Name::Cut),
         button(commands.copy, Command::Copy, Icon::Copy, Name::Copy),
         button(commands.paste, Command::Paste, Icon::Paste, Name::Paste),
-        Slot::Gap(COLUMNS - (3 + console.len() as u8) * BAR_BUTTON),
     ];
+    let room = COLUMNS - (3 + console.len() as u8) * BAR_BUTTON;
+    let expand = |icon, name| function(Action::Expand, Face::Icon(icon), name, BAR_BUTTON);
+    match strip {
+        Strip::Empty => slots.push(Slot::Gap(room)),
+        Strip::Row => slots.extend([
+            Slot::Candidates(room - BAR_BUTTON),
+            expand(Icon::Expand, Name::MoreCandidates),
+        ]),
+        Strip::Expanded => slots.extend([
+            Slot::Candidates(room - BAR_BUTTON),
+            expand(Icon::Collapse, Name::FewerCandidates),
+        ]),
+    }
     slots.extend(console);
     slots
 }
@@ -609,7 +646,7 @@ mod tests {
     fn bar_buttons(commands: Commands) -> Vec<(u8, Action)> {
         let mut column = 0;
         let mut buttons = Vec::new();
-        for slot in bar(commands, true, false) {
+        for slot in bar(commands, true, false, Strip::Empty) {
             if let Slot::Key(key) = &slot
                 && matches!(key.action, Action::Command(_))
             {
@@ -645,7 +682,7 @@ mod tests {
         );
         for commands in [all, password, terminal] {
             for console in [true, false] {
-                let width: u32 = bar(commands, console, false)
+                let width: u32 = bar(commands, console, false, Strip::Empty)
                     .iter()
                     .map(|slot| u32::from(slot.width()))
                     .sum();
@@ -653,7 +690,7 @@ mod tests {
             }
         }
         // 그림(명령)이나 글자(콘솔 키)와 접근성 이름이 있다
-        for slot in bar(all, true, false) {
+        for slot in bar(all, true, false, Strip::Empty) {
             if let Slot::Key(key) = slot {
                 assert!(key.name.is_some(), "{key:?}");
                 if matches!(key.action, Action::Command(_)) {
@@ -665,11 +702,56 @@ mod tests {
         }
     }
 
+    /// 후보는 붙여넣기와 오른쪽 끝 사이에 들고, 단추와 콘솔 키는 움직이지 않는다
+    #[test]
+    fn candidates_use_only_the_empty_part_of_the_bar() {
+        let columns = |slots: &[Slot]| {
+            let mut column = 0;
+            slots
+                .iter()
+                .map(|slot| {
+                    column += slot.width();
+                    (column - slot.width(), slot.clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        let is_candidate_part =
+            |slot: &Slot| !matches!(slot, Slot::Key(key) if key.action != Action::Expand);
+        for console in [false, true] {
+            let mut empty = columns(&bar(Commands::default(), console, false, Strip::Empty));
+            empty.retain(|(_, slot)| !is_candidate_part(slot));
+            for (strip, icon) in [
+                (Strip::Row, Icon::Expand),
+                (Strip::Expanded, Icon::Collapse),
+            ] {
+                let mut slots = columns(&bar(Commands::default(), console, false, strip));
+                let width: u8 = slots.iter().map(|(_, slot)| slot.width()).sum();
+                assert_eq!(width, COLUMNS);
+                let right = if console { 7 * BAR_BUTTON } else { 0 };
+                let room = COLUMNS - 3 * BAR_BUTTON - right;
+                assert_eq!(
+                    slots[3],
+                    (3 * BAR_BUTTON, Slot::Candidates(room - BAR_BUTTON))
+                );
+                let (at, Slot::Key(key)) = &slots[4] else {
+                    panic!("no expand button: {slots:?}");
+                };
+                assert_eq!(
+                    (*at, key.action),
+                    (COLUMNS - right - BAR_BUTTON, Action::Expand)
+                );
+                assert_eq!(key.face, Face::Icon(icon));
+                slots.retain(|(_, slot)| !is_candidate_part(slot));
+                assert_eq!(slots, empty);
+            }
+        }
+    }
+
     #[test]
     fn the_console_keys_sit_at_the_right_end_of_the_bar() {
         let mut column = 0;
         let mut console = Vec::new();
-        for slot in bar(Commands::default(), true, false) {
+        for slot in bar(Commands::default(), true, false, Strip::Empty) {
             column += slot.width();
             if let Slot::Key(key) = &slot
                 && !matches!(key.action, Action::Command(_))
@@ -692,18 +774,18 @@ mod tests {
         );
         // 켜진 ctrl은 밝다
         let ctrl_on = |ctrl| {
-            bar(Commands::default(), true, ctrl)
+            bar(Commands::default(), true, ctrl, Strip::Empty)
                 .iter()
                 .any(|slot| matches!(slot, Slot::Key(key) if key.action == Action::Ctrl && key.on))
         };
         assert!(ctrl_on(true));
         assert!(!ctrl_on(false));
         // 조합하는 입력기에서는 오른쪽이 빈다: 명령 단추 셋 뒤는 모두 빈 칸
-        let keys: Vec<Action> = bar(Commands::default(), false, false)
+        let keys: Vec<Action> = bar(Commands::default(), false, false, Strip::Empty)
             .iter()
             .filter_map(|slot| match slot {
                 Slot::Key(key) => Some(key.action),
-                Slot::Gap(_) => None,
+                Slot::Gap(_) | Slot::Candidates(_) => None,
             })
             .collect();
         assert!(
