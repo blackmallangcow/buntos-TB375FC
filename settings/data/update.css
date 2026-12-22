@@ -47,6 +47,16 @@ button.update-check-again {
   color: var(--accent);
 }
 
+/* 터치 모드에서는 글을 그대로 두고 투명한 테두리로 누를 영역만 44px로 넓힌다(디자인 스펙 11장). 음수 여백이라 카드
+ * 사이의 간격은 바뀌지 않는다 */
+window.touch button.update-check-again {
+  margin: -15px 2px -15px -8px;
+  border: 15px solid transparent;
+  border-left-width: 8px;
+  border-right-width: 8px;
+  background-clip: padding-box;
+}
+
 /* 다시 시작하라는 카드 */
 list.settings-group.update-restart {
   background: color-mix(in srgb, var(--orange) 12%, transparent);
