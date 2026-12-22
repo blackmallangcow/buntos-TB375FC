@@ -47,7 +47,7 @@ update-kernel-change = #{ $from } → #{ $to }
 
 # 仅在包含内核或有内容会被移除时询问
 update-kernel-title = 内核也会一起更换
-update-kernel-only-title = 将内核更换为 #{ $build }
+update-kernel-only-title = 内核将会更换
 update-kernel-description = 如果重新启动后无法开机，请关闭电源，按住音量减键开机，然后选择“이전 커널로 켜기”（使用以前的内核启动）。
 update-without-kernel = 不更新内核
 update-removals = 更新会移除 { $count } 个

@@ -13,7 +13,11 @@
 
 mod text;
 
-use std::{cell::RefCell, os::fd::OwnedFd, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    os::fd::OwnedFd,
+    rc::Rc,
+};
 
 use bunt_i18n::{FluentArgs, Translations};
 use bunt_packagekit::{
@@ -130,10 +134,31 @@ fn automatic_group(tr: &Translations, column: &gtk::Box) {
     list.append(&row);
 }
 
-/// 카드의 첫 줄. 도는 일의 진행에 따라 자주 바뀌므로 다시 만들지 않고 글만 바꾼다
+/// 카드의 첫 줄에 보일 것
+struct Headline {
+    icon: &'static str,
+    tint: Tint,
+    title: String,
+    description: Option<String>,
+    progress: Option<Activity>,
+    /// 단추의 글과, 권하는 단추인지
+    button: Option<(String, bool)>,
+}
+
+/// 도는 일을 보이는 꼴
+enum Activity {
+    /// 얼마나 됐는지 안다 (0~1)
+    Bar(f64),
+    Spinner,
+}
+
+/// 카드의 첫 줄. 진행 상황은 1초에 몇 번씩 바뀌므로 다시 만들지 않고 글만 바꾼다. 숨겼다 다시 보이는 것도 안 된다:
+/// 그 사이에 누르고 있던 취소 단추가 눌리지 않는다
 struct Hero {
     row: gtk::ListBoxRow,
     badge: gtk::Box,
+    /// 지금 배지의 기호와 색
+    shown: Cell<Option<(&'static str, Tint)>>,
     title: gtk::Label,
     description: gtk::Label,
     bar: gtk::ProgressBar,
@@ -186,6 +211,7 @@ impl Hero {
         Self {
             row,
             badge,
+            shown: Cell::default(),
             title,
             description,
             bar,
@@ -194,14 +220,37 @@ impl Hero {
         }
     }
 
-    fn set_badge(&self, icon: &str, tint: Tint) {
-        remove_children(&self.badge);
-        self.badge.append(&badge(icon, tint, BadgeSize::Hero));
-    }
-
-    fn set_description(&self, text: Option<&str>) {
-        self.description.set_visible(text.is_some());
-        self.description.set_text(text.unwrap_or_default());
+    fn show(&self, headline: &Headline) {
+        let badge_look = Some((headline.icon, headline.tint));
+        if self.shown.replace(badge_look) != badge_look {
+            remove_children(&self.badge);
+            self.badge
+                .append(&badge(headline.icon, headline.tint, BadgeSize::Hero));
+        }
+        self.title.set_text(&headline.title);
+        let description = headline.description.as_deref();
+        self.description.set_visible(description.is_some());
+        self.description.set_text(description.unwrap_or_default());
+        let fraction = match headline.progress {
+            Some(Activity::Bar(fraction)) => Some(fraction),
+            _ => None,
+        };
+        self.bar.set_visible(fraction.is_some());
+        self.bar.set_fraction(fraction.unwrap_or_default());
+        let spinning = matches!(headline.progress, Some(Activity::Spinner));
+        self.spinner.set_visible(spinning);
+        self.spinner.set_spinning(spinning);
+        self.button.set_visible(headline.button.is_some());
+        if let Some((label, suggested)) = &headline.button {
+            if self.button.label().as_deref() != Some(label) {
+                self.button.set_label(label);
+            }
+            if *suggested {
+                self.button.add_css_class("suggested-action");
+            } else {
+                self.button.remove_css_class("suggested-action");
+            }
+        }
     }
 }
 
@@ -281,6 +330,8 @@ struct State {
     /// 미리 해 보아 안, 업데이트와 커널의 받을 크기
     update_size: Option<u64>,
     kernel_size: Option<u64>,
+    /// 도는 설치에서 커널을 뺐다
+    without_kernel: bool,
     /// 목록을 마지막으로 받은 때
     checked: Option<glib::DateTime>,
     job: Option<Job>,
@@ -502,7 +553,8 @@ impl UpdatePage {
         }
         let mut steps = Vec::new();
         {
-            let state = self.state.borrow();
+            let mut state = self.state.borrow_mut();
+            state.without_kernel = !with_kernel;
             if with_kernel && let Some(kernel) = &state.kernel {
                 let size = state.kernel_size;
                 steps.push((Task::Kernel { size }, vec![kernel.id.clone()]));
@@ -641,13 +693,14 @@ impl UpdatePage {
             return;
         };
         let hero = Hero::new();
-        hero.set_badge("system-reboot-symbolic", Tint::Orange);
-        hero.title.set_text(&title);
-        hero.set_description(description.as_deref());
-        hero.bar.set_visible(false);
-        hero.spinner.set_visible(false);
-        hero.button.set_label(&tr.get("update-restart"));
-        hero.button.add_css_class("suggested-action");
+        hero.show(&Headline {
+            icon: "system-reboot-symbolic",
+            tint: Tint::Orange,
+            title,
+            description,
+            progress: None,
+            button: Some((tr.get("update-restart"), true)),
+        });
         hero.button.connect_clicked(glib::clone!(
             #[weak(rename_to = page)]
             self,
@@ -725,7 +778,11 @@ impl UpdatePage {
             }
             self.card.append(&row);
         }
-        if let Some(kernel) = &state.kernel {
+        let kernel = state
+            .kernel
+            .as_ref()
+            .filter(|_| !(state.is_installing() && state.without_kernel));
+        if let Some(kernel) = kernel {
             let badge = badge(
                 "application-x-firmware-symbolic",
                 Tint::Gray,
@@ -749,63 +806,61 @@ impl UpdatePage {
     }
 
     fn draw_hero(&self) {
+        let headline = self.headline(&self.state.borrow());
+        self.hero.show(&headline);
+    }
+
+    fn headline(&self, state: &State) -> Headline {
         let tr = &self.context.tr;
-        let state = self.state.borrow();
-        let hero = &self.hero;
-        hero.spinner.set_visible(false);
-        hero.spinner.set_spinning(false);
-        hero.bar.set_visible(false);
-        hero.button.set_visible(false);
-        hero.button.set_sensitive(true);
-        hero.button.remove_css_class("suggested-action");
         if let Some(job) = &state.job {
-            let tint = if job.task.is_install() {
-                Tint::Blue
-            } else {
-                Tint::Gray
-            };
-            hero.set_badge(super::Page::Update.icon(), tint);
-            hero.title.set_text(&tr.get(text::job_title(job)));
-            hero.set_description(text::job_detail(tr, job).as_deref());
             let ours = matches!(job.task, Task::Update { .. } | Task::Kernel { .. });
-            match job.progress.percentage {
-                Some(percentage) if ours => {
-                    hero.bar.set_visible(true);
-                    hero.bar.set_fraction(f64::from(percentage) / 100.0);
-                }
-                _ => {
-                    hero.spinner.set_visible(true);
-                    hero.spinner.set_spinning(true);
-                }
-            }
-            if job.progress.can_cancel && ours {
-                hero.button.set_label(&tr.get("cancel"));
-                hero.button.set_visible(true);
-            }
-            return;
+            return Headline {
+                icon: super::Page::Update.icon(),
+                tint: if job.task.is_install() {
+                    Tint::Blue
+                } else {
+                    Tint::Gray
+                },
+                title: tr.get(text::job_title(job)),
+                description: text::job_detail(tr, job),
+                progress: Some(match job.progress.percentage {
+                    Some(percentage) if ours => Activity::Bar(f64::from(percentage) / 100.0),
+                    _ => Activity::Spinner,
+                }),
+                button: (job.progress.can_cancel && ours).then(|| (tr.get("cancel"), false)),
+            };
         }
-        hero.button.set_visible(true);
+        let warning = |title: &str, description: String, button: &str| Headline {
+            icon: "software-update-urgent-symbolic",
+            tint: Tint::Orange,
+            title: tr.get(title),
+            description: Some(description),
+            progress: None,
+            button: Some((tr.get(button), false)),
+        };
         if let Some(problem) = &state.problem {
-            hero.set_badge("software-update-urgent-symbolic", Tint::Orange);
-            hero.title.set_text(&tr.get(problem.title()));
-            hero.set_description(Some(&problem.reason));
-            hero.button.set_label(&tr.get("update-retry"));
+            warning(problem.title(), problem.reason.clone(), "update-retry")
         } else if state.updates.removes_buntos() {
-            hero.set_badge("software-update-urgent-symbolic", Tint::Orange);
-            hero.title.set_text(&tr.get("update-broken"));
-            hero.set_description(Some(&tr.get("update-broken-description")));
-            hero.button.set_label(&tr.get("update-check"));
+            let description = tr.get("update-broken-description");
+            warning("update-broken", description, "update-check")
         } else if state.has_updates() {
-            hero.set_badge(super::Page::Update.icon(), Tint::Blue);
-            hero.title.set_text(&tr.get("update-available"));
-            hero.set_description(self.offer_text(&state).as_deref());
-            hero.button.set_label(&tr.get("update-now"));
-            hero.button.add_css_class("suggested-action");
+            Headline {
+                icon: super::Page::Update.icon(),
+                tint: Tint::Blue,
+                title: tr.get("update-available"),
+                description: self.offer_text(state),
+                progress: None,
+                button: Some((tr.get("update-now"), true)),
+            }
         } else {
-            hero.set_badge("object-select-symbolic", Tint::Green);
-            hero.title.set_text(&tr.get("update-none"));
-            hero.set_description(self.checked_text(&state).as_deref());
-            hero.button.set_label(&tr.get("update-check"));
+            Headline {
+                icon: "object-select-symbolic",
+                tint: Tint::Green,
+                title: tr.get("update-none"),
+                description: self.checked_text(state),
+                progress: None,
+                button: Some((tr.get("update-check"), false)),
+            }
         }
     }
 
@@ -899,12 +954,12 @@ impl UpdatePage {
         let tr = &self.context.tr;
         let removals_title = text::count(tr, "update-removals", removals.len());
         let sheet = match &state.kernel {
-            Some(kernel) => {
-                let title = if state.updates.is_empty() {
-                    text::build(tr, "update-kernel-only-title", kernel.build)
+            Some(_) => {
+                let title = tr.get(if state.updates.is_empty() {
+                    "update-kernel-only-title"
                 } else {
-                    tr.get("update-kernel-title")
-                };
+                    "update-kernel-title"
+                });
                 let hint = tr.get("update-kernel-description");
                 self.sheet(&title, Some(&hint), "update-confirm")
             }

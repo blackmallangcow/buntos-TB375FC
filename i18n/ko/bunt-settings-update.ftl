@@ -47,7 +47,7 @@ update-kernel-change = #{ $from } → #{ $to }
 
 # 커널이 들어 있거나 지울 것이 있을 때만 묻는다
 update-kernel-title = 커널도 함께 바뀝니다
-update-kernel-only-title = 커널을 #{ $build }로 바꿉니다
+update-kernel-only-title = 커널이 바뀝니다
 update-kernel-description = 다시 시작했는데 켜지지 않으면, 전원을 끈 뒤 음량 아래 키를 누른 채 켜고 “이전 커널로 켜기”를 고르십시오.
 update-without-kernel = 커널 빼고 업데이트
 update-removals = 업데이트하면 { $count }개가 지워집니다

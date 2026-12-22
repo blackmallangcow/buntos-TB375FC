@@ -213,7 +213,9 @@ pub fn failure(tr: &Translations, failure: &Failure) -> String {
 
 fn details(tr: &Translations, details: &str) -> String {
     let mut args = FluentArgs::new();
-    args.set("error", details.trim().to_owned());
+    // 저장소마다 한 줄씩 올 수 있다. 전체는 로그에 남는다
+    let first = details.trim().lines().next().unwrap_or_default();
+    args.set("error", first.to_owned());
     tr.get_with("update-failure-details", &args)
 }
 

@@ -56,7 +56,7 @@ update-kernel-change = #{ $from } → #{ $to }
 
 # Asked only when there is a kernel or something is removed
 update-kernel-title = This also changes the kernel
-update-kernel-only-title = This changes the kernel to #{ $build }
+update-kernel-only-title = This changes the kernel
 update-kernel-description = If the device doesn’t start after restarting, turn off the power, turn it on while holding the volume down key, and choose “이전 커널로 켜기” (start with the previous kernel).
 update-without-kernel = Update Without Kernel
 update-removals = { $count ->
