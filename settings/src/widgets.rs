@@ -25,6 +25,7 @@ pub enum Tint {
     Gray,
     Graphite,
     Red,
+    Orange,
 }
 
 impl Tint {
@@ -38,6 +39,7 @@ impl Tint {
             Self::Gray => "tint-gray",
             Self::Graphite => "tint-graphite",
             Self::Red => "tint-red",
+            Self::Orange => "tint-orange",
         }
     }
 }

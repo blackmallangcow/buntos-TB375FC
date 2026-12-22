@@ -1,0 +1,47 @@
+/*
+ * SPDX-FileCopyrightText: 2026 buntOS contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * 소프트웨어 업데이트 페이지. 색·모서리·글자 크기는 theme/tokens.css의 변수만 쓴다
+ */
+
+/* 진행 막대: 강조색 (패키지 매니저의 막대와 같다) */
+.update-progress {
+  margin-top: 6px;
+}
+
+.update-progress > trough {
+  min-height: 6px;
+  border: none;
+  border-radius: var(--radius-capsule);
+  background: var(--control-bg);
+}
+
+.update-progress > trough > progress {
+  min-height: 6px;
+  border: none;
+  border-radius: var(--radius-capsule);
+  background: var(--accent);
+}
+
+/* 자세히 시트의 목록: 이름, 갈래, 판 */
+.update-list {
+  border-radius: var(--radius-md);
+  background: var(--group-bg);
+}
+
+.update-list-heading {
+  margin: 10px 12px 4px;
+  font-size: var(--text-footnote);
+  font-weight: 600;
+  color: var(--label-secondary);
+}
+
+.update-line {
+  padding: 5px 12px;
+}
+
+.update-security {
+  font-size: var(--text-footnote);
+  color: var(--orange);
+}

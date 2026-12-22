@@ -46,6 +46,13 @@ impl Updates {
         self.ids.is_empty()
     }
 
+    /// 미리 해 보니 지운다는 패키지를 더한다. 목록을 읽은 뒤 바뀐 것이 있으면 목록에는 없다
+    pub fn add_removals(&mut self, lines: &[PackageLine]) {
+        self.removals.extend(crate::plan(lines).remove);
+        self.removals.sort();
+        self.removals.dedup();
+    }
+
     pub fn security_count(&self) -> usize {
         self.packages
             .iter()
@@ -224,6 +231,21 @@ mod tests {
             let updates = sort(&[line(info::REMOVE, &format!("{name};1;arm64;installed"))]);
             assert!(updates.removes_buntos(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_rehearsal_can_add_removals() {
+        let mut updates = sort(&[
+            line(info::NORMAL, "bash;5.3-4;arm64;debian"),
+            line(info::REMOVE, "libold;1;arm64;installed"),
+        ]);
+        updates.add_removals(&[
+            line(info::UPDATING, "bash;5.3-4;arm64;debian"),
+            line(info::REMOVING, "libold;1;arm64;installed"),
+            line(info::REMOVING, "buntos-runtime;1;arm64;installed"),
+        ]);
+        assert_eq!(updates.removals, ["buntos-runtime", "libold"]);
+        assert!(updates.removes_buntos());
     }
 
     #[test]

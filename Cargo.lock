@@ -336,6 +336,7 @@ dependencies = [
  "bunt-access",
  "bunt-face-glyph",
  "bunt-i18n",
+ "bunt-packagekit",
  "bunt-sound",
  "gio-unix",
  "gtk4",

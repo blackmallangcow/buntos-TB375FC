@@ -568,8 +568,17 @@ pub async fn resolve_installed(names: &[String]) -> Result<Vec<String>, Failure>
         .collect())
 }
 
-/// 지금 도는 설치나 업데이트의 트랜잭션 경로. 시스템 설정을 닫았다 다시 열어도, 앱 스토어가 시작했어도 찾는다
-pub async fn running_change() -> Option<String> {
+/// 지금 도는 설치나 업데이트
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    /// 트랜잭션 경로
+    pub path: String,
+    /// 업데이트다. 거짓이면 새 패키지를 설치하는 중이다
+    pub update: bool,
+}
+
+/// 지금 도는 설치나 업데이트를 찾는다. 시스템 설정을 닫았다 다시 열어도, 앱 스토어가 시작했어도 찾는다
+pub async fn running_change() -> Option<Running> {
     let bus = system_bus().await.ok()?;
     let reply = call_service(&bus, "GetTransactionList", None, "(ao)")
         .await
@@ -582,7 +591,10 @@ pub async fn running_change() -> Option<String> {
         let role = property::<u32>(&properties, "Role").unwrap_or_default();
         let flags = property::<u64>(&properties, "TransactionFlags").unwrap_or_default();
         if is_change(role, flags) {
-            return Some(path.to_owned());
+            return Some(Running {
+                path: path.to_owned(),
+                update: role == ROLE_UPDATE_PACKAGES,
+            });
         }
     }
     None
