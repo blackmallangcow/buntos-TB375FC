@@ -292,7 +292,7 @@ pub fn power_key_suspends() -> bool {
             "Get",
             &(MANAGER, "HandlePowerKey"),
         )
-        .and_then(|reply| Ok(reply.body().deserialize::<zvariant::OwnedValue>()?))
+        .and_then(|reply| reply.body().deserialize::<zvariant::OwnedValue>())
         .ok()
         .and_then(|value| String::try_from(value).ok());
     tracing::info!("logind handles the power key with {action:?}");

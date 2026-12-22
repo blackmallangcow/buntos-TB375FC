@@ -21,6 +21,9 @@
 //!
 //! 최소 클럭 파일을 이 사용자가 쓸 수 없으면(기기 BSP의 udev 규칙이 연다) 아무것도 하지 않는다. x86 PC의 GPU는
 //! devfreq가 없어 해당하지 않는다. 판단([`FrameFloor`])은 파일을 읽고 쓰지 않아 모형으로 시험한다.
+//!
+//! power-profiles-daemon이 저전력 모드(power-saver)면 클럭을 올리지 않고 걸어 둔 최소 클럭도 푼다: 그 모드에서는
+//! 부드러움보다 배터리가 먼저다 (power_saver.rs).
 
 use std::{
     collections::VecDeque,
@@ -29,6 +32,8 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+
+use crate::power_saver::PowerSaver;
 
 /// 프레임 수를 재는 창
 const WINDOW: Duration = Duration::from_millis(100);
@@ -482,6 +487,10 @@ pub struct GpuFloor {
     last_frame: Option<Instant>,
     /// 최소 클럭을 쓰지 못했다. 다시 쓰려 하지 않는다
     broken: bool,
+    /// power-profiles-daemon의 저전력 모드
+    saver: PowerSaver,
+    /// 저전력 모드라 클럭을 올리지 않는 중이다
+    paused: bool,
 }
 
 impl GpuFloor {
@@ -494,12 +503,18 @@ impl GpuFloor {
         let devfreq = Devfreq::open(major, minor)?;
         let floor = FrameFloor::new(min_fps, max_mhz, devfreq.frequencies())?;
         devfreq.set_min(0).ok()?;
-        Some(Self {
+        Some(Self::with(floor, devfreq, PowerSaver::start()))
+    }
+
+    fn with(floor: FrameFloor, devfreq: Devfreq, saver: PowerSaver) -> Self {
+        Self {
             floor,
             devfreq,
             last_frame: None,
             broken: false,
-        })
+            saver,
+            paused: false,
+        }
     }
 
     /// 올릴 수 있는 가장 높은 클럭 (MHz)
@@ -511,6 +526,20 @@ impl GpuFloor {
     /// ([`Self::idle`])
     pub fn frame(&mut self, key: u64, refresh: Duration, now: Instant, interactive: bool) -> bool {
         if self.broken {
+            return false;
+        }
+        let saver = self.saver.on();
+        if saver != self.paused {
+            tracing::info!(
+                "frame floor {} (power saver)",
+                if saver { "paused" } else { "resumed" }
+            );
+            if saver {
+                self.release(now);
+            }
+            self.paused = saver;
+        }
+        if self.paused {
             return false;
         }
         self.last_frame = Some(now);
@@ -1142,6 +1171,49 @@ mod tests {
         drop(devfreq);
         let left = fs::read_to_string(dir.join("min_freq")).unwrap();
         assert_eq!(left.lines().next(), Some("0"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_power_saver_keeps_the_gpu_clock_down() {
+        let root =
+            std::env::temp_dir().join(format!("bunt-frame-floor-saver-{}", std::process::id()));
+        let dir = root.join("226:128/device/devfreq/13000000.gpu");
+        fs::create_dir_all(&dir).unwrap();
+        let frequencies: Vec<String> = opps().iter().map(u64::to_string).collect();
+        fs::write(dir.join("available_frequencies"), frequencies.join(" ")).unwrap();
+        fs::write(dir.join("cur_freq"), format!("{}\n", 542 * MHZ)).unwrap();
+        fs::write(dir.join("min_freq"), "0\n").unwrap();
+        let devfreq = Devfreq::open_in(&root, 226, 128).unwrap();
+        let floor = FrameFloor::new(60, 0, devfreq.frequencies()).unwrap();
+        let saver = PowerSaver::fixed(false);
+        let mut gpu = GpuFloor::with(floor, devfreq, saver.clone());
+        let min = || -> u64 {
+            let text = fs::read_to_string(dir.join("min_freq")).unwrap();
+            text.lines().next().unwrap().trim().parse().unwrap()
+        };
+        // 사람이 끄는 화면이 초당 48프레임에 머문다. 프레임이 나갈 때마다 최소 클럭이 걸렸는지 본다
+        let start = Instant::now();
+        let mut n = 0u32;
+        let mut play_until_raised = |gpu: &mut GpuFloor, frames: u32| {
+            for _ in 0..frames {
+                gpu.frame(1, VBLANK, start + VBLANK * 3 * n, true);
+                n += 1;
+                if min() > 0 {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(play_until_raised(&mut gpu, 48));
+        // 저전력 모드: 다음 프레임에 풀고 다시 올리지 않는다
+        saver.set(true);
+        assert!(!play_until_raised(&mut gpu, 96));
+        assert_eq!(min(), 0);
+        // 다른 프로필로 돌아오면 다시 지킨다
+        saver.set(false);
+        assert!(play_until_raised(&mut gpu, 96));
+        drop(gpu);
         let _ = fs::remove_dir_all(&root);
     }
 }

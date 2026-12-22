@@ -44,7 +44,6 @@ use smithay::{
 };
 
 use crate::{
-    config::Config,
     dbus::Command,
     logind::{self, Logind},
     state::{BuntState, ClientState},
@@ -79,8 +78,9 @@ pub struct Session {
     shell: Option<u32>,
     /// 로그아웃을 시작한 때
     logging_out: Option<Instant>,
-    /// 화면을 잠그는 세션만 logind를 듣는다 (로그인 화면은 듣지 않는다)
-    logind: Option<Logind>,
+    /// logind의 잠금·잠자기 신호. 잠금 화면이 없는 로그인 화면도 잠자기 신호는 듣는다: 깬 뒤 쓰지 않을 때 끈
+    /// 화면을 켜는 일은 잠금과 따로다
+    logind: Logind,
     /// 셸을 다시 띄운 때 (SHELL_RESTART_WINDOW 안의 것만)
     shell_restarts: ShellRestarts,
 }
@@ -103,23 +103,18 @@ impl ShellRestarts {
 }
 
 impl Session {
-    pub fn new(
-        loop_handle: &LoopHandle<'static, BuntState>,
-        config: &Config,
-    ) -> Result<Self, Box<dyn Error>> {
-        let logind = if config.session.lock.is_empty() {
-            None
-        } else {
-            let (events, receiver) = channel::channel();
-            loop_handle
-                .insert_source(receiver, |event, _, state| {
-                    if let channel::Event::Msg(event) = event {
-                        state.logind_event(event);
-                    }
-                })
-                .map_err(|err| err.error)?;
-            Some(Logind::start(events))
-        };
+    pub fn new(loop_handle: &LoopHandle<'static, BuntState>) -> Result<Self, Box<dyn Error>> {
+        // 잠금 화면이 없어도(로그인 화면) 잠자기 신호는 듣는다: 깬 뒤 쓰지 않을 때 끈 화면을 켜는 일은 잠금과 따로다.
+        // 잠금이 없으면 lock_before_sleep이 잠그지 않고 잠자기 지연을 바로 놓는다
+        let (events, receiver) = channel::channel();
+        loop_handle
+            .insert_source(receiver, |event, _, state| {
+                if let channel::Event::Msg(event) = event {
+                    state.logind_event(event);
+                }
+            })
+            .map_err(|err| err.error)?;
+        let logind = Logind::start(events);
         Ok(Self {
             shell: None,
             logging_out: None,
@@ -130,16 +125,12 @@ impl Session {
 
     /// 세션의 LockedHint를 고친다 (session_lock.rs)
     pub fn set_locked_hint(&self, locked: bool) {
-        if let Some(logind) = &self.logind {
-            logind.set_locked_hint(locked);
-        }
+        self.logind.set_locked_hint(locked);
     }
 
     /// 잠긴 장면을 낸 뒤 잠자기를 놓는다 (session_lock.rs)
     pub fn release_sleep_inhibitor(&self) {
-        if let Some(logind) = &self.logind {
-            logind.release_sleep_inhibitor();
-        }
+        self.logind.release_sleep_inhibitor();
     }
 }
 
@@ -267,18 +258,14 @@ impl BuntState {
             logind::Event::Lock => self.lock_screen("logind asked to lock the session"),
             logind::Event::PrepareForSleep(true) => {
                 self.idle.sleeping = true;
-                if let Some(logind) = &self.session.logind {
-                    logind.darken_screen(true);
-                }
+                self.session.logind.darken_screen(true);
                 self.lock_before_sleep();
             }
             logind::Event::PrepareForSleep(false) => {
                 self.idle.sleeping = false;
                 self.idle.resumed_at = Some(Instant::now());
-                if let Some(logind) = &self.session.logind {
-                    logind.take_sleep_inhibitor();
-                    logind.darken_screen(false);
-                }
+                self.session.logind.take_sleep_inhibitor();
+                self.session.logind.darken_screen(false);
                 // 잠자기에서 깨면 쓰지 않을 때 끈 화면도 켠다 (idle.rs)
                 self.idle_wake();
             }

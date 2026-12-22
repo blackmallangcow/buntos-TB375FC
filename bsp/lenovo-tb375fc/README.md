@@ -40,6 +40,7 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `buntos-charge.service` | 온도 감시(`charge-guard`: 배터리 40도, 커넥터 55도)를 먼저 걸고 충전 드라이버를 올린다. 끄려면 `systemctl stop`(이번 부팅), `systemctl disable`(다음 부팅부터) | 로그인 화면 뒤 |
 | `buntos-charging.target`, `buntos-charging.service` | 충전기가 꺼진 태블릿을 켠 부팅(LK 부팅 모드 8·9)이면 `buntos-charging-generator`가 기본 목표로 고른다. 화면과 충전만 올리고 충전 화면(`libexec/buntos/charging-screen`)을 띄운다. 전원 키를 2초 잡으면 보통으로 다시 켜고, 충전기를 빼면 끈다([꺼진 채 충전](../../docs/tb375fc/offmode-charging.md)) | 꺼진 채 충전일 때만 |
 | `buntos-sleep-keys.service` | logind가 잠자기를 시작할 때마다 전원 키의 누름 횟수를 적는다(`charge-sleep mark`). 잠자기 작업이 그 뒤의 누름에 잠들지 않고 끝난다 | D-Bus 뒤 |
+| `buntos-power-profile.service` | power-profiles-daemon의 프로필을 따라 CPU 클럭 상한(`scaling_max_freq`)과 schedutil `rate_limit_us`를 건다(`libexec/buntos/power-profile`). 이 기기에서는 ppd가 클럭을 다룰 드라이버를 찾지 못해 프로필 이름만 바뀌기 때문이다. 저전력 모드는 큰 코어와 프라임 코어 2.4 GHz, 작은 코어 1.8 GHz에 3 ms, 자동(balanced)은 모든 클럭에 1.5 ms다. ppd가 다시 떠도 다시 건다 | D-Bus 뒤 |
 | `buntos-video.service` | 디코더 쪽 버스와 IOMMU(`mtk-smi`, `mtk_iommu`), 전압 요청 블록(`mtk-dvfsrc`), 비디오 코프로세서(`mt6897-vcp`), 디코더(`mt6897-vdec`)를 차례대로 올리고, 그 뒤에 카메라 수신부(`mt6897-seninf`)와 캡처(`mt6897-camsv`)를 올린다(`libexec/buntos/video-up`). 카메라 둘도 코프로세서에 기대므로 그 뒤에 온다. 컴포지터가 화면을 처음 설정한 뒤까지 기다린다. 그 전에 올리면 부팅 화면이 깨진다. 바뀐 곳(2026-12-09): 내장 화면(DSI 커넥터)이 3초 동안 줄곧 `enabled`여야 올리고, 모듈마다 바로 앞에서 다시 본다. 화면이 꺼진 채 디코더 쪽 전원을 켜면 SSPM이 멈춰 기기가 다시 켜진다(덮개를 닫은 채 켤 때의 깜빡임). 60초 안에 화면이 켜지지 않으면 올리지 않고 `buntos-video-late.service`에 넘긴다. 디코더 노드가 꺼진 커널이면 아무것도 하지 않는다. 시험은 `video/test.sh`(가짜 sysfs) | 로그인 화면이 뜬 뒤 |
 | `buntos-video-late.service` | 부팅 중에 내장 화면이 켜지지 않았을 때만 `buntos-video`가 띄운다(`video-up --late`). 덮개를 열어 화면이 3초 켜져 있으면 그때 올린다. 프리셋에 없다 | 덮개를 연 뒤 |
 
@@ -53,7 +54,7 @@ Wi-Fi, 소리, 충전, 비디오는 `multi-user.target` 앞이라, 적재에서 
 
 LK의 덤프: 순정 LK는 패닉이나 워치독 뒤에 pstore 자리와 하드웨어 상태를 `expdb` 파티션 앞에 적고, 그 뒤의 모든 부팅에서 그 사본을 pstore 자리에 덮는다. 남겨 두면 직전 부팅의 커널 기록(`console-ramoops-0`)이 넘어오지 않으므로, `buntos-kedump-clear.service`(`libexec/buntos/kedump-clear`)가 부팅 때 덤프를 `/var/lib/buntos/kedump`에 gzip으로 보관하고(새것 둘, root만 읽는다) 머리를 0으로 한다. 덤프에는 장치 트리와 메모리 조각이 들어 있으니 밖에 올리지 않는다.
 
-GPU의 클럭은 평소 542 MHz까지만 쓴다(`mkosi.extra/usr/lib/modprobe.d/90-buntos-tb375fc-gpu.conf`, 그 위에서는 전원부 소리가 난다). 스크롤처럼 다음 프레임을 곧바로 그리는 일은 프레임이 떨어져도 드라이버가 이 상한을 풀지 않으므로, 컴포지터의 프레임 바닥이 GPU의 최소 클럭을 올린다: 사람이 화면을 움직이는 동안 프레임이 초당 60 아래로 떨어지면 올리고, 지켜지거나 움직임이 멈추면 푼다(buntOS 설계안 8.2절). `mkosi.extra/usr/lib/udev/rules.d/90-buntos-tb375fc-gpu.rules`가 그 파일(devfreq `min_freq`)을 render 그룹에 연다. 올릴 수 있는 클럭을 묶으려면 `/etc/buntos/comp.toml`의 `[gpu] min-fps-max-mhz`를 쓴다.
+GPU의 클럭은 평소 542 MHz까지만 쓴다(`mkosi.extra/usr/lib/modprobe.d/90-buntos-tb375fc-gpu.conf`, 그 위에서는 전원부 소리가 난다). 스크롤처럼 다음 프레임을 곧바로 그리는 일은 프레임이 떨어져도 드라이버가 이 상한을 풀지 않으므로, 컴포지터의 프레임 바닥이 GPU의 최소 클럭을 올린다: 사람이 화면을 움직이는 동안 프레임이 초당 60 아래로 떨어지면 올리고, 지켜지거나 움직임이 멈추면 푼다(buntOS 설계안 8.2절). `mkosi.extra/usr/lib/udev/rules.d/90-buntos-tb375fc-gpu.rules`가 그 파일(devfreq `min_freq`)을 render 그룹에 연다. 올릴 수 있는 클럭을 묶으려면 `/etc/buntos/comp.toml`의 `[gpu] min-fps-max-mhz`를 쓴다. 저전력 모드(power-profiles-daemon의 `power-saver`)에서는 프레임 바닥이 클럭을 올리지 않는다.
 
 GPU에는 Mesa 26.3이 있어야 한다(G615는 26.3부터 돈다. 이미지의 Debian 스냅숏은 26.1이다). `mesa/build.sh`가 꾸러미 `buntos-mesa`로 만들어 `/opt/mesa`에 넣고 `/etc/ld.so.conf.d/00-opt-mesa.conf`로 Debian의 Mesa보다 먼저 찾게 한다. GPU 펌웨어(`arm/mali/arch11.8/mali_csffw.bin`)는 Debian의 `firmware-misc-nonfree`에 있다.
 
