@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # power-profiles-daemon의 프로필을 따라 CPU 클럭을 건다 (/usr/libexec/buntos/power-profile)
+# ppd는 multi-user.target 뒤에 뜬다. 그래서 multi-user.target이 아니라 ppd처럼 graphical.target에 건다(multi-user.target에
+# 걸면 순서가 돌고 돌아 systemd가 부팅할 때 이 서비스를 뺀다)
 [Unit]
 Description=Follow the power profile with the CPU clocks
 After=dbus.service power-profiles-daemon.service
@@ -13,4 +15,4 @@ Restart=on-failure
 RestartSec=5
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=graphical.target
