@@ -1,4 +1,4 @@
-# buntOS 설계안 v0.8.40
+# buntOS 설계안 v0.8.41
 
 - 상태: 초안 (Draft)
 - 작성일: 2026-10-27
@@ -21,6 +21,7 @@
   - v0.8.38 (2026-12-12): 7장 기본 로케일: 이미지에 `en_US`·`ko_KR`·`zh_CN`(UTF-8)이 있고 처음 켜기에서 고른다. 정하지 않은 시스템(C)과 언어를 고른 적 없는 계정은 영어로 뜬다(전에는 한국어)
   - v0.8.39 (2026-12-23): 중국어(간체) 병음 입력. 5.1·5.2절에 입력기의 후보를 화면 키보드로 넘기는 길(`bunt_ime_v1`, `bunt_osk_v1` 판 2, fcitx5 부품 `ime/`)을, 7장에 기본 입력기 fcitx5-pinyin과 클라우드 병음을 넣지 않는 것을, 9.2절에 e2e 4·11번의 병음을, 10장에 `ime/`를 적었다
   - v0.8.40 (2026-12-23): 11장에 시스템 설정에서 더한 입력 소스가 메뉴 막대와 화면 키보드에 나오지 않던 것을, 9.2절의 e2e 4·11번에 그 확인을 적었다
+  - v0.8.41 (2026-12-23): 5.5.2절에 소프트웨어 업데이트(받기와 설치, 되돌리기, 하루 한 번 확인, 보드마다 다른 것)를, 8.2절에 Mali에서 앱을 GL로 그리게 하는 것을 컴포지터가 정하는 것을, 10장에 `packagekit/`와 `bsp/README.md`를 적었다
   - v0.8.35 (2026-12-09): 화면 회전을 더했다. 컴포지터 API `SetOutputRotation`(모니터를 시계 방향으로 돌린 각도 0·90·180·270)과 `GetOutputs`의 `rotation`, 화면마다 기억하는 설정(`rotation`), 시스템 설정의 「회전」과 15초 「유지」 확인이다. 덮개를 닫은 채 세션이 뜰 때 입력 장치가 다 붙기 전에 잠그지 않는다(`comp/src/lid.rs`의 SETTLE)
   - v0.8.34 (2026-12-09): 컴포지터가 화면 장치를 여럿 다룬다(`comp/src/udev.rs`). 그리는 GPU는 하나이고, USB 화면 장치(DisplayLink의 EVDI 등)처럼 그리지 못하는 장치에는 주 GPU가 그린 선형 버퍼를 dmabuf로 넘긴다. 출력은 장치와 CRTC로 찾는다(CRTC 번호는 장치마다 따로다). USB 화면 장치는 주 장치로 고르지 않는다
   - v0.8.33 (2026-12-08): 11장에 메뉴를 연 채 화면이 붙거나 빠지면 셸이 눌리지 않던 것을 적었다: gtk4-layer-shell이 레이어 창을 다시 띄울 때 GTK가 메뉴를 창보다 먼저 띄우다 실패하며 입력 잡기를 남겼다. 셸이 그 직전에 메뉴를 닫는다(`shell/src/popups.rs`)
@@ -483,6 +484,27 @@ macOS 26의 화면 잠금(⌃⌘Q), 로그아웃(⇧⌘Q), 응용 프로그램 �
 /usr/libexec/buntos/apt-guard refresh   # 바이너리를 바꾼 뒤 buntos-runtime의 의존성을 다시 계산한다
 /usr/libexec/buntos/apt-guard install   # 고정이 풀렸을 때(dpkg -i로 고정한 꾸러미를 넣었다) 다시 건다
 ```
+
+#### 5.5.2 소프트웨어 업데이트
+
+시스템 설정 › 소프트웨어 업데이트가 받기, 설치, 되돌리기를 잇는다. 화면은 [디자인 스펙](DESIGN-SPEC.md) 9장, 코드는 `settings/src/pages/update.rs`(화면), `settings/src/updates.rs`(되돌릴 시점), `packagekit/`(PackageKit 연결. 패키지 매니저와 셸도 쓴다)다.
+
+| 일 | 누가 | 권한 |
+|---|---|---|
+| 목록 받기, 새것 찾기 | PackageKit `RefreshCache`, `GetUpdates` | 없음 |
+| 앱과 시스템 부품, buntOS 올리기 | PackageKit `UpdatePackages`. 미리 해 보아(`SIMULATE`) 지워질 것을 먼저 보인다 | 없음(PackageKit의 기본 정책 `system-update`. 자리에 앉은 사용자) |
+| 새 커널 | 켜져 있는 커널과 보드 이름이 같고 빌드 번호가 큰 `buntos-<보드>-kernel-<빌드>`를 `InstallPackages`로 깐다. 굽는 것은 꾸러미가 한다 | 관리자 인증 |
+| 되돌릴 시점 읽기 | `update-control status`(pkexec, `/usr/libexec/buntos/`) | 없음(자리에 앉은 사용자) |
+| 되돌리기 | `update-control rollback <스냅숏>`은 `apt-guard rollback`을, `previous-kernel <빌드>`는 보드의 `buntos-bootimg install`을 부른다. dpkg 잠금을 쥐고 하므로 설치와 겹치지 않는다 | 관리자 인증 |
+
+- **커널을 먼저, 나머지를 다음에 깐다.** 관리자 인증은 커널에만 있어 그래야 처음에 바로 묻는다. 둘 다 스냅숏 하나(apt-guard는 10분 안의 것을 다시 쓴다)로 되돌아간다. 커널이 실패하면 나머지도 하지 않는다.
+- **설치는 창과 상관없이 끝까지 간다.** PackageKit이 하는 일이라 창을 닫아도 되고, 다시 열면 도는 트랜잭션에 붙어 이어서 보인다. 설치 앞에 배터리(20%)와 저장 공간을 보고, 도는 동안 잠들지 않게 한다. 미리 해 보아 buntOS 꾸러미가 지워지는 때에는 하지 않는다.
+- **시점마다 그 뒤에 바뀐 것을 적는다.** 스냅숏 이름의 시각과 apt의 기록(`/var/log/apt/history.log`)을 맞대 "mpv 설치 전"처럼 보인다. 그 시점에 맞는 커널이 없으면 고르지 못한다.
+- **다시 시작할 까닭**은 도우미가 `/proc/*/maps`에서 찾는다. 시스템 서비스나 세션의 뼈대가 지워진 옛 파일을 물고 있을 때만이고, 닫았다 열면 되는 앱은 세지 않는다.
+- **하루에 한 번 셸이 확인한다**(`shell/src/updates.rs`). 목록은 PackageKit이 적어 둔 시각이 하루를 넘겼을 때만, 요금을 내는 연결이 아닐 때 받는다. 같은 업데이트는 한 번만 알린다. 혼자 설치하지는 않는다.
+- **기기마다 다른 것은 보드 폴더에 둔다**([bsp/README.md](../../bsp/README.md)). 스냅숏이 없는 루트에서는 되돌리기를, `buntos-bootimg`가 없는 보드에서는 커널을, 복구 메뉴의 키(`/usr/lib/buntos/board.conf`)를 적지 않은 보드에서는 그 안내를 보이지 않는다. 데스크톱 이미지의 Debian 커널은 다른 부품과 함께 올라간다.
+- **하지 않는 것**: 이미지에만 있는 파일(공통 `image/`와 보드의 `mkosi.extra`)은 꾸러미가 아니라 이 길로 오지 않는다.
+- 시험은 `tests/unit/update-control-test.sh`(루트 권한, 루프 장치의 btrfs와 진짜 apt-guard·buntos-bootimg)와 각 크레이트의 단위 시험이다.
 
 ### 5.6 클립보드
 
@@ -1089,7 +1111,7 @@ buntOS/
   docs/dev/               개발 환경 안내
   image/                  mkosi 이미지 레시피 (공통 + 아키텍처별 오버레이)
   image/foot/             고쳐 빌드하는 foot(터미널)의 패치, 빌드 스크립트, 설정 (5.3절)
-  bsp/
+  bsp/                    기기마다 다른 것. 새 보드가 갖출 것은 bsp/README.md
     x86_64-generic/       커널 설정 조각, 부트 설정, board.toml
     qemu-aarch64/
                           태블릿 BSP(lenovo-tb375fc 등)는 태블릿 포크에 둔다(1.1절)
@@ -1098,6 +1120,7 @@ buntOS/
   shell/                  bunt-shell (Rust)
   settings/               bunt-settings, 시스템 설정 앱 (Rust)
   packages/               bunt-packages, 패키지 매니저 (Rust)
+  packagekit/             PackageKit 연결 bunt-packagekit (Rust). 패키지 매니저, 시스템 설정, 셸이 같이 쓴다
   agent/                  buntd-agent, bunt CLI, MCP 어댑터 (Rust)
   ime/                    fcitx5의 UI 부품 buntosk (C++). 입력기의 후보를 화면 키보드로 보낸다
   face/engine/            얼굴 인식 엔진 buntos-face-engine (C++, libcamera, OpenCV의 YuNet·SFace). 얼굴 확인 서비스가 일마다 자식 프로세스로 띄운다

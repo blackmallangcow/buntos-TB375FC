@@ -10,6 +10,8 @@
 - 꾸러미: 발행마다 태그 `pkg-<UTC 날짜>-<시각>`인 Release 하나에 그때 새로 낸 `.deb`를 둔다. 태그는 그 꾸러미를 만든 커밋에 단다(GPL 대응 소스). 한 번 올린 꾸러미 Release는 바꾸지 않는다.
 - `Packages`의 `Filename`이 `<태그>/<파일>`이라 색인 하나가 여러 Release의 꾸러미를 가리킨다. 갈래(커널은 빌드 번호를 뗀 이름)와 아키텍처마다 가장 새 세 판만 색인에 남기고, 꾸러미가 다 빠진 꾸러미 Release는 올릴 때 지운다.
 
+쓰는 사람은 시스템 설정 › 소프트웨어 업데이트에서 받는다([설계안](../design/ARCHITECTURE.md) 5.5.2절). 새로 내면 켜져 있는 기기가 하루 안에 알린다.
+
 기기의 원천은 아래와 같다. 틀은 `tools/repo/client/buntos.sources.in`이고, 고정 설정 `tools/repo/client/buntos.pref`가 이 저장소에서는 `buntos-*`만 받게 한다(그 밖은 -1이라 Debian 꾸러미를 덮지 못한다).
 
 ```
