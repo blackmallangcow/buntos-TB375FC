@@ -295,6 +295,11 @@ mod tests {
                 info::AVAILABLE,
                 "buntos-tb375fc-kernel-headers;1;arm64;buntos",
             ),
+            // 다른 보드의 커널은 번호가 커도 이 기기의 것이 아니다
+            line(
+                info::AVAILABLE,
+                "buntos-tb371fc-kernel-2000;7.3.6-2000;arm64;buntos",
+            ),
         ];
         let newest = newest_kernel(&lines, &current).unwrap();
         assert_eq!(newest.build, 1002);

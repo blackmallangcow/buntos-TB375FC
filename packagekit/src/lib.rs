@@ -13,7 +13,10 @@
 
 pub mod updates;
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gio::{glib, prelude::*};
 
@@ -62,7 +65,7 @@ pub mod error {
     pub const INCOMPATIBLE_ARCHITECTURE: u32 = 45;
     pub const NO_SPACE_ON_DEVICE: u32 = 46;
     pub const NOT_AUTHORIZED: u32 = 48;
-    pub const CANNOT_FETCH_SOURCES: u32 = 71;
+    pub const CANNOT_FETCH_SOURCES: u32 = 64;
 }
 
 /// PK_INFO_ENUM_*: 미리 해 보기에서 패키지마다 오는 할 일과, 업데이트 목록의 갈래
@@ -245,12 +248,13 @@ enum Event {
 /// 트랜잭션 하나의 신호를 듣는다. 놓으면 듣지 않는다
 struct Listener {
     receiver: async_channel::Receiver<Event>,
+    progress: Rc<Cell<Progress>>,
     cancel: Cancel,
     _signals: [gio::SignalSubscription; 3],
 }
 
 impl Listener {
-    fn new(bus: &gio::DBusConnection, path: &str, start: Progress, watch: &Watch) -> Self {
+    fn new(bus: &gio::DBusConnection, path: &str, watch: &Watch) -> Self {
         let (sender, receiver) = async_channel::unbounded();
         let on_signal = sender.clone();
         let transaction = bus.subscribe_to_signal(
@@ -266,7 +270,12 @@ impl Listener {
                 }
             },
         );
-        let progress = RefCell::new(start);
+        // 새 일은 멈출 수 있는 채로 시작하고, 서비스는 바뀔 때만 알린다
+        let progress = Rc::new(Cell::new(Progress {
+            can_cancel: true,
+            ..Progress::default()
+        }));
+        let current = progress.clone();
         let report = watch.on_progress.clone();
         let on_size = sender.clone();
         let properties = bus.subscribe_to_signal(
@@ -281,8 +290,8 @@ impl Listener {
                 if let Some(size) = property::<u64>(&changed, "DownloadSizeRemaining") {
                     let _ = on_size.try_send(Event::DownloadSize(size));
                 }
-                let next = update_progress(*progress.borrow(), &changed);
-                if progress.replace(next) != next {
+                let next = update_progress(current.get(), &changed);
+                if current.replace(next) != next {
                     report(next);
                 }
             },
@@ -305,6 +314,7 @@ impl Listener {
         watch.cancel.0.replace(Some((bus.clone(), path.to_owned())));
         Self {
             receiver,
+            progress,
             cancel: watch.cancel.clone(),
             _signals: [transaction, properties, owner],
         }
@@ -415,7 +425,7 @@ async fn run(
         .str()
         .ok_or_else(|| Failure::other("no transaction path"))?
         .to_owned();
-    let listener = Listener::new(&bus, &path, Progress::default(), watch);
+    let listener = Listener::new(&bus, &path, watch);
 
     // 언어와 대화형을 먼저 알린다. 실패해도 일에는 지장이 없다
     let hints = vec![
@@ -458,6 +468,8 @@ fn parse_signal(name: &str, parameters: &glib::Variant) -> Option<Event> {
     match name {
         "Package" => {
             let (info, id, summary) = parameters.get::<(u32, String, String)>()?;
+            // 업데이트 목록에서는 위쪽 16비트에 중요도가 따로 온다
+            let info = info & 0xffff;
             Some(Event::Package(PackageLine { info, id, summary }))
         }
         "ErrorCode" => {
@@ -627,11 +639,13 @@ async fn transaction_properties(
 /// 이미 도는 일(running_change)을 이어서 지켜본다. 그 사이 끝났으면 바로 돌아온다
 pub async fn follow(path: &str, watch: &Watch) -> Result<(), Failure> {
     let bus = system_bus().await?;
-    let listener = Listener::new(&bus, path, Progress::default(), watch);
+    let listener = Listener::new(&bus, path, watch);
     let Some(properties) = transaction_properties(&bus, path).await else {
         return Ok(());
     };
-    (watch.on_progress)(update_progress(Progress::default(), &properties));
+    let progress = update_progress(listener.progress.get(), &properties);
+    listener.progress.set(progress);
+    (watch.on_progress)(progress);
     listener.finish().await.map(|_| ())
 }
 
@@ -676,6 +690,18 @@ mod tests {
     fn names_come_from_package_ids() {
         assert_eq!(package_name("hello;1.0;arm64;installed"), "hello");
         assert_eq!(package_name("hello"), "hello");
+    }
+
+    #[test]
+    fn the_severity_of_an_update_is_left_out() {
+        // packagekitd 1.3.4가 업데이트 목록에서 보낸 값
+        for (sent, kind) in [(327_685u32, info::NORMAL), (524_296, info::SECURITY)] {
+            let signal = (sent, "bash;5.3-4;arm64;debian", "GNU Bourne Again SHell").to_variant();
+            let Some(Event::Package(line)) = parse_signal("Package", &signal) else {
+                panic!("not a package");
+            };
+            assert_eq!(line.info, kind);
+        }
     }
 
     #[test]
