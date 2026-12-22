@@ -11,12 +11,13 @@ mod installed;
 mod installer;
 mod manager;
 mod package;
-mod packagekit;
 mod ui;
 
 use std::rc::Rc;
 
 use bunt_i18n::{Sources, Translations};
+// 설치, 제거, 미리 해 보기. 시스템 설정의 소프트웨어 업데이트와 함께 쓴다
+use bunt_packagekit as packagekit;
 use gtk4::{self as gtk, gio, glib, prelude::*};
 
 const APP_ID: &str = "org.buntos.PackageManager";

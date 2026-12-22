@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "bunt-packagekit"
+description = "buntOS package service client: installing, removing and updating packages through PackageKit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# 신호와 진행 상황을 주 스레드의 비동기 코드로 넘긴다 (GTK가 이미 쓴다)
+async-channel = "2"
+# 시스템 버스. 패키지 매니저, 시스템 설정, 셸의 GTK 주 루프에서 기다린다. GTK가 쓰는 판과 같다
+gio = "0.22"

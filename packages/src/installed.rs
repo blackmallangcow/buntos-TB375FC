@@ -12,13 +12,12 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    rc::Rc,
 };
 
 use crate::{
     appimage, flatpak,
     package::DesktopEntry,
-    packagekit::{self, FLAG_SIMULATE, Failure, Plan},
+    packagekit::{self, FLAG_SIMULATE, Failure, Plan, Watch},
 };
 
 const BASE_PACKAGES: &str = "/usr/share/buntos/base-packages";
@@ -359,9 +358,14 @@ pub async fn plan_deb_removal(name: &str) -> Result<RemovalPlan, Failure> {
     let simulate = |autoremove: bool| {
         let ids = ids.clone();
         async move {
-            let lines =
-                packagekit::remove_packages(FLAG_SIMULATE, ids, true, autoremove, Rc::new(|_| {}))
-                    .await?;
+            let lines = packagekit::remove_packages(
+                FLAG_SIMULATE,
+                ids,
+                true,
+                autoremove,
+                &Watch::default(),
+            )
+            .await?;
             Ok::<Plan, Failure>(packagekit::plan(&lines))
         }
     };
@@ -399,7 +403,7 @@ pub async fn remove(source: &Source, plan: &RemovalPlan) -> Result<(), RemoveErr
             let ids = packagekit::resolve_installed(std::slice::from_ref(name))
                 .await
                 .map_err(RemoveError::PackageKit)?;
-            packagekit::remove_packages(0, ids, true, plan.autoremove, Rc::new(|_| {}))
+            packagekit::remove_packages(0, ids, true, plan.autoremove, &Watch::default())
                 .await
                 .map(|_| ())
                 .map_err(RemoveError::PackageKit)

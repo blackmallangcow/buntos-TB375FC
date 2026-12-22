@@ -19,7 +19,9 @@ use crate::{
     appimage, flatpak,
     installed::{self, Existing, RemovalPlan, RemoveError, Source},
     package::{self, Detected, Info, Kind},
-    packagekit::{self, FLAG_ALLOW_DOWNGRADE, FLAG_ALLOW_REINSTALL, FLAG_SIMULATE, Failure, Plan},
+    packagekit::{
+        self, FLAG_ALLOW_DOWNGRADE, FLAG_ALLOW_REINSTALL, FLAG_SIMULATE, Failure, Plan, Watch,
+    },
     ui,
 };
 
@@ -728,7 +730,7 @@ impl Wizard {
                 }
             });
             // 받지 못해도(인터넷 없음) 있는 목록으로 해 본다. 의존성이 없는 패키지는 그대로 설치된다
-            if let Err(err) = packagekit::refresh_cache(on_progress).await {
+            if let Err(err) = packagekit::refresh_cache(&Watch::new(on_progress)).await {
                 eprintln!("bunt-packages: refresh: {}", err.details);
             }
         }
@@ -736,7 +738,7 @@ impl Wizard {
         let result = packagekit::install_files(
             self.install_flags() | FLAG_SIMULATE,
             &self.path.to_string_lossy(),
-            Rc::new(|_| {}),
+            &Watch::default(),
         )
         .await;
         self.set_status(None);
@@ -912,7 +914,7 @@ impl Wizard {
         let result = packagekit::install_files(
             self.install_flags(),
             &self.path.to_string_lossy(),
-            on_progress,
+            &Watch::new(on_progress),
         )
         .await;
         match result {
