@@ -25,6 +25,7 @@ use gtk4::{self as gtk, gdk, glib, graphene, prelude::*};
 use crate::{
     KeySink,
     board::{Board, Output},
+    fcitx::{console_keys_of, script_of},
     layout::{self, Action, COLUMNS, Commands, Face, Icon, Key, Script, Slot},
 };
 
@@ -136,6 +137,9 @@ struct Inner {
     globe: Cell<bool>,
     /// 단축 줄에 콘솔 키를 둔다 (xkb 자판일 때, fcitx.rs의 console_keys_of)
     console: Cell<bool>,
+    /// 스페이스 막대에 옅게 보이는 지금 입력 소스 이름 (입력 소스가 둘 이상일 때, iPadOS). 병음과 ABC는 둘 다 QWERTY라
+    /// 이것이 없으면 겉으로 같다
+    space_label: RefCell<Option<String>>,
     row: Cell<i32>,
     on_next_source: RefCell<Option<Rc<dyn Fn()>>>,
     on_hide: RefCell<Option<Rc<dyn Fn()>>>,
@@ -231,6 +235,7 @@ impl Keyboard {
             touches: RefCell::default(),
             globe: Cell::new(false),
             console: Cell::new(true),
+            space_label: RefCell::default(),
             row: Cell::new(MIN_ROW),
             on_next_source: RefCell::default(),
             on_hide: RefCell::default(),
@@ -294,6 +299,47 @@ impl Keyboard {
             }
             self.0.rebuild();
         }
+    }
+
+    /// 지금 입력 소스(fcitx5의 입력기 이름)를 따른다: 글자 배열(fcitx.rs의 script_of), 단축 줄의 콘솔 키
+    /// (console_keys_of), 입력 소스가 둘 이상(`several`)이면 지구본 키와 스페이스 막대의 이름. 이름은 잘 아는 입력
+    /// 소스면 이 키보드의 문구(keyboard-source-*), 아니면 `name`(fcitx5가 주는 이름)이다. 바뀐 것이 있을 때 한 번 다시 만든다
+    pub fn set_input_source(&self, input_method: &str, name: Option<&str>, several: bool) {
+        let label = several
+            .then(|| {
+                self.source_name(input_method)
+                    .or_else(|| name.map(str::to_owned))
+            })
+            .flatten()
+            .filter(|label| !label.is_empty());
+        let mut changed = self
+            .0
+            .board
+            .borrow_mut()
+            .set_script(script_of(input_method));
+        let console = console_keys_of(input_method);
+        if self.0.console.replace(console) != console {
+            if !console {
+                self.0.board.borrow_mut().drop_ctrl();
+            }
+            changed = true;
+        }
+        changed |= self.0.globe.replace(several) != several;
+        changed |= self.0.space_label.replace(label.clone()) != label;
+        if changed {
+            self.0.rebuild();
+        }
+    }
+
+    /// 잘 아는 입력 소스의 이름 (메뉴 막대의 입력 메뉴와 같은 이름). 모르면 None
+    fn source_name(&self, input_method: &str) -> Option<String> {
+        let id = match input_method {
+            "keyboard-us" => "keyboard-source-abc",
+            "hangul" => "keyboard-source-hangul",
+            "pinyin" => "keyboard-source-pinyin",
+            _ => return None,
+        };
+        Some(self.0.tr.get(id))
     }
 
     /// 입력 소스를 바꾸는 지구본 키를 둘지 (입력 소스가 둘 이상일 때)
@@ -790,7 +836,9 @@ impl Inner {
         }
         let mut column = 0u8;
         let ctrl = self.board.borrow().ctrl();
-        for slot in layout::bar(self.commands.get(), self.console.get(), ctrl) {
+        // 한글이면 붙여넣기 옆에 한자 키를 둔다
+        let hanja = self.board.borrow().script() == Script::Hangul;
+        for slot in layout::bar(self.commands.get(), hanja, self.console.get(), ctrl) {
             let widget = match &slot {
                 Slot::Key(key) => {
                     let widget = self.key_widget(key, true);
@@ -857,7 +905,22 @@ impl Inner {
                 );
             }
             Face::Icon(icon) => face.append(&icon_widget(*icon)),
-            Face::Blank => {}
+            Face::Blank => {
+                // 스페이스 막대의 입력 소스 이름. 접근성 이름은 그대로 "스페이스"다
+                if key.action == Action::Space
+                    && let Some(label) = self.space_label.borrow().as_deref()
+                {
+                    face.append(
+                        &gtk::Label::builder()
+                            .label(label)
+                            .vexpand(true)
+                            .valign(gtk::Align::Center)
+                            .css_classes(["osk-space-label"])
+                            .accessible_role(gtk::AccessibleRole::Presentation)
+                            .build(),
+                    );
+                }
+            }
         }
         let slot = gtk::Box::builder()
             .accessible_role(gtk::AccessibleRole::Button)

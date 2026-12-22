@@ -24,3 +24,9 @@ keyboard-left = Left Arrow
 keyboard-down = Down Arrow
 keyboard-up = Up Arrow
 keyboard-right = Right Arrow
+keyboard-hanja = Hanja
+# The current input source's name, shown faintly on the space bar (with two or more input sources). The same names as the
+# menu bar's input menu
+keyboard-source-abc = ABC
+keyboard-source-hangul = 2-Set Korean
+keyboard-source-pinyin = Pinyin

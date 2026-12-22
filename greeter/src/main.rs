@@ -245,12 +245,12 @@ fn build(app: &gtk::Application, tr: &Rc<Translations>, preview: Option<View>) {
             None => Rc::new(bunt_keyboard::EditableKeys::new(&window)),
         };
     let keyboard = bunt_keyboard::embed(&window, &overlay, &column, keys);
-    // 배열은 fcitx5의 지금 입력 소스를 따른다(암호 칸에서는 fcitx5가 영문 배열을 쓴다). 지구본은 다음 입력 소스다
+    // 배열은 fcitx5의 지금 입력 소스를 따른다(암호 칸에서는 fcitx5가 영문 배열을 쓴다). 지구본은 다음 입력 소스이고,
+    // 입력 소스가 둘 이상이면 스페이스 막대에 지금 이름을 보인다(셸의 화면 키보드와 같다)
     let weak = keyboard.downgrade();
-    let fcitx = bunt_keyboard::fcitx::Fcitx::start(move |script, globe| {
+    let fcitx = bunt_keyboard::fcitx::Fcitx::start(move |current, several| {
         if let Some(keyboard) = weak.upgrade() {
-            keyboard.set_script(script);
-            keyboard.set_globe(globe);
+            keyboard.set_input_source(current, None, several);
         }
     });
     keyboard.connect_next_source(move || fcitx.next());

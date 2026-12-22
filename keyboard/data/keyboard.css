@@ -55,6 +55,12 @@
   color: var(--label-secondary);
 }
 
+/* 스페이스 막대에 옅게 보이는 지금 입력 소스 이름 (입력 소스가 둘 이상일 때, iPadOS) */
+.osk-space-label {
+  font-size: var(--osk-function-text);
+  color: var(--label-secondary);
+}
+
 /* 누르는 동안 키 위에 뜨는 글자 미리 보기 */
 .osk-preview {
   border-radius: var(--radius-lg);
