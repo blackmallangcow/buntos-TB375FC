@@ -9,7 +9,7 @@
 # 직렬 콘솔의 root로 실행하며 마지막 줄이 답이다(답이 없으면 호스트가 기다리므로 늘 한 줄을 낸다).
 # 사용법: hangul.sh prepare | state | focus-list | clear hangul|pinyin|english | value | focus-other |
 #         other-value | foot-behind | foot-prepare | foot | firefox-prepare | firefox-wait first|second |
-#         firefox-values | firefox-focus first|second | sources pinyin|default | cleanup
+#         firefox-values | firefox-focus first|second | sources pinyin|default | menu-pinyin | cleanup
 set -u
 
 user=buntos
@@ -272,6 +272,21 @@ sources)
 	fcitx SetInputMethodGroupInfo 'ssa(ss)' Default us $((${#items[@]} / 2)) "${items[@]}" >/dev/null
 	# 답: sa(ss) "us" 수 …
 	fcitx InputMethodGroupInfo s Default | awk '{print $3}'
+	;;
+menu-pinyin)
+	# 메뉴 막대의 입력 소스 메뉴를 열어 병음을 고른다. 셸이 들고 있는 목록을 보는 것이라 입력기에 바로 고르지 않는다. 입력기의
+	# 지금 입력 소스를 내고, 메뉴에 병음이 없으면 not-listed다
+	A click "$(A snapshot --app bunt-shell -i | ref 'button "\(입력 소스\|Input Source\)"')" --app bunt-shell >/dev/null
+	item=$(A snapshot --app bunt-shell |
+		awk '/- button/ { button = $0 } /"(병음|Pinyin)"/ { print button; exit }' | ref button)
+	if [[ -n "$item" ]]; then
+		A click "$item" --app bunt-shell >/dev/null
+		sleep 0.5
+		im -n
+	else
+		A press Escape --app bunt-shell >/dev/null
+		echo not-listed
+	fi
 	;;
 cleanup)
 	pkill -f -- "--profile $profile"
