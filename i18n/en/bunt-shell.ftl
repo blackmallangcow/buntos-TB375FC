@@ -141,6 +141,8 @@ input-source-title = Input Source
 input-source-abc = ABC
 input-source-hangul = 2-Set Korean
 input-source-shortcut = Switch with Ctrl+Space or the Han/Eng key
+# Without a Korean input source (2-Set Korean): the Han/Eng key is left out
+input-source-shortcut-plain = Switch with Ctrl+Space
 input-source-settings = Keyboard Settings…
 
 ## Control Center

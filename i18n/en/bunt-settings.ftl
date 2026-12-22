@@ -439,6 +439,8 @@ keyboard-remove-source = Remove Input Source
 keyboard-shortcuts = Shortcuts
 keyboard-switch-source = Switch Input Source
 keyboard-switch-keys = Ctrl+Space, Hangul key
+# Without a Korean input source (2-Set Korean): the Han/Eng key is left out
+keyboard-switch-keys-default = Ctrl+Space
 keyboard-show-input-menu = Show Input Menu in Menu Bar
 keyboard-language-korean = Korean
 keyboard-language-english = English

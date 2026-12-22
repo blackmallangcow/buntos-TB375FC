@@ -141,6 +141,8 @@ input-source-title = 입력 소스
 input-source-abc = ABC
 input-source-hangul = 두벌식
 input-source-shortcut = Ctrl+Space 또는 한/영 키로 전환
+# 한국어 입력 소스(두벌식)가 없을 때. 한/영 키를 적지 않는다
+input-source-shortcut-plain = Ctrl+Space로 전환
 input-source-settings = 키보드 설정…
 
 ## 제어 센터

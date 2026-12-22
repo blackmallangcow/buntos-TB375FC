@@ -429,6 +429,8 @@ keyboard-remove-source = 移除输入法
 keyboard-shortcuts = 快捷键
 keyboard-switch-source = 切换输入法
 keyboard-switch-keys = Ctrl+空格键、韩/英键
+# 没有韩语输入法（两套式）时：不写韩/英键
+keyboard-switch-keys-default = Ctrl+空格键
 keyboard-show-input-menu = 在菜单栏中显示输入法菜单
 keyboard-language-korean = 韩语
 keyboard-language-english = 英语

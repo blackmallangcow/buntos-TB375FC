@@ -453,6 +453,8 @@ keyboard-remove-source = 입력 소스 지우기
 keyboard-shortcuts = 단축키
 keyboard-switch-source = 입력 소스 바꾸기
 keyboard-switch-keys = Ctrl+Space, 한/영 키
+# 한국어 입력 소스(두벌식)가 없을 때. 한/영 키를 적지 않는다
+keyboard-switch-keys-default = Ctrl+Space
 keyboard-show-input-menu = 메뉴 막대에서 입력 메뉴 보기
 keyboard-language-korean = 한국어
 keyboard-language-english = 영어
