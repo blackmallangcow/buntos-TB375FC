@@ -140,7 +140,10 @@ bluetooth-settings = 蓝牙设置…
 input-source-title = 输入法
 input-source-abc = ABC
 input-source-hangul = 韩语两套式
+input-source-pinyin = 拼音
 input-source-shortcut = 按 Ctrl+空格键或韩/英键切换
+# 没有韩语输入法（两套式）时：不写韩/英键
+input-source-shortcut-plain = 按 Ctrl+空格键切换
 input-source-settings = 键盘设置…
 
 ## 控制中心
@@ -152,13 +155,32 @@ cc-wired = 以太网
 cc-unavailable = 不可用
 cc-focus = 勿扰模式
 cc-dark-mode = 深色模式
+cc-auto-brightness = 自动调节亮度
 cc-low-power = 低电量模式
 cc-stay-awake = 保持唤醒
-cc-stay-awake-on = 打开 · 不会自动关闭屏幕或进入睡眠。电源按钮只会关闭屏幕，工作会继续运行
-cc-stay-awake-off = 关闭 · 按照“电池”设置关闭屏幕和进入睡眠
 cc-display = 显示器
 cc-brightness = 亮度
-cc-edit = 菜单栏设置…
+cc-screenshot = 截屏
+cc-screen-recording = 屏幕录制
+cc-calculator = 计算器
+# 控件的快捷菜单：大小、移除
+cc-size-small = 小
+cc-size-medium = 中
+cc-size-large = 大
+cc-remove = 移除
+# “编辑控制”界面。显示器、声音、勿扰模式、截屏、锁定屏幕这几个分类与控件同名
+cc-edit = 编辑控制
+cc-all = 所有控制
+cc-group-connections = 连接
+cc-group-battery = 电池
+cc-group-apps = App
+cc-search = 搜索
+cc-search-label = 搜索控制
+cc-no-results = 没有匹配的控制
+cc-done = 完成
+# 屏幕阅读程序和代理读取的 + 和 − 按钮名称
+cc-add-item = 添加{ $name }
+cc-remove-item = 移除{ $name }
 
 ## 管理员认证（polkit 代理）。标题为发出请求的应用名称，或 auth-title
 auth-title = 需要认证

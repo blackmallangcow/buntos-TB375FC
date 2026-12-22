@@ -7,7 +7,7 @@
 # 컴포지터의 길을 거치고, 결과는 앱의 글(에이전트)과 터미널의 cat이 받은 바이트로 읽는다. 직렬 콘솔의 root로 실행하며 마지막
 # 줄이 답이다(답이 없으면 호스트가 기다리므로 늘 한 줄을 낸다).
 # 사용법: touch-keyboard.sh prepare | mode pointer|touch | value | window-height | select-all | password-prepare |
-#         password-cleanup | lock | locked | foot-prepare | foot | cleanup | copy-prepare
+#         password-cleanup | sources pinyin|default | source | lock | locked | foot-prepare | foot | cleanup | copy-prepare
 set -u
 
 user=buntos
@@ -101,6 +101,22 @@ password-cleanup)
 	sleep 0.5
 	A launch org.gnome.TextEditor >/dev/null
 	focus_app
+	;;
+sources)
+	# 입력 소스 목록에 병음을 더하거나 이미지의 기본(ABC, 두벌식)으로 되돌리고, 영문으로 둔다. 병음으로는 호스트가 지구본 키로 간다:
+	# 여기서 바로 고르면 셸이 그때 목록을 다시 읽어, 더한 것이 키보드에 나오지 않아도 모른다(2026-12-23에 그랬다). 지금 입력
+	# 소스를 낸다
+	items=(keyboard-us "" hangul "")
+	[[ "${2:-}" == pinyin ]] && items+=(pinyin "")
+	sudo -u "$user" "${session[@]}" busctl --user --auto-start=no call org.fcitx.Fcitx5 /controller \
+		org.fcitx.Fcitx.Controller1 SetInputMethodGroupInfo 'ssa(ss)' Default us $((${#items[@]} / 2)) "${items[@]}" >/dev/null
+	im -c
+	sleep 1
+	im -n
+	;;
+source)
+	# 입력기의 지금 입력 소스
+	im -n
 	;;
 foot-prepare)
 	# 터미널(foot)을 화면에 채워 띄우고 cat이 받은 바이트를 파일에 쓰게 한다. 글자 자리가 늘 같다

@@ -70,7 +70,13 @@ impl Menu {
         self.fill.replace(Some(Rc::new(fill)));
     }
 
-    fn refill(&self) {
+    /// 메뉴의 내용이 든 상자
+    pub fn content(&self) -> &gtk::Box {
+        &self.content
+    }
+
+    /// 내용을 새로 그린다. 열 때마다, 그리고 연 채로 내용이 바뀔 때(제어 센터의 항목 제거) 부른다
+    pub fn refill(&self) {
         self.content.remove_css_class("pointer-moved");
         let fill = self.fill.borrow().clone();
         if let Some(fill) = fill {

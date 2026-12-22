@@ -140,7 +140,10 @@ bluetooth-settings = Bluetooth 설정…
 input-source-title = 입력 소스
 input-source-abc = ABC
 input-source-hangul = 두벌식
+input-source-pinyin = 병음
 input-source-shortcut = Ctrl+Space 또는 한/영 키로 전환
+# 한국어 입력 소스(두벌식)가 없을 때. 한/영 키를 적지 않는다
+input-source-shortcut-plain = Ctrl+Space로 전환
 input-source-settings = 키보드 설정…
 
 ## 제어 센터
@@ -152,13 +155,32 @@ cc-wired = 이더넷
 cc-unavailable = 사용할 수 없음
 cc-focus = 방해 금지
 cc-dark-mode = 다크 모드
+cc-auto-brightness = 자동 밝기
 cc-low-power = 저전력 모드
 cc-stay-awake = 깨어 있기
-cc-stay-awake-on = 켜짐 · 저절로 꺼지거나 잠들지 않음. 전원 버튼은 화면만 끄고 작업은 계속
-cc-stay-awake-off = 꺼짐 · 배터리 설정대로 화면이 꺼지고 잠듦
 cc-display = 디스플레이
 cc-brightness = 밝기
-cc-edit = 메뉴 막대 설정…
+cc-screenshot = 스크린샷
+cc-screen-recording = 화면 기록
+cc-calculator = 계산기
+# 항목의 단축 메뉴: 크기, 제거
+cc-size-small = 소형
+cc-size-medium = 중형
+cc-size-large = 대형
+cc-remove = 제거
+# 제어 항목 편집 화면. 분류 이름 가운데 디스플레이, 사운드, 방해 금지, 스크린샷, 화면 잠금은 항목 이름을 같이 쓴다
+cc-edit = 제어 항목 편집
+cc-all = 모든 제어 항목
+cc-group-connections = 연결
+cc-group-battery = 배터리
+cc-group-apps = 앱
+cc-search = 검색
+cc-search-label = 제어 항목 검색
+cc-no-results = 일치하는 제어 항목이 없습니다
+cc-done = 완료
+# 화면 읽기 프로그램과 에이전트가 읽는 + 와 − 단추의 이름
+cc-add-item = { $name } 추가
+cc-remove-item = { $name } 제거
 
 ## 관리자 인증 창 (polkit 인증 에이전트). 제목은 인증을 요청한 앱 이름이고, 앱을 모르면 auth-title이다
 auth-title = 인증 필요

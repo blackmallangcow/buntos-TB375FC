@@ -2,14 +2,14 @@
 # SPDX-FileCopyrightText: 2026 buntOS contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# e2e 4번 게스트 쪽 도우미: 한글 입력 (ARCHITECTURE 9.2, 5.2, 7장). 키는 호스트가 QMP로 가상 키보드에
+# e2e 4번 게스트 쪽 도우미: 한글과 병음 입력 (ARCHITECTURE 9.2, 5.2, 7장). 키는 호스트가 QMP로 가상 키보드에
 # 넣고(boot-to-shell.sh), 이 스크립트는 준비와 확인만 한다. 그래서 키가 실제 입력과 같은 길(libinput →
-# 컴포지터 → fcitx5(input-method-v2, fcitx5-hangul) → 앱(text-input-v3))을 거쳐 조합된다. e2e 5번의
+# 컴포지터 → fcitx5(input-method-v2, fcitx5-hangul·fcitx5-pinyin) → 앱(text-input-v3))을 거쳐 조합된다. e2e 5번의
 # type은 글 입력으로 확정해 조합을 거치지 않는다. 확인은 에이전트(앱의 글)와 입력기 상태(fcitx5)로 한다.
 # 직렬 콘솔의 root로 실행하며 마지막 줄이 답이다(답이 없으면 호스트가 기다리므로 늘 한 줄을 낸다).
-# 사용법: hangul.sh prepare | state | focus-list | clear hangul|english | value | focus-other |
+# 사용법: hangul.sh prepare | state | focus-list | clear hangul|pinyin|english | value | focus-other |
 #         other-value | foot-behind | foot-prepare | foot | firefox-prepare | firefox-wait first|second |
-#         firefox-values | firefox-focus first|second | cleanup
+#         firefox-values | firefox-focus first|second | sources pinyin|default | menu-pinyin | cleanup
 set -u
 
 user=buntos
@@ -65,7 +65,7 @@ wait_im_focus() {
 	done
 	return 1
 }
-# 메뉴 막대의 입력 소스 표시 (A, 한)
+# 메뉴 막대의 입력 소스 표시 (A, 한, 拼)
 badge() {
 	A snapshot --app bunt-shell | grep -A1 -E 'button "(입력 소스|Input Source)"' |
 		grep -o 'text: "[^"]*"' | sed 's/^text: "\(.*\)"$/\1/'
@@ -109,7 +109,7 @@ state)
 		current=$(im -n)
 		shown=$(badge)
 		case "$current:$shown" in
-		hangul:한 | keyboard-us:A) break ;;
+		hangul:한 | pinyin:拼 | keyboard-us:A) break ;;
 		esac
 		sleep 0.2
 	done
@@ -130,7 +130,11 @@ clear)
 	# 편집기 문서를 비워 포커스를 주고 입력기를 그 입력 소스로 둔다 (준비이므로 키가 아니라 fcitx5-remote로)
 	result=not-ready
 	if clear_editor; then
-		if [[ "${2:-}" == hangul ]]; then im -o; else im -c; fi
+		case "${2:-}" in
+		hangul) im -o ;;
+		pinyin) im -s pinyin ;;
+		*) im -c ;;
+		esac
 		wait_im_focus 1 && result=ready
 	fi
 	echo "$result"
@@ -255,6 +259,34 @@ firefox-focus)
 	A focus "$(firefox_field "$2")" >/dev/null
 	sleep 1
 	firefox_values
+	;;
+sources)
+	# 입력 소스 목록에 병음을 더하거나 이미지의 기본(ABC, 두벌식)으로 되돌린다. 시스템 설정의 입력 소스 추가와 같은 fcitx5
+	# 메서드를 쓴다. 목록의 입력 소스 수를 낸다
+	items=(keyboard-us "" hangul "")
+	[[ "${2:-}" == pinyin ]] && items+=(pinyin "")
+	fcitx() {
+		sudo -u "$user" "${session[@]}" busctl --user --auto-start=no call org.fcitx.Fcitx5 /controller \
+			org.fcitx.Fcitx.Controller1 "$@"
+	}
+	fcitx SetInputMethodGroupInfo 'ssa(ss)' Default us $((${#items[@]} / 2)) "${items[@]}" >/dev/null
+	# 답: sa(ss) "us" 수 …
+	fcitx InputMethodGroupInfo s Default | awk '{print $3}'
+	;;
+menu-pinyin)
+	# 메뉴 막대의 입력 소스 메뉴를 열어 병음을 고른다. 셸이 들고 있는 목록을 보는 것이라 입력기에 바로 고르지 않는다. 입력기의
+	# 지금 입력 소스를 내고, 메뉴에 병음이 없으면 not-listed다
+	A click "$(A snapshot --app bunt-shell -i | ref 'button "\(입력 소스\|Input Source\)"')" --app bunt-shell >/dev/null
+	item=$(A snapshot --app bunt-shell |
+		awk '/- button/ { button = $0 } /"(병음|Pinyin)"/ { print button; exit }' | ref button)
+	if [[ -n "$item" ]]; then
+		A click "$item" --app bunt-shell >/dev/null
+		sleep 0.5
+		im -n
+	else
+		A press Escape --app bunt-shell >/dev/null
+		echo not-listed
+	fi
 	;;
 cleanup)
 	pkill -f -- "--profile $profile"

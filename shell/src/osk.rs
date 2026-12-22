@@ -17,6 +17,8 @@
 //!   있었다.
 //! - 단축 줄: 판 맨 위의 오려두기, 복사하기, 붙여넣기(iPadOS 26). 무엇을 내놓을지는 컴포지터가 글 칸마다 알리고(암호 칸에는
 //!   붙여넣기만), 누르면 같은 프로토콜의 press로 보내 ⌘X, ⌘C, ⌘V와 같은 키가 앱에 간다(comp/src/osk.rs).
+//! - 후보: 떠 있는 동안 입력기의 후보(병음, 한자)를 단축 줄의 빈 곳에 보인다(iPadOS). 떠 있는지를 컴포지터에 알리면 입력기는
+//!   그동안 후보 창을 띄우지 않고 후보를 보낸다(comp/src/candidates.rs). 후보도 셸의 Wayland 연결로만 오간다.
 //! - 배열은 메뉴 막대의 입력 소스를 따른다(한글이면 두벌식, 그 밖은 QWERTY). 지구본 키는 다음 입력 소스다.
 //! - 셸의 다른 창(관리자 인증 창, Wi-Fi 암호 창, 모든 앱)은 키보드 위로 비킨다([`avoid_keyboard`]).
 
@@ -27,9 +29,7 @@ use std::{
 };
 
 use bunt_keyboard::{
-    CompositorKeyboard, InputMode, Keyboard, Room, TextInputEvent,
-    fcitx::{console_keys_of, script_of},
-    mode,
+    Candidates, CompositorKeyboard, InputMode, Keyboard, Room, TextInputEvent, mode,
     rules::{Decision, Rules},
 };
 use gtk4::{self as gtk, gdk, glib, prelude::*};
@@ -43,6 +43,8 @@ const NAMESPACE: &str = "bunt-osk";
 /// (toplevels.rs와 같은 방법). 포인터 모드에서는 키보드가 뜨지 않으므로 쌓인 것만 가끔 비운다
 const READ_TOUCH: Duration = Duration::from_millis(50);
 const READ_POINTER: Duration = Duration::from_secs(1);
+/// 키보드가 떠 있는 동안의 간격. 친 글자의 후보가 바로 따라 나와야 한다
+const READ_TYPING: Duration = Duration::from_millis(20);
 /// 글 입력이 꺼진 뒤 숨기까지 기다리는 시간. 다른 칸으로 옮기면 꺼졌다가 바로 켜진다
 const HIDE_DELAY: Duration = Duration::from_millis(250);
 /// 키보드 위로 비킨 창과 키보드 사이의 틈
@@ -109,20 +111,22 @@ impl Osk {
         &self.0.window
     }
 
-    /// 배열과 단축 줄의 콘솔 키는 지금 입력 소스를, 지구본 키는 입력 소스가 둘 이상인지를 따른다
+    /// 배열과 단축 줄의 콘솔 키는 지금 입력 소스를, 지구본 키와 스페이스 막대의 이름은 입력 소스가 둘 이상인지를 따른다
     fn follow_sources(&self) {
         let weak = Rc::downgrade(&self.0);
         self.0.sources.subscribe(move |sources| {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
-            if let Some(current) = sources.current() {
-                inner.keyboard.set_script(script_of(&current.id));
-                inner
-                    .keyboard
-                    .set_console_keys(console_keys_of(&current.id));
+            let several = sources.sources().len() > 1;
+            match sources.current() {
+                Some(current) => {
+                    inner
+                        .keyboard
+                        .set_input_source(&current.id, Some(&current.name), several)
+                }
+                None => inner.keyboard.set_globe(several),
             }
-            inner.keyboard.set_globe(sources.sources().len() > 1);
         });
     }
 
@@ -133,6 +137,10 @@ impl Osk {
                 sources.select(&next);
             }
         });
+        let compositor = self.0.compositor.clone();
+        self.0
+            .keyboard
+            .connect_candidate(move |serial, index| compositor.select_candidate(serial, index));
         let weak = Rc::downgrade(&self.0);
         self.0.keyboard.connect_return(move || {
             if let Some(inner) = weak.upgrade() {
@@ -212,7 +220,15 @@ impl Osk {
                 TextInputEvent::Changed(active) => self.decide(|rules| rules.text_input(active)),
                 TextInputEvent::Tapped => self.decide(Rules::tapped),
                 TextInputEvent::Commands(commands) => self.0.keyboard.set_commands(commands),
+                TextInputEvent::Candidates(candidates) => self.offer(candidates),
             }
+        }
+    }
+
+    /// 키보드가 들어간 뒤에 늦게 온 후보는 버린다. 입력기가 후보 창에 다시 그린다
+    fn offer(&self, candidates: Candidates) {
+        if self.0.keyboard.is_revealed() {
+            self.0.keyboard.set_candidates(candidates);
         }
     }
 
@@ -253,7 +269,11 @@ impl Osk {
         if !inner.window.is_visible() {
             inner.window.present();
         }
-        inner.keyboard.reveal();
+        if !inner.keyboard.is_revealed() {
+            inner.keyboard.reveal();
+            inner.compositor.show_candidates(true);
+            self.read_every(READ_TYPING);
+        }
         self.apply_input_region();
         set_inset(inner.keyboard.heights().1);
     }
@@ -280,6 +300,9 @@ impl Osk {
             return;
         }
         inner.keyboard.conceal();
+        inner.compositor.show_candidates(false);
+        // 포인터 모드가 되어 숨은 것이면 바로 뒤에 mode_changed가 더 늦춘다
+        self.read_every(READ_TOUCH);
         self.apply_input_region();
         set_inset(0);
     }

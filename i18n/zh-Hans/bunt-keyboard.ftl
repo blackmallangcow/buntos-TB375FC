@@ -24,3 +24,10 @@ keyboard-left = 左箭头
 keyboard-down = 下箭头
 keyboard-up = 上箭头
 keyboard-right = 右箭头
+keyboard-hanja = 汉字
+keyboard-more-candidates = 更多候选词
+keyboard-fewer-candidates = 收起候选词
+# 空格键上淡淡显示的当前输入法名称（有两个或以上输入法时）。与菜单栏输入法菜单中的名称相同
+keyboard-source-abc = ABC
+keyboard-source-hangul = 韩语两套式
+keyboard-source-pinyin = 拼音

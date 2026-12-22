@@ -182,7 +182,7 @@ impl Board {
                     redraw: true,
                 }
             }
-            Action::NextSource | Action::Hide => Outcome {
+            Action::NextSource | Action::Hide | Action::Expand => Outcome {
                 output: None,
                 redraw: false,
             },

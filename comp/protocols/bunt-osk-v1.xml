@@ -16,8 +16,8 @@
     프로그램이 모두 볼 수 있다(BecomeMonitor, dbus-monitor).
   </description>
 
-  <interface name="bunt_osk_v1" version="1">
-    <description summary="화면 키보드의 키를 누르고 글 입력 상태를 받는다"/>
+  <interface name="bunt_osk_v1" version="2">
+    <description summary="화면 키보드의 키를 누르고 글 입력 상태와 입력기의 후보를 받는다"/>
 
     <request name="destroy" type="destructor">
       <description summary="화면 키보드를 그만 쓴다"/>
@@ -27,13 +27,13 @@
       <description summary="키 하나를 눌렀다 뗀다">
         실제 키보드처럼 키 하나를 눌렀다 뗀다. 키는 인쇄할 수 있는 ASCII 글자 하나(U+0020~U+007E. 대문자와 Shift
         기호는 Shift를 함께 누른다)나 키 이름 "BackSpace", "Return", 단축 줄의 콘솔 키 "Escape", "Tab", "Left",
-        "Down", "Up", "Right", 또는 Ctrl과 함께 누르는 라틴 소문자 "Ctrl+a"~"Ctrl+z"다. 한글 자모는 두벌식 자리의
+        "Down", "Up", "Right", 한자 키 "Hangul_Hanja", 또는 Ctrl과 함께 누르는 라틴 소문자 "Ctrl+a"~"Ctrl+z"다. 한글 자모는 두벌식 자리의
         라틴 글자로 보내고(ㅂ은 q, ㅃ은 Q) 입력기가 조합한다. 컴포지터 단축키는 이 키를 보지 않는다. 단축 줄의 명령 "Cut", "Copy",
         "Paste"는 ⌘X, ⌘C, ⌘V와 같은 키를 앱에 보낸다(앱에는 Ctrl+C, 터미널에는 Ctrl+Shift+C처럼 앱 종류마다 맞는 키다).
         컴포지터는 누를 수 없는 키를 버린다: 다른 이름, 지금 키 배열에 없는 글자, 화면이 잠긴 동안의 키(잠금 화면은
         제 창 안의 키보드를 쓴다), edit_commands로 내놓지 않은 명령.
       </description>
-      <arg name="key" type="string" summary="인쇄할 수 있는 ASCII 글자 하나, BackSpace, Return, Escape, Tab, 방향키, Ctrl+a~z, Cut, Copy 또는 Paste"/>
+      <arg name="key" type="string" summary="인쇄할 수 있는 ASCII 글자 하나, BackSpace, Return, Escape, Tab, 방향키, Hangul_Hanja, Ctrl+a~z, Cut, Copy 또는 Paste"/>
     </request>
 
     <request name="watch_text_input">
@@ -70,6 +70,41 @@
         칸의 위치를 알리지 않으므로 누르기와 글 입력 요청을 함께 봐서 안다(comp/src/osk.rs). 언제나 text_input 1 뒤에
         온다.
       </description>
+    </event>
+
+    <!-- 판 2: 입력기의 후보(병음, 한자)를 키보드 윗줄에 보인다. 입력기 쪽은 bunt-ime-v1.xml이다 -->
+
+    <request name="show_candidates" since="2">
+      <description summary="후보를 보일 자리가 있는지">
+        1이면 키보드가 떠 있어 후보를 보일 수 있다. 컴포지터는 그동안 입력기가 후보 창을 띄우지 않고 후보를 이 객체로 보내게
+        한다. 0이면(키보드가 들어갔다) 입력기가 다시 후보 창을 띄운다. 보내기 전에는 0이다.
+      </description>
+      <arg name="shown" type="uint" summary="후보를 보이면 1, 아니면 0"/>
+    </request>
+
+    <request name="select_candidate" since="2">
+      <description summary="후보 하나를 골랐다">
+        마지막 candidates의 후보 하나를 고른다. 그사이 후보가 바뀌어 serial이 다르면 컴포지터가 버린다: 사람이 본 것과 다른
+        글이 들어가지 않는다.
+      </description>
+      <arg name="serial" type="uint" summary="candidates의 serial"/>
+      <arg name="index" type="uint" summary="고른 후보의 차례(0부터)"/>
+    </request>
+
+    <event name="candidate" since="2">
+      <description summary="후보 하나">
+        다음 candidates에 들 후보 하나다. 차례대로 온다. show_candidates 1을 보낸 객체에만 보낸다.
+      </description>
+      <arg name="text" type="string" summary="후보의 글"/>
+    </event>
+
+    <event name="candidates" since="2">
+      <description summary="후보가 바뀌었다">
+        앞의 candidates 뒤로 온 candidate들이 지금 후보 전부다. 하나도 오지 않았으면 후보가 없다. 입력기의 쪽은 나누지
+        않는다.
+      </description>
+      <arg name="serial" type="uint" summary="이 후보들의 번호. select_candidate에 돌려준다"/>
+      <arg name="highlighted" type="int" summary="스페이스가 고를 후보의 차례(0부터). 없으면 -1"/>
     </event>
   </interface>
 </protocol>

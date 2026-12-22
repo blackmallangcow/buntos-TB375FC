@@ -55,6 +55,12 @@
   color: var(--label-secondary);
 }
 
+/* 스페이스 막대에 옅게 보이는 지금 입력 소스 이름 (입력 소스가 둘 이상일 때, iPadOS) */
+.osk-space-label {
+  font-size: var(--osk-function-text);
+  color: var(--label-secondary);
+}
+
 /* 누르는 동안 키 위에 뜨는 글자 미리 보기 */
 .osk-preview {
   border-radius: var(--radius-lg);
@@ -84,5 +90,31 @@
 }
 
 .osk-slot.pressed > .osk-bar-button {
+  background: var(--osk-key-function);
+}
+
+/* 입력기의 후보: 단축 줄의 단추처럼 바탕이 없다. 스페이스가 고를 후보와 누르는 후보만 바탕이 보인다.
+ * 글자 크기와 좌우 여백은 src/candidates.rs의 TEXT_SIZE, TEXT_PADDING과 같아야 한다 */
+.osk-candidates,
+.osk-candidates > viewport {
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+.osk-candidate {
+  margin: var(--space-1);
+  padding: 0 20px;
+  border-radius: var(--radius-md);
+  color: var(--label);
+  font-family: var(--font-family);
+  font-size: var(--osk-candidate-text);
+}
+
+.osk-candidate.on {
+  background: var(--osk-key);
+}
+
+.osk-slot.pressed > .osk-candidate {
   background: var(--osk-key-function);
 }

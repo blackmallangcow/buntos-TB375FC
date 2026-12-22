@@ -4,7 +4,8 @@
 //! 메뉴 막대의 입력 소스 항목 (macOS의 입력 메뉴). 지금 입력 소스를 "A"(영문), "한"(한글)
 //! 같은 글자로 보이고, 누르면 입력 소스 목록에서 고른다. 입력기는 fcitx5이고 D-Bus
 //! (org.fcitx.Fcitx.Controller1)로 읽고 바꾼다. 전환 단축키(Ctrl+Space, 한/영)는 fcitx5와
-//! 컴포지터가 처리하므로, 여기서는 바뀐 것을 짧은 간격으로 읽어 따라간다.
+//! 컴포지터가 처리하므로, 여기서는 바뀐 것을 짧은 간격으로 읽어 따라간다. 목록은 fcitx5가 저장하는 파일이 바뀔 때
+//! 다시 읽는다 (시스템 설정에서 더하고 뺀 것).
 //! fcitx5가 없거나 입력 소스가 하나뿐이면 항목을 숨긴다 (macOS와 같다).
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -22,6 +23,8 @@ const CONTROLLER_PATH: &str = "/controller";
 const CONTROLLER: &str = "org.fcitx.Fcitx.Controller1";
 /// 단축키로 바꾼 입력 소스를 따라가는 간격
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
+/// fcitx5가 입력 소스 목록을 저장하는 파일 (사용자 설정 디렉터리 아래)
+const PROFILE: &str = "fcitx5/profile";
 
 /// 입력 소스 하나
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +54,8 @@ struct Inner {
     sources: RefCell<Vec<Source>>,
     current: RefCell<String>,
     listeners: Listeners<InputSources>,
+    /// 목록이 저장되는 것을 본다 (watch_profile)
+    profile: RefCell<Option<gio::FileMonitor>>,
 }
 
 impl InputSources {
@@ -60,7 +65,9 @@ impl InputSources {
             sources: RefCell::default(),
             current: RefCell::default(),
             listeners: RefCell::default(),
+            profile: RefCell::default(),
         }));
+        sources.watch_profile();
         let weak = Rc::downgrade(&sources.0);
         glib::spawn_future_local(async move {
             // 버스 연결을 먼저 얻는다. gio::bus_watch_name은 세션 버스에 붙지 못하면 사라짐 처리기에
@@ -99,6 +106,27 @@ impl InputSources {
             None => glib::ControlFlow::Break,
         });
         sources
+    }
+
+    /// 목록이 바뀌면 다시 읽는다. 지금 입력 소스가 그대로면 poll로는 알 수 없다. 컨트롤러의 InputMethodGroupsChanged는
+    /// 적혀 있기만 하고 fcitx5가 보내지 않아(5.1.7~5.1.25), 목록을 바꿀 때마다 새로 쓰는 파일을 본다. 파일의 내용이
+    /// 아니라 fcitx5에게 다시 묻는다
+    fn watch_profile(&self) {
+        let file = gio::File::for_path(glib::user_config_dir().join(PROFILE));
+        match file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
+            Ok(monitor) => {
+                let weak = Rc::downgrade(&self.0);
+                monitor.connect_changed(move |_, _, _, event| {
+                    if event == gio::FileMonitorEvent::ChangesDoneHint
+                        && let Some(inner) = weak.upgrade()
+                    {
+                        InputSources(inner).reload();
+                    }
+                });
+                self.0.profile.replace(Some(monitor));
+            }
+            Err(err) => eprintln!("bunt-shell: cannot watch the input source list: {err}"),
+        }
     }
 
     /// fcitx5가 (다시) 뜨면 컨트롤러 프록시를 만들고 입력 소스를 읽는다
@@ -152,7 +180,7 @@ impl InputSources {
             .cloned()
     }
 
-    /// 지금 그룹의 입력 소스와 이름을 다시 읽는다 (시스템 설정에서 목록을 바꿨을 때도)
+    /// 지금 그룹의 입력 소스와 이름을 다시 읽는다 (fcitx5가 뜰 때와 목록이 바뀔 때)
     fn reload(&self) {
         let Some(proxy) = self.0.controller.borrow().clone() else {
             return;
@@ -225,7 +253,7 @@ impl InputSources {
             if known {
                 sources.notify();
             } else {
-                // 목록에 없는 입력기로 바뀌었으면 시스템 설정에서 목록을 바꾼 것이다
+                // 목록에 없는 입력기로 바뀌었으면 목록이 바뀐 것이다. watch_profile보다 먼저 볼 수 있다
                 sources.reload();
             }
         });
@@ -251,6 +279,7 @@ fn display_name(tr: &Translations, source: &Source) -> String {
     match source.id.as_str() {
         "keyboard-us" => tr.get("input-source-abc"),
         "hangul" => tr.get("input-source-hangul"),
+        "pinyin" => tr.get("input-source-pinyin"),
         _ => source.name.clone(),
     }
 }
@@ -289,7 +318,13 @@ pub fn extra(tr: &Rc<Translations>, sources: &InputSources) -> gtk::MenuButton {
             );
         }
         menu.separator();
-        menu.text(&tr.get("input-source-shortcut"));
+        // 한/영 키는 한국어 입력 소스가 있을 때만 적는다: 중국어나 영어만 쓰는 사람의 키보드에는 그 키가 없다
+        let hangul = sources.sources().iter().any(|source| source.id == "hangul");
+        menu.text(&tr.get(if hangul {
+            "input-source-shortcut"
+        } else {
+            "input-source-shortcut-plain"
+        }));
         menu.action(&tr.get("input-source-settings"), || {
             open_settings(Some("keyboard"))
         });
@@ -314,5 +349,6 @@ mod tests {
         assert_eq!(badge(&source("hangul", "한")), "한");
         assert_eq!(badge(&source("keyboard-us", "en")), "A");
         assert_eq!(badge(&source("mozc", "あ")), "あ");
+        assert_eq!(badge(&source("pinyin", "拼")), "拼");
     }
 }

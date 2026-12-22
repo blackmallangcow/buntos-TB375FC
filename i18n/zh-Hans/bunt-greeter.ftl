@@ -53,6 +53,7 @@ setup-timezone = 时区
 setup-input-sources = 输入法
 setup-input-abc = ABC
 setup-input-hangul = 韩语两套式
+setup-input-pinyin = 拼音
 setup-language-error = 无法更改语言：{ $error }
 setup-timezone-error = 无法更改时区：{ $error }
 setup-wifi-title = 选择 Wi-Fi 网络
