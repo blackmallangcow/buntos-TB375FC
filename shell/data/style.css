@@ -942,71 +942,107 @@ button.slider-icon {
   background: var(--hover);
 }
 
-/* 제어 센터 */
+/* 제어 센터 (control_tile.rs): 판 없이 항목마다 유리 하나다. 팝오버의 여백은 항목의 그림자 자리다 */
+popover.control-center-popover,
 popover.control-center-popover > contents {
-  padding: 10px;
-  border-radius: var(--radius-xl);
-}
-
-.control-center {
-  min-width: 310px;
-  margin-bottom: 4px;
-}
-
-.cc-module {
-  padding: 10px;
-  border-radius: var(--radius-lg);
-  background: var(--glass-fill);
-  box-shadow: inset 0 0 0 1px var(--glass-highlight);
-}
-
-.cc-module.small {
-  padding: 8px 4px;
-}
-
-/* 누르면 켜고 끄는 칸: 연결 모듈 안의 줄, 또는 모듈 전체 */
-button.cc-button {
-  min-height: 0;
-  padding: 4px;
+  padding: 0;
   border: none;
-  border-radius: var(--radius-md);
   background: none;
   box-shadow: none;
-  color: var(--label);
+}
+
+popover.control-center-popover > contents {
+  padding: var(--space-3);
+}
+
+/* 항목. 한 칸은 64px, 틈은 12px(control_tile.rs)이라 두 칸은 140px, 네 칸은 292px다 */
+.cc-control {
+  --control-tint: var(--control-on-blue);
+  min-width: 64px;
+  min-height: 64px;
+  padding: 0;
+  border: none;
+  border-radius: 32px;
+  background: var(--control-glass);
+  box-shadow: inset 0 0 0 1px var(--control-edge), var(--shadow-card);
+  color: var(--control-fg);
   font-weight: 400;
 }
 
-.extra-menu.pointer-moved button.cc-button:hover {
-  background: var(--hover);
+.cc-control.indigo {
+  --control-tint: var(--control-on-indigo);
 }
 
-button.cc-button.cc-module {
-  padding: 10px;
-  border-radius: var(--radius-lg);
-  background: var(--glass-fill);
-  box-shadow: inset 0 0 0 1px var(--glass-highlight);
+.cc-control.orange {
+  --control-tint: var(--control-on-orange);
 }
 
-button.cc-button.cc-module.small {
-  padding: 8px 4px;
+button.cc-control:disabled {
+  opacity: 0.6;
 }
 
-.extra-menu.pointer-moved button.cc-button.cc-module:hover {
-  background: var(--glass-highlight);
+button.cc-control:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
-image.cc-toggle {
-  min-width: 30px;
-  min-height: 30px;
-  border-radius: 15px;
-  background: var(--control-bg);
-  color: var(--label);
-  -gtk-icon-size: 14px;
+/* 가리킨 항목은 포인터가 안에서 움직인 뒤에만 칠한다(pointer-moved, extras.rs) */
+.extra-menu.pointer-moved button.cc-control:hover {
+  background: var(--control-glass-hover);
 }
 
-image.cc-toggle.on {
-  background: var(--accent);
-  color: var(--accent-fg);
+.cc-control.small .cc-glyph {
+  -gtk-icon-size: 24px;
+}
+
+/* 소형은 항목 전체가 동그라미다 */
+button.cc-control.small:checked,
+.extra-menu.pointer-moved button.cc-control.small:checked:hover {
+  background: var(--control-on);
+  color: var(--control-tint);
+}
+
+.cc-control.medium {
+  min-width: 140px;
+}
+
+.cc-control.medium > box {
+  padding: 0 var(--space-3);
+  border-spacing: 9px;
+}
+
+.cc-control.large {
+  min-width: 140px;
+  min-height: 140px;
+}
+
+.cc-control.large > box {
+  padding: 14px;
+}
+
+.cc-control.medium .cc-glyph {
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 20px;
+  background: var(--control-fill);
+  -gtk-icon-size: 20px;
+}
+
+.cc-control.large .cc-glyph {
+  min-width: 48px;
+  min-height: 48px;
+  border-radius: 24px;
+  background: var(--control-fill);
+  -gtk-icon-size: 24px;
+}
+
+.cc-control:checked .cc-glyph {
+  background: var(--control-on);
+  color: var(--control-tint);
+}
+
+.cc-control.small:checked .cc-glyph {
+  background: none;
 }
 
 .cc-title {
@@ -1016,11 +1052,287 @@ image.cc-toggle.on {
 
 .cc-status {
   font-size: var(--text-footnote);
+}
+
+/* 막대: 이름 아래 가는 홈과 납작한 손잡이 (macOS 26). 메뉴의 사운드와 음량 표시는 굵은 막대 그대로다 */
+.cc-control.wide {
+  min-width: 260px;
+  min-height: 55px;
+  padding: 9px var(--space-4) 0;
+  border-radius: 26px;
+}
+
+.cc-control.wide .slider-row {
+  min-height: 26px;
+}
+
+/* 두 막대의 아이콘을 이름의 왼쪽 끝과 같은 줄에 맞춘다 */
+.cc-control.wide .slider-row > image,
+.cc-control.wide button.slider-icon {
+  min-width: 26px;
+  margin-left: -5px;
+  color: var(--control-fg);
+}
+
+.cc-control.wide .slider-row scale > trough {
+  min-height: 6px;
+  padding: 0 13px;
+  /* background로 한 번에 적으면 터치 모드의 넓힌 테두리까지 칠해진다 (background-clip) */
+  background-color: var(--control-track);
+}
+
+.cc-control.wide .slider-row scale > trough > highlight {
+  min-width: 13px;
+  min-height: 6px;
+  margin: 0 0 0 -13px;
+  background: var(--control-on);
+}
+
+.cc-control.wide .slider-row scale > trough > slider {
+  min-width: 26px;
+  min-height: 18px;
+  margin: -6px -13px;
+}
+
+/* 제어 센터 아래의 제어 항목 편집 단추 */
+button.cc-edit {
+  min-height: 28px;
+  margin-top: 14px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--radius-capsule);
+  background: var(--control-glass);
+  box-shadow: inset 0 0 0 1px var(--control-edge), var(--shadow-card);
+  color: var(--control-fg);
+  font-size: var(--text-callout);
+  font-weight: 500;
+}
+
+.extra-menu.pointer-moved button.cc-edit:hover {
+  background: var(--control-glass-hover);
+}
+
+button.cc-edit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 제어 항목 편집 (control_editor.rs) */
+window.bunt-control-editor {
+  background: none;
+}
+
+/* 놓은 항목 사이의 빈 자리 */
+.cc-slot {
+  border-radius: 32px;
+  background: var(--control-fill);
+}
+
+.lifted {
+  opacity: 0.35;
+}
+
+.cc-badge {
+  min-width: 20px;
+  min-height: 20px;
+  border-radius: 10px;
+  background: var(--control-remove-bg);
+  box-shadow: var(--shadow-control);
+  color: var(--control-remove-fg);
+  -gtk-icon-size: 10px;
+}
+
+.cc-badge.add {
+  background: var(--control-add-bg);
+  color: var(--control-fg);
+}
+
+/* −의 누를 영역은 20px 그림 둘레로 8px씩 넓다. 그림은 항목의 왼쪽 위 모서리에 걸친다 */
+button.cc-remove {
+  min-width: 0;
+  min-height: 0;
+  margin: -12px;
+  padding: 8px;
+  border: none;
+  border-radius: var(--radius-capsule);
+  background: none;
+  box-shadow: none;
+}
+
+button.cc-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -6px;
+}
+
+.cc-gallery {
+  border-radius: var(--radius-2xl);
+  background: var(--glass-strong);
+  box-shadow: var(--shadow-panel), 0 0 0 1px var(--glass-outline), inset 0 1px var(--glass-highlight);
+  color: var(--label);
+}
+
+.cc-sidebar {
+  min-width: 176px;
+  padding: 14px 10px;
+  border-right: 1px solid var(--separator);
+  border-spacing: 2px;
+}
+
+entry.cc-search {
+  min-height: 34px;
+  margin-bottom: var(--space-2);
+  padding: 0 var(--space-3);
+  border: none;
+  border-radius: var(--radius-capsule);
+  background: var(--control-bg);
+  box-shadow: none;
+  outline: none;
+  color: var(--label);
+}
+
+button.cc-group {
+  min-height: 34px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: none;
+  box-shadow: none;
+  color: var(--label);
+  font-weight: 400;
+}
+
+button.cc-group > box {
+  border-spacing: 9px;
+}
+
+button.cc-group:hover {
+  background: var(--hover);
+}
+
+button.cc-group:checked {
+  background: var(--control-bg);
+}
+
+.cc-group-icon {
+  min-width: 22px;
+  min-height: 22px;
+  border-radius: var(--radius-sm);
+  color: var(--accent-fg);
+  -gtk-icon-size: 13px;
+}
+
+.cc-group-icon.blue {
+  background: var(--blue);
+}
+
+.cc-group-icon.pink {
+  background: var(--pink);
+}
+
+.cc-group-icon.indigo {
+  background: var(--indigo);
+}
+
+.cc-group-icon.green {
+  background: var(--green);
+}
+
+.cc-group-icon.gray {
+  background: var(--gray);
+}
+
+.cc-gallery-list {
+  padding: var(--space-1) 22px var(--space-4);
+}
+
+.cc-gallery-section {
+  padding: 14px 0 var(--space-4);
+  border-bottom: 1px solid var(--separator);
+}
+
+.cc-gallery-title {
+  margin-bottom: 10px;
+  font-size: var(--text-callout);
+  font-weight: 600;
   color: var(--label-secondary);
 }
 
-.cc-caption {
-  font-size: var(--text-caption);
+flowboxchild.cc-gallery-cell {
+  padding: 0;
+  background: none;
+}
+
+button.cc-gallery-item {
+  min-height: 0;
+  padding: var(--space-2) var(--space-1);
+  border: none;
+  border-radius: var(--radius-lg);
+  background: none;
+  box-shadow: none;
+  color: var(--label);
+  font-size: var(--text-callout);
+  font-weight: 400;
+}
+
+button.cc-gallery-item > box {
+  border-spacing: 7px;
+}
+
+button.cc-gallery-item:hover {
+  background: var(--hover);
+}
+
+button.cc-gallery-item:active {
+  background: var(--pressed);
+}
+
+/* 이미 놓은 것은 흐리고 +가 없다 */
+button.cc-gallery-item:disabled {
+  background: none;
+}
+
+button.cc-gallery-item:disabled > box {
+  opacity: 0.45;
+}
+
+button.cc-gallery-item:disabled .cc-badge {
+  opacity: 0;
+}
+
+.cc-gallery-icon {
+  min-width: 60px;
+  min-height: 60px;
+  border-radius: 30px;
+  background: var(--control-chip);
+  color: var(--control-fg);
+  -gtk-icon-size: 22px;
+}
+
+.cc-gallery-item .cc-badge {
+  margin: -4px;
+}
+
+.cc-gallery-footer {
+  padding: var(--space-3) 18px;
+  border-top: 1px solid var(--separator);
+}
+
+button.cc-done {
+  min-height: 34px;
+  padding: 0 var(--space-5);
+  border: none;
+  border-radius: var(--radius-capsule);
+  background: var(--accent);
+  box-shadow: none;
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+button.cc-group:focus-visible,
+button.cc-gallery-item:focus-visible,
+button.cc-done:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* 알림 센터: 바탕 없이 카드만 떠 있다 */
@@ -1590,9 +1902,31 @@ window.touch button.slider-icon {
   min-height: 36px;
 }
 
-/* 제어 센터의 줄: 위아래 4px를 더해 44px. 모듈 전체가 단추인 칸은 이미 44px보다 크다 */
-window.touch button.cc-button {
-  min-height: 36px;
+/* 제어 센터의 막대: 아이콘을 넓혀도 이름의 왼쪽 끝에 맞추고, 6px 홈도 누를 영역은 36px */
+window.touch .cc-control.wide .slider-row > image,
+window.touch .cc-control.wide button.slider-icon {
+  min-width: 36px;
+  margin-left: -10px;
+  margin-right: -5px;
+}
+
+window.touch .cc-control.wide .slider-row scale > trough {
+  border-top-width: 15px;
+  border-bottom-width: 15px;
+}
+
+/* 제어 항목 편집 단추와 편집 화면의 줄. 항목은 이미 44px보다 크다 */
+window.touch button.cc-edit,
+window.touch entry.cc-search,
+window.touch button.cc-group,
+window.touch button.cc-done {
+  min-height: 44px;
+}
+
+/* 항목의 −: 20px 그림 둘레로 12px씩 넓혀 44px */
+window.touch button.cc-remove {
+  margin: -14px;
+  padding: 12px;
 }
 
 /* 알림 카드의 더 보기·닫기: 그림(18px에 테마 단추의 1px 투명 테두리까지 배경을 칠한 20px)은 그대로, 12px의
