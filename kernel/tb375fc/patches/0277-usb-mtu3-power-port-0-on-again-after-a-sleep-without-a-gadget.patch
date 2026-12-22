@@ -1,0 +1,56 @@
+From: buntOS contributors
+Subject: [PATCH] usb: mtu3: power port 0 on again after a sleep without a gadget
+
+In the dual-role mode as device, a system sleep with no gadget driver
+bound left port 0 powered down for good. ssusb_host_suspend() sets the
+power-down bit of every port, port 0 included. On the way back
+ssusb_host_resume() skips port 0, because it belongs to the device
+controller, and ssusb_gadget_resume() returned early for the missing
+gadget driver, so nobody cleared the bit.
+
+Binding a gadget afterwards doesn't help: in this mode
+mtu3_gadget_start() leaves mtu3_start() to the role switch, and as the
+controller still counts as active, only the pull-up is set, on a port
+without power. The UDC stays "not attached" until a role switch.
+
+This happens at each sleep on a Lenovo TB375FC (MediaTek MT6897), where
+user space unbinds the gadget before a sleep and binds it again after.
+SSUSB_U2_CTRL_0P read 0x184a and SSUSB_U3_CTRL_0P 0x8a then, instead of
+0x1848 and 0x88.
+
+Whether the controller runs doesn't depend on a gadget driver here, and
+mtu3_dev_suspend() and mtu3_dev_resume() already do nothing when it
+doesn't run. Drop the early returns. The pull-up needs no check either,
+as it is off without a gadget driver. The state of the last connection
+can be stale without one, so look at it only with a gadget driver.
+
+---
+ drivers/usb/mtu3/mtu3_core.c | 8 +-------
+ 1 file changed, 1 insertion(+), 7 deletions(-)
+
+diff --git a/drivers/usb/mtu3/mtu3_core.c b/drivers/usb/mtu3/mtu3_core.c
+--- a/drivers/usb/mtu3/mtu3_core.c
++++ b/drivers/usb/mtu3/mtu3_core.c
+@@ -1056,11 +1056,8 @@ int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg)
+ {
+ 	struct mtu3 *mtu = ssusb->u3d;
+ 
+-	if (!mtu->gadget_driver)
+-		return 0;
+-
+ 	/* Prevent runtime suspend when active connection exists */
+-	if (mtu->connected && PMSG_IS_AUTO(msg))
++	if (mtu->gadget_driver && mtu->connected && PMSG_IS_AUTO(msg))
+ 		return -EBUSY;
+ 
+ 	/* Perform soft disconnect for system suspend */
+@@ -1077,9 +1074,6 @@ int ssusb_gadget_resume(struct ssusb_mtk *ssusb, pm_message_t msg)
+ {
+ 	struct mtu3 *mtu = ssusb->u3d;
+ 
+-	if (!mtu->gadget_driver)
+-		return 0;
+-
+ 	mtu3_dev_resume(mtu);
+ 
+ 	/* Restore soft connect for system resume */
