@@ -4,27 +4,32 @@
 //! 소프트웨어 업데이트: 업데이트와 새 커널을 받아 설치하고(PackageKit), 설치 앞의 상태로 되돌린다(apt-guard의
 //! 스냅숏, buntos-bootimg의 이전 커널).
 //!
+//! 맨 위 카드의 단추 하나로 모두 설치한다. 켜지지 않을 수 있는 커널이 들어 있을 때만 그 대처법을 보이며 한 번 더
+//! 묻고, 거기서 커널을 뺄 수 있다. 되돌리기는 한 줄이고, 어느 때로 갈지는 시트에서 고른다.
+//!
 //! 설치는 사람이 누를 때만 한다. 설치할 때마다 되돌릴 시점이 하나 생기고 셋까지만 남으므로, 저절로 설치하면 쓰던
 //! 시점이 모르는 사이에 밀려난다. 이미 깔린 패키지를 올리는 것은 인증을 묻지 않고, 커널을 깔거나 되돌리는 것은 묻는다.
 //! 설치는 packagekitd가 하므로 이 창을 닫거나 이 프로그램이 업데이트로 바뀌어도 끝까지 간다. 다시 열면 이어서 보인다
+
+mod text;
 
 use std::{cell::RefCell, os::fd::OwnedFd, rc::Rc};
 
 use bunt_i18n::{FluentArgs, Translations};
 use bunt_packagekit::{
-    self as packagekit, Cancel, Failure, Progress, Watch, status,
+    self as packagekit, Cancel, Failure, Progress, Watch,
     updates::{self as offers, Kernel, KernelRelease, Updates},
 };
 use gtk4::{self as gtk, gio, glib, prelude::*};
 
-use super::{Context, bind_switch, has_key, interface_settings, shell_settings};
+use super::{Context, bind_switch, has_key, shell_settings};
 use crate::{
     dbus::{self, Remote},
     system as machine,
-    updates::{self, Change, Changes, HelperError, KernelAfter, Point, System},
+    updates::{self, Change, KernelAfter, Point, System},
     widgets::{
         BadgeSize, Sheet, Tint, badge, description_label, group, keep_alive, page, rich_row,
-        set_group_visible, subtitle_label, switch_row,
+        set_group_visible, switch_row,
     },
 };
 
@@ -34,8 +39,6 @@ const AUTOMATIC_KEY: &str = "check-for-updates";
 const STALE_SECONDS: u32 = 24 * 3600;
 /// 배터리로 쓰는 중에 이보다 적으면 설치하지 않는다 (%)
 const MIN_BATTERY: u32 = 20;
-/// 바뀐 것에 이름을 적는 개수. 더 많으면 수만 적는다
-const NAMED_CHANGES: usize = 2;
 /// 자세히 시트의 목록이 이보다 길면 스크롤한다 (px)
 const DETAILS_HEIGHT: i32 = 320;
 
@@ -50,22 +53,27 @@ const DISCHARGING: u32 = 2;
 
 pub fn build(context: &Rc<Context>) -> gtk::Widget {
     let (scroller, column) = page();
+    // 다시 시작하라는 카드는 맨 위에 온다
     let banner = section();
+    column.append(&banner);
     let hero = Hero::new();
-    let hero_group = group(&column, None, None);
-    hero_group.append(&hero.row);
-    let content = section();
-    // 다시 시작하라는 줄은 맨 위에 온다
-    column.prepend(&banner);
-    column.append(&content);
+    let card = group(&column, None, None);
+    card.append(&hero.row);
+    let checked = CheckedLine::new(&context.tr);
+    if let Some(section) = card.parent().and_downcast::<gtk::Box>() {
+        section.append(&checked.line);
+    }
+    let rollback = section();
+    column.append(&rollback);
     automatic_group(&context.tr, &column);
 
     let page = Rc::new(UpdatePage {
         context: context.clone(),
         banner,
         hero,
-        hero_group,
-        content,
+        card,
+        checked,
+        rollback,
         running: machine::kernel_release().and_then(|release| KernelRelease::parse(&release)),
         state: RefCell::default(),
     });
@@ -73,6 +81,13 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         #[weak]
         page,
         move |_| page.hero_clicked()
+    ));
+    page.checked.button.connect_clicked(glib::clone!(
+        #[weak]
+        page,
+        move |_| {
+            glib::spawn_future_local(page.check());
+        }
     ));
     page.draw();
     // 창을 열어 둔 채 다른 곳에서 설치했을 수 있으므로 페이지에 돌아올 때마다 다시 읽는다
@@ -115,7 +130,7 @@ fn automatic_group(tr: &Translations, column: &gtk::Box) {
     list.append(&row);
 }
 
-/// 맨 위 줄. 도는 일의 진행에 따라 자주 바뀌므로 다시 만들지 않고 글만 바꾼다
+/// 카드의 첫 줄. 도는 일의 진행에 따라 자주 바뀌므로 다시 만들지 않고 글만 바꾼다
 struct Hero {
     row: gtk::ListBoxRow,
     badge: gtk::Box,
@@ -128,11 +143,11 @@ struct Hero {
 
 impl Hero {
     fn new() -> Self {
-        let badge = gtk::Box::builder().valign(gtk::Align::Start).build();
+        let badge = gtk::Box::builder().valign(gtk::Align::Center).build();
         let title = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
-            .css_classes(["hero-title"])
+            .css_classes(["update-title"])
             .build();
         let description = gtk::Label::builder()
             .xalign(0.0)
@@ -150,11 +165,11 @@ impl Hero {
             .hexpand(true)
             .build();
         text.append(&title);
-        text.append(&description);
         text.append(&bar);
+        text.append(&description);
         let spinner = gtk::Spinner::builder().valign(gtk::Align::Center).build();
         let button = gtk::Button::builder().valign(gtk::Align::Center).build();
-        let content = gtk::Box::builder().spacing(12).build();
+        let content = gtk::Box::builder().spacing(14).build();
         for child in [
             badge.upcast_ref::<gtk::Widget>(),
             text.upcast_ref(),
@@ -181,12 +196,38 @@ impl Hero {
 
     fn set_badge(&self, icon: &str, tint: Tint) {
         remove_children(&self.badge);
-        self.badge.append(&badge(icon, tint, BadgeSize::Medium));
+        self.badge.append(&badge(icon, tint, BadgeSize::Hero));
     }
 
     fn set_description(&self, text: Option<&str>) {
         self.description.set_visible(text.is_some());
         self.description.set_text(text.unwrap_or_default());
+    }
+}
+
+/// 카드 아래의 "마지막 확인: … 다시 확인"
+struct CheckedLine {
+    line: gtk::Box,
+    label: gtk::Label,
+    button: gtk::Button,
+}
+
+impl CheckedLine {
+    fn new(tr: &Translations) -> Self {
+        let label = description_label("");
+        label.set_hexpand(true);
+        let button = gtk::Button::builder()
+            .label(tr.get("update-check-again"))
+            .css_classes(["update-check-again"])
+            .build();
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        line.append(&label);
+        line.append(&button);
+        Self {
+            line,
+            label,
+            button,
+        }
     }
 }
 
@@ -196,11 +237,17 @@ enum Task {
     /// 목록을 받고 업데이트를 찾는다
     Check,
     /// 업데이트를 설치한다. 받을 크기(바이트)를 알면 함께 보인다
-    Update(Option<u64>),
+    Update { size: Option<u64> },
     /// 커널을 설치한다
-    Kernel,
+    Kernel { size: Option<u64> },
     /// 다른 프로그램이 패키지를 설치하는 중이다
     Other,
+}
+
+impl Task {
+    fn is_install(self) -> bool {
+        self != Self::Check
+    }
 }
 
 struct Job {
@@ -209,11 +256,20 @@ struct Job {
     cancel: Cancel,
 }
 
-/// 실패해 맨 위 줄에 남긴 것
+/// 실패해 카드에 남긴 것
 struct Problem {
-    /// 제목의 메시지 ID
-    title: &'static str,
+    task: Task,
     reason: String,
+}
+
+impl Problem {
+    fn title(&self) -> &'static str {
+        match self.task {
+            Task::Check => "update-check-failed",
+            Task::Kernel { .. } => "update-kernel-failed",
+            Task::Update { .. } | Task::Other => "update-install-failed",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -221,22 +277,36 @@ struct State {
     system: Option<System>,
     history: Vec<Change>,
     updates: Updates,
-    /// 업데이트를 미리 해 보아 안 받을 크기
-    size: Option<u64>,
     kernel: Option<Kernel>,
+    /// 미리 해 보아 안, 업데이트와 커널의 받을 크기
+    update_size: Option<u64>,
+    kernel_size: Option<u64>,
     /// 목록을 마지막으로 받은 때
     checked: Option<glib::DateTime>,
     job: Option<Job>,
     problem: Option<Problem>,
 }
 
+impl State {
+    fn has_updates(&self) -> bool {
+        !self.updates.is_empty() || self.kernel.is_some()
+    }
+
+    fn is_installing(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.task.is_install())
+    }
+}
+
 struct UpdatePage {
     context: Rc<Context>,
+    /// 다시 시작하라는 카드
     banner: gtk::Box,
+    /// 업데이트 카드: 첫 줄 아래에 무엇이 바뀌는지 놓는다
+    card: gtk::ListBox,
     hero: Hero,
-    hero_group: gtk::ListBox,
-    /// 업데이트, 커널, 되돌리기 묶음. 상태가 바뀔 때마다 다시 만든다
-    content: gtk::Box,
+    checked: CheckedLine,
+    /// 되돌리기 줄
+    rollback: gtk::Box,
     /// 켜져 있는 커널. 우리 커널이 아니면 None이다
     running: Option<KernelRelease>,
     state: RefCell<State>,
@@ -254,7 +324,7 @@ impl UpdatePage {
         self.read_system().await;
         while let Some(running) = packagekit::running_change().await {
             let watch = self.begin(if running.update {
-                Task::Update(None)
+                Task::Update { size: None }
             } else {
                 Task::Other
             });
@@ -290,7 +360,7 @@ impl UpdatePage {
         self.read_checked().await;
         self.read_updates(&watch).await;
         if let Err(failure) = received {
-            self.fail("update-check-failed", &failure);
+            self.fail(Task::Check, &failure);
         }
     }
 
@@ -318,35 +388,43 @@ impl UpdatePage {
 
     /// 있는 목록에서 업데이트와 새 커널을 찾는다
     async fn read_updates(&self, watch: &Watch) {
-        let updates = match packagekit::get_updates(watch).await {
+        let mut updates = match packagekit::get_updates(watch).await {
             Ok(lines) => offers::sort(&lines),
             Err(failure) => {
-                self.fail("update-check-failed", &failure);
+                self.fail(Task::Check, &failure);
                 return;
             }
         };
-        let size = if updates.is_empty() {
-            None
-        } else {
-            // 해 보면 받을 크기와, 목록에는 없던 지울 패키지를 안다
-            let simulated =
-                packagekit::update_packages(packagekit::FLAG_SIMULATE, updates.ids.clone(), watch);
-            match simulated.await {
-                Ok(outcome) => Some(outcome),
+        // 해 보면 받을 크기와, 목록에는 없던 지울 패키지를 안다
+        let mut update_size = None;
+        if !updates.is_empty() {
+            let ids = updates.ids.clone();
+            match packagekit::update_packages(packagekit::FLAG_SIMULATE, ids, watch).await {
+                Ok(outcome) => {
+                    updates.add_removals(&outcome.packages);
+                    update_size = Some(outcome.download_size);
+                }
                 Err(failure) => {
                     eprintln!("bunt-settings: simulating the update: {}", failure.details);
-                    None
                 }
             }
-        };
-        let kernel = self.newer_kernel(watch).await;
-        let mut state = self.state.borrow_mut();
-        state.size = size.as_ref().map(|outcome| outcome.download_size);
-        state.updates = updates;
-        if let Some(outcome) = size {
-            state.updates.add_removals(&outcome.packages);
         }
+        let kernel = self.newer_kernel(watch).await;
+        let mut kernel_size = None;
+        if let Some(kernel) = &kernel {
+            let ids = vec![kernel.id.clone()];
+            match packagekit::install_packages(packagekit::FLAG_SIMULATE, ids, watch).await {
+                Ok(outcome) => kernel_size = Some(outcome.download_size),
+                Err(failure) => {
+                    eprintln!("bunt-settings: simulating the kernel: {}", failure.details);
+                }
+            }
+        }
+        let mut state = self.state.borrow_mut();
+        state.updates = updates;
+        state.update_size = update_size;
         state.kernel = kernel;
+        state.kernel_size = kernel_size;
     }
 
     async fn newer_kernel(&self, watch: &Watch) -> Option<Kernel> {
@@ -407,28 +485,47 @@ impl UpdatePage {
         self.draw();
     }
 
-    fn fail(&self, title: &'static str, failure: &Failure) {
+    fn fail(&self, task: Task, failure: &Failure) {
         if failure.is_cancelled() {
             return;
         }
-        eprintln!("bunt-settings: {title}: {failure:?}");
-        let reason = failure_reason(&self.context.tr, failure);
-        self.state.borrow_mut().problem = Some(Problem { title, reason });
+        eprintln!("bunt-settings: {task:?}: {failure:?}");
+        let reason = text::failure(&self.context.tr, failure);
+        self.state.borrow_mut().problem = Some(Problem { task, reason });
     }
 
-    /// 업데이트나 커널을 설치한다
-    async fn install(self: Rc<Self>, task: Task, ids: Vec<String>, size: Option<u64>) {
+    /// 업데이트를 설치한다. 커널은 먼저 한다. 인증을 묻는 것이 그것뿐이라, 내려받기를 기다린 끝이 아니라 누르자마자
+    /// 묻는다. 두 설치의 되돌릴 시점은 하나다(apt-guard는 조금 앞에 만든 스냅숏을 다시 쓴다)
+    async fn install(self: Rc<Self>, with_kernel: bool) {
         if self.is_busy() {
             return;
         }
-        let failed = match task {
-            Task::Kernel => "update-kernel-install-failed",
-            _ => "update-install-failed",
+        let mut steps = Vec::new();
+        {
+            let state = self.state.borrow();
+            if with_kernel && let Some(kernel) = &state.kernel {
+                let size = state.kernel_size;
+                steps.push((Task::Kernel { size }, vec![kernel.id.clone()]));
+            }
+            if !state.updates.is_empty() {
+                let size = state.update_size;
+                steps.push((Task::Update { size }, state.updates.ids.clone()));
+            }
+        }
+        let Some((first, _)) = steps.first().cloned() else {
+            return;
         };
-        let watch = self.begin(task);
-        if let Err(reason) = self.preflight(size.unwrap_or_default()).await {
+        let download = steps
+            .iter()
+            .filter_map(|(task, _)| match task {
+                Task::Update { size } | Task::Kernel { size } => *size,
+                _ => None,
+            })
+            .sum();
+        self.begin(first);
+        if let Err(reason) = self.preflight(download).await {
             self.state.borrow_mut().problem = Some(Problem {
-                title: failed,
+                task: first,
                 reason,
             });
             self.finish();
@@ -436,18 +533,26 @@ impl UpdatePage {
         }
         let stay = StayOpen::new(self.context.window());
         let awake = keep_awake(&self.context.tr.get("page-update")).await;
-        let flags = packagekit::FLAG_ONLY_TRUSTED;
-        let installed = match task {
-            Task::Kernel => packagekit::install_packages(flags, ids, &watch).await,
-            _ => packagekit::update_packages(flags, ids, &watch).await,
-        };
+        let mut failed = None;
+        for (task, ids) in steps {
+            let watch = self.begin(task);
+            let flags = packagekit::FLAG_ONLY_TRUSTED;
+            let installed = match task {
+                Task::Kernel { .. } => packagekit::install_packages(flags, ids, &watch).await,
+                _ => packagekit::update_packages(flags, ids, &watch).await,
+            };
+            if let Err(failure) = installed {
+                failed = Some((task, failure));
+                break;
+            }
+        }
         drop(awake);
         // 성공하든 실패하든 바뀐 것과 되돌릴 시점을 다시 읽는다
         let watch = self.begin(Task::Check);
         self.read_system().await;
         self.read_updates(&watch).await;
-        if let Err(failure) = installed {
-            self.fail(failed, &failure);
+        if let Some((task, failure)) = failed {
+            self.fail(task, &failure);
         }
         self.finish();
         drop(stay);
@@ -456,10 +561,10 @@ impl UpdatePage {
     /// 설치하다 멈출 까닭이 있으면 시작하기 전에 알린다
     async fn preflight(&self, size: u64) -> Result<(), String> {
         let tr = &self.context.tr;
-        let mut args = FluentArgs::new();
         if let Some(charge) = discharging_battery().await
             && charge < f64::from(MIN_BATTERY)
         {
+            let mut args = FluentArgs::new();
             args.set("percent", MIN_BATTERY);
             return Err(tr.get_with("update-failure-battery", &args));
         }
@@ -472,40 +577,27 @@ impl UpdatePage {
         if let Some((_, free)) = machine::disk_space()
             && let Some(missing) = missing_space(free, size, min_free)
         {
-            args.set("size", glib::format_size(missing).to_string());
-            return Err(tr.get_with("update-failure-free-space", &args));
+            return Err(text::size(tr, "update-failure-free-space", missing));
         }
         Ok(())
     }
 
-    async fn roll_back(self: Rc<Self>, point: Point) {
-        self.change_system("update-rollback-error", updates::roll_back(&point))
-            .await;
-    }
-
-    async fn use_previous_kernel(self: Rc<Self>, build: u32) {
-        self.change_system(
-            "update-previous-kernel-error",
-            updates::use_previous_kernel(build),
-        )
-        .await;
-    }
-
-    async fn change_system(
-        self: &Rc<Self>,
-        error: &str,
-        work: impl Future<Output = Result<(), HelperError>>,
-    ) {
-        self.content.set_sensitive(false);
-        let result = work.await;
-        self.content.set_sensitive(true);
+    async fn roll_back(self: Rc<Self>, target: Target) {
+        self.rollback.set_sensitive(false);
+        let (error, result) = match &target {
+            Target::Point(point) => ("update-rollback-error", updates::roll_back(point).await),
+            Target::PreviousKernel(build) => (
+                "update-previous-kernel-error",
+                updates::use_previous_kernel(*build).await,
+            ),
+        };
+        self.rollback.set_sensitive(true);
         if let Err(err) = result
-            && let Some(reason) = helper_reason(&self.context.tr, &err)
+            && let Some(reason) = text::helper_failure(&self.context.tr, &err)
         {
             eprintln!("bunt-settings: {error}: {err:?}");
-            let mut args = FluentArgs::new();
-            args.set("reason", reason);
-            self.context.notify(&self.context.tr.get_with(error, &args));
+            self.context
+                .notify(&text::reason(&self.context.tr, error, reason));
         }
         self.read_system().await;
         self.draw();
@@ -529,76 +621,155 @@ impl UpdatePage {
 
     fn draw(self: &Rc<Self>) {
         self.draw_banner();
-        self.draw_hero();
-        remove_children(&self.content);
-        let state = self.state.borrow();
-        let pending = is_rolled_back(&state);
-        // 되돌린 뒤 다시 시작하기 전에 하는 설치는 사라진다. 다시 시작하라는 줄만 남긴다
-        set_group_visible(&self.hero_group, !pending);
-        if !pending {
-            self.draw_updates(&state);
-            self.draw_kernel(&state);
-            self.draw_points(&state);
-        }
-        self.content
-            .set_visible(self.content.first_child().is_some());
+        self.draw_card();
+        self.draw_rollback();
     }
 
+    /// 되돌렸거나, 도는 프로그램이 옛 파일을 쓰고 있거나, 새 커널을 깔았으면 다시 시작하게 한다
     fn draw_banner(self: &Rc<Self>) {
         remove_children(&self.banner);
         let tr = &self.context.tr;
         let state = self.state.borrow();
-        let text = state
-            .system
-            .as_ref()
-            .and_then(|system| restart_text(tr, system, self.running.as_ref()));
+        let text = state.system.as_ref().and_then(|system| {
+            let changes = updates::changes_since_boot(&state.history);
+            text::restart(tr, system, self.running.as_ref(), &changes)
+        });
+        // 설치가 이어지는 동안에는 끝난 것처럼 보이지 않게 한다
+        let text = text.filter(|_| !state.is_installing());
         self.banner.set_visible(text.is_some());
-        let Some((title, subtitle)) = text else {
+        let Some((title, description)) = text else {
             return;
         };
+        let hero = Hero::new();
+        hero.set_badge("system-reboot-symbolic", Tint::Orange);
+        hero.title.set_text(&title);
+        hero.set_description(description.as_deref());
+        hero.bar.set_visible(false);
+        hero.spinner.set_visible(false);
+        hero.button.set_label(&tr.get("update-restart"));
+        hero.button.add_css_class("suggested-action");
+        hero.button.connect_clicked(glib::clone!(
+            #[weak(rename_to = page)]
+            self,
+            move |_| page.confirm_restart()
+        ));
         let list = group(&self.banner, None, None);
-        let badge = badge("system-reboot-symbolic", Tint::Orange, BadgeSize::Medium);
-        let (row, accessories) = rich_row(Some(badge.upcast_ref()), &title, subtitle.as_deref());
-        // 설치하는 동안 다시 시작하면 dpkg가 도중에 끊긴다
-        let installing = state
-            .job
-            .as_ref()
-            .is_some_and(|job| job.task != Task::Check);
-        let button = self.button("update-restart", |page| {
-            let tr = &page.context.tr;
-            let sheet = Sheet::new(
-                page.context.window().as_ref(),
-                None,
-                &tr.get("update-restart-title"),
-                None,
-                Some(&tr.get("cancel")),
-                &tr.get("update-restart-confirm"),
-            );
-            page.on_confirm(&sheet, |page| {
-                glib::spawn_future_local(page.restart());
-            });
+        list.add_css_class("update-restart");
+        list.append(&hero.row);
+    }
+
+    fn confirm_restart(self: &Rc<Self>) {
+        let tr = &self.context.tr;
+        let sheet = self.sheet(
+            &tr.get("update-restart-title"),
+            None,
+            "update-restart-confirm",
+        );
+        self.on_confirm(&sheet.confirm, &sheet, |page| {
+            glib::spawn_future_local(page.restart());
         });
-        button.add_css_class("suggested-action");
-        button.set_sensitive(!installing);
-        accessories.append(&button);
-        list.append(&row);
+        sheet.present();
+    }
+
+    fn draw_card(self: &Rc<Self>) {
+        self.draw_hero();
+        while let Some(row) = self.hero.row.next_sibling() {
+            self.card.remove(&row);
+        }
+        let tr = &self.context.tr;
+        let state = self.state.borrow();
+        // 다시 시작할 것만 남았으면 위의 카드로 넉넉하다. 되돌린 뒤 다시 시작하기 전에 하는 설치는 사라지므로 권하지
+        // 않는다
+        let restart = self.banner.is_visible();
+        let idle = !state.has_updates() && !state.is_installing() && state.problem.is_none();
+        set_group_visible(&self.card, !is_rolled_back(&state) && !(restart && idle));
+        // 카드의 단추가 확인이면 두 번 놓지 않는다
+        self.checked.line.set_visible(
+            state.job.is_none()
+                && state.problem.is_none()
+                && state.has_updates()
+                && !state.updates.removes_buntos(),
+        );
+        self.checked
+            .label
+            .set_text(&self.checked_text(&state).unwrap_or_default());
+
+        if state.updates.buntos.is_some() {
+            let badge = badge(
+                "org.buntos.Logo-symbolic",
+                Tint::Graphite,
+                BadgeSize::Medium,
+            );
+            let description = tr.get("update-buntos-description");
+            let (row, _) = rich_row(Some(badge.upcast_ref()), "buntOS", Some(&description));
+            self.card.append(&row);
+        }
+        let parts = state.updates.packages.len();
+        if parts > 0 || !state.updates.removals.is_empty() {
+            let badge = badge("package-x-generic-symbolic", Tint::Gray, BadgeSize::Medium);
+            let mut args = FluentArgs::new();
+            args.set("count", parts);
+            args.set("security", state.updates.security_count());
+            let description = match state.updates.security_count() {
+                0 => "update-parts-count",
+                _ => "update-parts-security",
+            };
+            let description = (parts > 0).then(|| tr.get_with(description, &args));
+            let (row, accessories) = rich_row(
+                Some(badge.upcast_ref()),
+                &tr.get("update-parts-title"),
+                description.as_deref(),
+            );
+            if !state.is_installing() {
+                accessories.append(&self.button("update-details", Self::show_details));
+            }
+            self.card.append(&row);
+        }
+        if let Some(kernel) = &state.kernel {
+            let badge = badge(
+                "application-x-firmware-symbolic",
+                Tint::Gray,
+                BadgeSize::Medium,
+            );
+            let change = text::kernel_change(tr, self.running.as_ref(), kernel.build);
+            let (row, _) = rich_row(
+                Some(badge.upcast_ref()),
+                &tr.get("update-kernel-row"),
+                Some(&change),
+            );
+            self.card.append(&row);
+        }
+    }
+
+    fn checked_text(&self, state: &State) -> Option<String> {
+        let tr = &self.context.tr;
+        let mut args = FluentArgs::new();
+        args.set("when", text::when(tr, state.checked.as_ref()?));
+        Some(tr.get_with("update-last-check", &args))
     }
 
     fn draw_hero(&self) {
         let tr = &self.context.tr;
         let state = self.state.borrow();
         let hero = &self.hero;
-        let job = state.job.as_ref();
         hero.spinner.set_visible(false);
         hero.spinner.set_spinning(false);
         hero.bar.set_visible(false);
         hero.button.set_visible(false);
-        if let Some(job) = job {
-            hero.set_badge(super::Page::Update.icon(), Tint::Gray);
-            hero.title.set_text(&tr.get(job_title(job)));
-            hero.set_description(job_detail(tr, job).as_deref());
+        hero.button.set_sensitive(true);
+        hero.button.remove_css_class("suggested-action");
+        if let Some(job) = &state.job {
+            let tint = if job.task.is_install() {
+                Tint::Blue
+            } else {
+                Tint::Gray
+            };
+            hero.set_badge(super::Page::Update.icon(), tint);
+            hero.title.set_text(&tr.get(text::job_title(job)));
+            hero.set_description(text::job_detail(tr, job).as_deref());
+            let ours = matches!(job.task, Task::Update { .. } | Task::Kernel { .. });
             match job.progress.percentage {
-                Some(percentage) if job.task != Task::Other => {
+                Some(percentage) if ours => {
                     hero.bar.set_visible(true);
                     hero.bar.set_fraction(f64::from(percentage) / 100.0);
                 }
@@ -607,139 +778,84 @@ impl UpdatePage {
                     hero.spinner.set_spinning(true);
                 }
             }
-            if job.progress.can_cancel && matches!(job.task, Task::Update(_) | Task::Kernel) {
+            if job.progress.can_cancel && ours {
                 hero.button.set_label(&tr.get("cancel"));
                 hero.button.set_visible(true);
             }
             return;
         }
+        hero.button.set_visible(true);
         if let Some(problem) = &state.problem {
             hero.set_badge("software-update-urgent-symbolic", Tint::Orange);
-            hero.title.set_text(&tr.get(problem.title));
+            hero.title.set_text(&tr.get(problem.title()));
             hero.set_description(Some(&problem.reason));
+            hero.button.set_label(&tr.get("update-retry"));
+        } else if state.updates.removes_buntos() {
+            hero.set_badge("software-update-urgent-symbolic", Tint::Orange);
+            hero.title.set_text(&tr.get("update-broken"));
+            hero.set_description(Some(&tr.get("update-broken-description")));
+            hero.button.set_label(&tr.get("update-check"));
+        } else if state.has_updates() {
+            hero.set_badge(super::Page::Update.icon(), Tint::Blue);
+            hero.title.set_text(&tr.get("update-available"));
+            hero.set_description(self.offer_text(&state).as_deref());
+            hero.button.set_label(&tr.get("update-now"));
+            hero.button.add_css_class("suggested-action");
         } else {
-            let available = !state.updates.is_empty() || state.kernel.is_some();
-            if available {
-                hero.set_badge(super::Page::Update.icon(), Tint::Blue);
-                hero.title.set_text(&tr.get("update-available"));
-            } else {
-                hero.set_badge("object-select-symbolic", Tint::Green);
-                hero.title.set_text(&tr.get("update-none"));
-            }
-            let checked = state.checked.as_ref().map(|time| {
-                let mut args = FluentArgs::new();
-                args.set("when", when(tr, time));
-                tr.get_with("update-last-check", &args)
-            });
-            hero.set_description(checked.as_deref());
-        }
-        hero.button.set_label(&tr.get(match &state.problem {
-            Some(_) => "update-retry",
-            None => "update-check",
-        }));
-        hero.button.set_visible(true);
-    }
-
-    /// 도는 중이면 취소, 아니면 확인
-    fn hero_clicked(self: &Rc<Self>) {
-        let cancel = self
-            .state
-            .borrow()
-            .job
-            .as_ref()
-            .map(|job| job.cancel.clone());
-        match cancel {
-            Some(cancel) => cancel.request(),
-            None => {
-                glib::spawn_future_local(self.clone().check());
-            }
+            hero.set_badge("object-select-symbolic", Tint::Green);
+            hero.title.set_text(&tr.get("update-none"));
+            hero.set_description(self.checked_text(&state).as_deref());
+            hero.button.set_label(&tr.get("update-check"));
         }
     }
 
-    fn draw_updates(self: &Rc<Self>, state: &State) {
-        let updates = &state.updates;
-        if updates.is_empty() {
-            return;
-        }
+    /// "84 MB · 설치한 뒤 다시 시작해야 합니다"
+    fn offer_text(&self, state: &State) -> Option<String> {
         let tr = &self.context.tr;
-        let broken = updates.removes_buntos();
-        let note = broken.then(|| tr.get("update-broken"));
-        let list = group(
-            &self.content,
-            Some(&tr.get("update-group")),
-            note.as_deref(),
-        );
-        let mut args = FluentArgs::new();
-        if let Some(version) = &updates.buntos {
-            args.set("version", offers::short_version(version).to_owned());
-            let description = tr.get_with("update-buntos-description", &args);
-            let badge = badge(
-                "org.buntos.Logo-symbolic",
-                Tint::Graphite,
-                BadgeSize::Medium,
-            );
-            list.append(&rich_row(Some(badge.upcast_ref()), "buntOS", Some(&description)).0);
+        let size = state.update_size.unwrap_or_default() + state.kernel_size.unwrap_or_default();
+        let mut parts = Vec::new();
+        if size > 0 {
+            parts.push(glib::format_size(size).to_string());
         }
-        if !updates.packages.is_empty() {
-            let badge = badge("package-x-generic-symbolic", Tint::Gray, BadgeSize::Medium);
-            let title = count_text(tr, "update-packages", updates.packages.len());
-            let security = match updates.security_count() {
-                0 => None,
-                count => Some(count_text(tr, "update-packages-security", count)),
-            };
-            list.append(&rich_row(Some(badge.upcast_ref()), &title, security.as_deref()).0);
+        if state.kernel.is_some() || state.updates.buntos.is_some() {
+            parts.push(tr.get("update-needs-restart"));
         }
-        // 설치하는 동안에는 할 것이 없다
-        let checking = match &state.job {
-            None => false,
-            Some(job) if job.task == Task::Check => true,
-            Some(_) => return,
-        };
-        let size = state.size.filter(|size| *size > 0).map(|size| {
-            args.set("size", glib::format_size(size).to_string());
-            tr.get_with("update-size", &args)
-        });
-        let actions = gtk::Box::builder().spacing(8).build();
-        let size = subtitle_label(size.as_deref().unwrap_or_default());
-        size.set_hexpand(true);
-        actions.append(&size);
-        actions.append(&self.button("update-details", Self::show_details));
-        let update = self.button("update-now", Self::confirm_update);
-        update.add_css_class("suggested-action");
-        update.set_sensitive(!broken && !checking);
-        actions.append(&update);
-        list.append(
-            &gtk::ListBoxRow::builder()
-                .child(&actions)
-                .activatable(false)
-                .build(),
-        );
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
-    /// 업데이트할 패키지의 이름과 판
+    /// 도는 중이면 취소, 업데이트가 있으면 설치, 없으면 확인
+    fn hero_clicked(self: &Rc<Self>) {
+        let (cancel, install) = {
+            let state = self.state.borrow();
+            let cancel = state.job.as_ref().map(|job| job.cancel.clone());
+            let check_failed =
+                matches!(&state.problem, Some(problem) if problem.task == Task::Check);
+            let install = state.has_updates() && !state.updates.removes_buntos() && !check_failed;
+            (cancel, install)
+        };
+        if let Some(cancel) = cancel {
+            cancel.request();
+        } else if install {
+            self.confirm_install();
+        } else {
+            glib::spawn_future_local(self.clone().check());
+        }
+    }
+
+    /// 업데이트할 앱과 부품의 이름과 판
     fn show_details(self: &Rc<Self>) {
         let tr = &self.context.tr;
         let sheet = Sheet::new(
             self.context.window().as_ref(),
             None,
-            &tr.get("update-details-title"),
+            &tr.get("update-parts-title"),
             None,
             None,
             &tr.get("ok"),
         );
-        let lines = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .css_classes(["update-list"])
-            .build();
+        let lines = package_list();
         let state = self.state.borrow();
-        if let Some(version) = &state.updates.buntos {
-            lines.append(&package_line(
-                "buntOS",
-                offers::short_version(version),
-                None,
-            ));
-        }
-        // 보안 업데이트를 먼저 보인다
+        // 보안 고침을 먼저 보인다
         let security = tr.get("update-details-security");
         let (first, rest): (Vec<_>, Vec<_>) = state
             .updates
@@ -771,199 +887,170 @@ impl UpdatePage {
         sheet.present();
     }
 
-    /// 지울 것이 없으면 바로 시작한다
-    fn confirm_update(self: &Rc<Self>) {
-        let removals = self.state.borrow().updates.removals.clone();
-        if removals.is_empty() {
-            self.start_update();
+    /// 커널도 없고 지울 것도 없으면 바로 시작한다
+    fn confirm_install(self: &Rc<Self>) {
+        let state = self.state.borrow();
+        let removals = &state.updates.removals;
+        if state.kernel.is_none() && removals.is_empty() {
+            drop(state);
+            glib::spawn_future_local(self.clone().install(true));
             return;
         }
         let tr = &self.context.tr;
-        let sheet = Sheet::new(
-            self.context.window().as_ref(),
-            None,
-            &count_text(tr, "update-removals-title", removals.len()),
-            None,
-            Some(&tr.get("cancel")),
-            &tr.get("update-removals-confirm"),
-        );
-        let lines = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .css_classes(["update-list"])
-            .build();
-        for name in &removals {
-            lines.append(&package_line(name, "", None));
-        }
-        sheet.content.append(&scrolled(&lines));
-        self.on_confirm(&sheet, |page| page.start_update());
-    }
-
-    fn start_update(self: &Rc<Self>) {
-        let (ids, size) = {
-            let state = self.state.borrow();
-            (state.updates.ids.clone(), state.size)
+        let removals_title = text::count(tr, "update-removals", removals.len());
+        let sheet = match &state.kernel {
+            Some(kernel) => {
+                let title = if state.updates.is_empty() {
+                    text::build(tr, "update-kernel-only-title", kernel.build)
+                } else {
+                    tr.get("update-kernel-title")
+                };
+                let hint = tr.get("update-kernel-description");
+                self.sheet(&title, Some(&hint), "update-confirm")
+            }
+            None => self.sheet(&removals_title, None, "update-confirm"),
         };
-        glib::spawn_future_local(self.clone().install(Task::Update(size), ids, size));
+        if !removals.is_empty() {
+            if state.kernel.is_some() {
+                sheet.content.append(&sheet_text(&removals_title));
+            }
+            let lines = package_list();
+            for name in removals {
+                lines.append(&package_line(name, "", None));
+            }
+            sheet.content.append(&scrolled(&lines));
+        }
+        if state.kernel.is_some() && !state.updates.is_empty() {
+            let without = sheet.add_button(&tr.get("update-without-kernel"));
+            self.on_confirm(&without, &sheet, |page| {
+                glib::spawn_future_local(page.install(false));
+            });
+        }
+        self.on_confirm(&sheet.confirm, &sheet, |page| {
+            glib::spawn_future_local(page.install(true));
+        });
+        sheet.present();
     }
 
-    fn draw_kernel(self: &Rc<Self>, state: &State) {
-        let Some(kernel) = &state.kernel else { return };
-        if matches!(&state.job, Some(job) if matches!(job.task, Task::Update(_) | Task::Other)) {
-            return;
-        }
+    fn draw_rollback(self: &Rc<Self>) {
+        remove_children(&self.rollback);
+        let state = self.state.borrow();
+        let system = state.system.as_ref().filter(|system| {
+            !system.rollback_pending
+                && !state.is_installing()
+                && (!system.points.is_empty() || system.previous_kernel.is_some())
+        });
+        self.rollback.set_visible(system.is_some());
+        let Some(system) = system else { return };
         let tr = &self.context.tr;
-        let list = group(&self.content, Some(&tr.get("update-kernel-group")), None);
-        let current = self
-            .running
-            .as_ref()
-            .map(|running| build_text(tr, "update-kernel-current", running.build));
-        let badge = badge(
-            "application-x-firmware-symbolic",
-            Tint::Gray,
-            BadgeSize::Medium,
-        );
+        let list = group(&self.rollback, None, None);
         let (row, accessories) = rich_row(
-            Some(badge.upcast_ref()),
-            &build_text(tr, "update-kernel", kernel.build),
-            current.as_deref(),
+            None,
+            &tr.get("update-rollback-title"),
+            Some(&tr.get(if system.home_apart {
+                "update-rollback-description"
+            } else {
+                "update-rollback-description-home"
+            })),
         );
-        if !matches!(&state.job, Some(job) if job.task == Task::Kernel) {
-            let kernel = kernel.clone();
-            let install = self.button("update-kernel-install", move |page| {
-                page.confirm_kernel(&kernel);
-            });
-            install.set_sensitive(state.job.is_none());
-            accessories.append(&install);
-        }
+        let button = self.button("update-rollback", Self::choose_point);
+        button.set_sensitive(state.job.is_none());
+        accessories.append(&button);
         list.append(&row);
     }
 
-    fn confirm_kernel(self: &Rc<Self>, kernel: &Kernel) {
+    /// 언제로 되돌릴지 고른다. 고른 것에 따라 사라지는 것을 적는다
+    fn choose_point(self: &Rc<Self>) {
         let tr = &self.context.tr;
-        let sheet = Sheet::new(
-            self.context.window().as_ref(),
-            None,
-            &build_text(tr, "update-kernel-title", kernel.build),
-            Some(&tr.get("update-kernel-description")),
-            Some(&tr.get("cancel")),
-            &tr.get("update-kernel-confirm"),
-        );
-        let id = kernel.id.clone();
-        self.on_confirm(&sheet, move |page| {
-            glib::spawn_future_local(page.install(Task::Kernel, vec![id.clone()], None));
-        });
-    }
-
-    fn draw_points(self: &Rc<Self>, state: &State) {
+        let state = self.state.borrow();
         let Some(system) = &state.system else { return };
-        // 켜져 있는 커널로 돌아가는 것은 설치한 새 커널을 물리는 일이라 그것도 보인다
-        let previous = system.previous_kernel.as_ref();
-        if system.points.is_empty() && previous.is_none() {
-            return;
-        }
-        if matches!(&state.job, Some(job) if job.task != Task::Check) {
-            return;
-        }
-        let tr = &self.context.tr;
-        // 복구 화면은 부트 이미지를 따로 두는 기기에만 있다
-        let note = system
-            .boot_kernel
-            .is_some()
-            .then(|| tr.get("update-recovery-note"));
-        let list = group(
-            &self.content,
-            Some(&tr.get("update-rollback-group")),
-            note.as_deref(),
+        let sheet = self.sheet(
+            &tr.get("update-rollback-question"),
+            None,
+            "update-rollback-confirm",
         );
-        for point in &system.points {
-            let Some(time) = point.time() else { continue };
-            let mut args = FluentArgs::new();
-            args.set("when", when(tr, &time));
-            let title = tr.get_with("update-point", &args);
-            let usable = point.kernel != KernelAfter::Missing;
-            let subtitle = if usable {
-                changes_text(tr, &updates::changes_after(point, &state.history))
-            } else {
-                Some(tr.get("update-point-no-kernel"))
+        let list = group(&sheet.content, None, None);
+        let note = sheet_text("");
+        let chosen: Rc<RefCell<Option<Target>>> = Rc::default();
+        let mut first: Option<gtk::CheckButton> = None;
+        for choice in choices(tr, system, &state.history) {
+            let check = gtk::CheckButton::builder()
+                .valign(gtk::Align::Center)
+                .sensitive(choice.target.is_some())
+                .build();
+            let (row, _) = rich_row(
+                Some(check.upcast_ref()),
+                &choice.title,
+                choice.subtitle.as_deref(),
+            );
+            row.set_sensitive(choice.target.is_some());
+            row.set_activatable(true);
+            list.append(&row);
+            let Some(target) = choice.target else {
+                continue;
             };
-            let (row, accessories) = rich_row(None, &title, subtitle.as_deref());
-            let target = point.clone();
-            let button = self.button("update-rollback", move |page| {
-                page.confirm_rollback(&target);
+            let consequence = tr.get(match (&target, system.home_apart) {
+                (Target::PreviousKernel(_), _) => "update-rollback-note-kernel",
+                (Target::Point(_), true) => "update-rollback-note",
+                (Target::Point(_), false) => "update-rollback-note-home",
             });
-            button.set_sensitive(usable && state.job.is_none());
-            accessories.append(&button);
-            list.append(&row);
+            check.connect_toggled(glib::clone!(
+                #[strong]
+                chosen,
+                #[weak]
+                note,
+                move |check| {
+                    if check.is_active() {
+                        chosen.replace(Some(target.clone()));
+                        note.set_text(&consequence);
+                    }
+                }
+            ));
+            match &first {
+                Some(first) => check.set_group(Some(first)),
+                None => first = Some(check),
+            }
         }
-        if let Some(previous) = previous {
-            let build = previous.build;
-            let (row, accessories) =
-                rich_row(None, &build_text(tr, "update-previous-kernel", build), None);
-            let button = self.button("update-previous-kernel-use", move |page| {
-                page.confirm_previous_kernel(build);
-            });
-            button.set_sensitive(state.job.is_none());
-            accessories.append(&button);
-            list.append(&row);
+        list.connect_row_activated(|_, row| {
+            if let Some(check) = row
+                .child()
+                .and_then(|content| content.first_child())
+                .and_downcast::<gtk::CheckButton>()
+            {
+                check.set_active(true);
+            }
+        });
+        match &first {
+            Some(first) => first.set_active(true),
+            None => sheet.confirm.set_sensitive(false),
         }
+        sheet.content.append(&note);
+        // 복구 화면은 부트 이미지를 따로 두는 기기에만 있다
+        if system.boot_kernel.is_some() {
+            let hint = sheet_text(&tr.get("update-recovery-note"));
+            hint.add_css_class("update-sheet-hint");
+            sheet.content.append(&hint);
+        }
+        self.on_confirm(&sheet.confirm, &sheet, move |page| {
+            let Some(target) = chosen.borrow().clone() else {
+                return;
+            };
+            glib::spawn_future_local(page.roll_back(target));
+        });
+        sheet.present();
     }
 
-    fn confirm_rollback(self: &Rc<Self>, point: &Point) {
+    /// 취소와 확인이 있는 시트
+    fn sheet(&self, title: &str, description: Option<&str>, confirm: &str) -> Sheet {
         let tr = &self.context.tr;
-        let Some(time) = point.time() else { return };
-        let state = self.state.borrow();
-        let Some(system) = &state.system else { return };
-        let mut args = FluentArgs::new();
-        args.set("when", when(tr, &time));
-        let sheet = Sheet::new(
+        Sheet::new(
             self.context.window().as_ref(),
             None,
-            &tr.get_with("update-rollback-title", &args),
-            Some(&tr.get(if system.home_apart {
-                "update-rollback-home-apart"
-            } else {
-                "update-rollback-home-inside"
-            })),
+            title,
+            description,
             Some(&tr.get("cancel")),
-            &tr.get("update-rollback-confirm"),
-        );
-        if point.kernel == KernelAfter::Previous
-            && let Some(previous) = &system.previous_kernel
-        {
-            sheet.content.append(&description_label(&build_text(
-                tr,
-                "update-rollback-kernel",
-                previous.build,
-            )));
-        }
-        sheet.confirm.add_css_class("destructive-action");
-        let point = point.clone();
-        self.on_confirm(&sheet, move |page| {
-            glib::spawn_future_local(page.roll_back(point.clone()));
-        });
-    }
-
-    fn confirm_previous_kernel(self: &Rc<Self>, build: u32) {
-        let tr = &self.context.tr;
-        let state = self.state.borrow();
-        // 아직 켜 보지 않은 새 커널은 이전 커널로 남지 않는다(buntos-bootimg)
-        let kept = state
-            .system
-            .as_ref()
-            .and_then(|system| system.boot_kernel.as_ref())
-            .filter(|boot| Some(*boot) == self.running.as_ref())
-            .map(|boot| build_text(tr, "update-previous-kernel-keeps", boot.build));
-        let sheet = Sheet::new(
-            self.context.window().as_ref(),
-            None,
-            &build_text(tr, "update-previous-kernel-title", build),
-            kept.as_deref(),
-            Some(&tr.get("cancel")),
-            &tr.get("update-previous-kernel-confirm"),
-        );
-        self.on_confirm(&sheet, move |page| {
-            glib::spawn_future_local(page.use_previous_kernel(build));
-        });
+            &tr.get(confirm),
+        )
     }
 
     fn button(self: &Rc<Self>, label: &str, act: impl Fn(&Rc<Self>) + 'static) -> gtk::Button {
@@ -979,9 +1066,14 @@ impl UpdatePage {
         button
     }
 
-    /// 확인을 누르면 시트를 닫고 일을 한다
-    fn on_confirm(self: &Rc<Self>, sheet: &Sheet, act: impl Fn(Rc<Self>) + 'static) {
-        sheet.confirm.connect_clicked(glib::clone!(
+    /// 단추를 누르면 시트를 닫고 일을 한다
+    fn on_confirm(
+        self: &Rc<Self>,
+        button: &gtk::Button,
+        sheet: &Sheet,
+        act: impl Fn(Rc<Self>) + 'static,
+    ) {
+        button.connect_clicked(glib::clone!(
             #[weak(rename_to = page)]
             self,
             #[weak(rename_to = window)]
@@ -991,8 +1083,56 @@ impl UpdatePage {
                 act(page);
             }
         ));
-        sheet.present();
     }
+}
+
+/// 되돌릴 곳
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// 시점의 상태로. 커널이 그 뒤에 바뀌었으면 커널도 함께 돌아간다
+    Point(Point),
+    /// 커널만 이전 빌드로
+    PreviousKernel(u32),
+}
+
+/// 되돌리기 시트의 한 줄
+#[derive(Debug, PartialEq, Eq)]
+struct Choice {
+    title: String,
+    subtitle: Option<String>,
+    /// 고를 수 없으면 None이다
+    target: Option<Target>,
+}
+
+fn choices(tr: &Translations, system: &System, history: &[Change]) -> Vec<Choice> {
+    let mut next = None;
+    let mut choices = Vec::new();
+    for point in &system.points {
+        let changes = updates::changes_after(point, next.replace(point), history);
+        let Some(time) = point.time() else { continue };
+        let usable = point.kernel != KernelAfter::Missing;
+        choices.push(Choice {
+            title: text::when(tr, &time),
+            subtitle: if usable {
+                text::before(tr, &changes)
+            } else {
+                Some(tr.get("update-point-no-kernel"))
+            },
+            target: usable.then(|| Target::Point(point.clone())),
+        });
+    }
+    if let Some(previous) = &system.previous_kernel {
+        choices.push(Choice {
+            title: tr.get("update-kernel-only"),
+            subtitle: Some(text::kernel_change(
+                tr,
+                system.boot_kernel.as_ref(),
+                previous.build,
+            )),
+            target: Some(Target::PreviousKernel(previous.build)),
+        });
+    }
+    choices
 }
 
 /// 설치하는 동안 창을 닫으면 숨기기만 한다. 프로그램이 끝나면 잠자기 막기도 풀리기 때문이다. 다시 열면 이 창이 그대로
@@ -1070,201 +1210,23 @@ fn is_rolled_back(state: &State) -> bool {
         .is_some_and(|system| system.rollback_pending)
 }
 
-/// 다시 시작하라는 줄의 제목과 설명. 다시 시작할 까닭이 없으면 None이다
-fn restart_text(
-    tr: &Translations,
-    system: &System,
-    running: Option<&KernelRelease>,
-) -> Option<(String, Option<String>)> {
-    if system.rollback_pending {
-        return Some((
-            tr.get("update-restart-rollback"),
-            Some(tr.get("update-restart-rollback-note")),
-        ));
-    }
-    let kernel = system
-        .pending_kernel(running)
-        .map(|build| build_text(tr, "update-kernel", build));
-    if system.restart {
-        Some((tr.get("update-restart-updates"), kernel))
-    } else {
-        kernel.map(|kernel| (tr.get("update-restart-kernel"), Some(kernel)))
-    }
+/// 시트의 본문 글
+fn sheet_text(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .max_width_chars(48)
+        .css_classes(["update-sheet-text"])
+        .build()
 }
 
-fn job_title(job: &Job) -> &'static str {
-    match job.task {
-        Task::Check => "update-checking",
-        Task::Other => "update-waiting",
-        Task::Update(_) | Task::Kernel => match job.progress.status {
-            status::WAITING_FOR_LOCK => "update-waiting",
-            status::WAITING_FOR_AUTH => "update-authorizing",
-            status::DOWNLOAD => "update-downloading",
-            status::INSTALL
-            | status::UPDATE
-            | status::COMMIT
-            | status::REMOVE
-            | status::CLEANUP => "update-installing",
-            _ => "update-preparing",
-        },
-    }
-}
-
-fn job_detail(tr: &Translations, job: &Job) -> Option<String> {
-    let mut args = FluentArgs::new();
-    match (job.task, job_title(job)) {
-        (_, "update-installing") => Some(tr.get("update-keep-power")),
-        (task, "update-downloading") => {
-            args.set("percent", job.progress.percentage?);
-            if let Task::Update(Some(size)) = task
-                && size > 0
-            {
-                args.set("size", glib::format_size(size).to_string());
-                Some(tr.get_with("update-progress-size", &args))
-            } else {
-                Some(tr.get_with("update-progress-percent", &args))
-            }
-        }
-        _ => None,
-    }
-}
-
-/// PackageKit의 실패를 사람의 말로. 까닭을 모르면 서비스가 준 글을 그대로 보인다
-fn failure_reason(tr: &Translations, failure: &Failure) -> String {
-    use packagekit::error::*;
-    let id = match failure.code {
-        Some(
-            NO_NETWORK
-            | PACKAGE_DOWNLOAD_FAILED
-            | REPO_NOT_AVAILABLE
-            | NO_MORE_MIRRORS_TO_TRY
-            | CANNOT_FETCH_SOURCES,
-        ) => "update-failure-network",
-        Some(CANNOT_GET_LOCK) => "update-failure-lock",
-        Some(NO_SPACE_ON_DEVICE) => "update-failure-space",
-        Some(DEP_RESOLUTION_FAILED | FILE_CONFLICTS | PACKAGE_CONFLICTS) => {
-            "update-failure-mismatch"
-        }
-        Some(INVALID_PACKAGE_FILE | PACKAGE_CORRUPT) => "update-failure-corrupt",
-        None if failure.details.contains("ServiceUnknown") => "update-failure-service",
-        _ => return details_text(tr, &failure.details),
-    };
-    tr.get(id)
-}
-
-fn details_text(tr: &Translations, details: &str) -> String {
-    let mut args = FluentArgs::new();
-    args.set("error", details.trim().to_owned());
-    tr.get_with("update-failure-details", &args)
-}
-
-/// 도우미가 실패한 까닭. 사람이 취소했으면 None이다
-fn helper_reason(tr: &Translations, error: &HelperError) -> Option<String> {
-    let id = match error {
-        HelperError::Dismissed => return None,
-        HelperError::NotAuthorized => "update-failure-not-authorized",
-        HelperError::Busy => "update-failure-lock",
-        HelperError::Pending => "update-failure-pending",
-        HelperError::KernelGone => "update-failure-kernel-gone",
-        HelperError::Other(details) => return Some(details_text(tr, details)),
-    };
-    Some(tr.get(id))
-}
-
-/// 이 뒤에 바뀐 것: buntOS 업데이트, 커널 #395, 패키지 10개 업데이트
-fn changes_text(tr: &Translations, changes: &Changes) -> Option<String> {
-    if changes.is_empty() {
-        return None;
-    }
-    let mut parts = Vec::new();
-    if changes.buntos {
-        parts.push(tr.get("update-change-buntos"));
-    }
-    if let Some(build) = changes.kernel {
-        parts.push(build_text(tr, "update-change-kernel", build));
-    }
-    if changes.upgraded > 0 {
-        parts.push(count_text(tr, "update-change-upgraded", changes.upgraded));
-    }
-    let separator = tr.get("update-list-separator");
-    let mut named = |names: &[String], by_name: &str, by_count: &str| {
-        if names.len() > NAMED_CHANGES {
-            parts.push(count_text(tr, by_count, names.len()));
-        } else if !names.is_empty() {
-            let mut args = FluentArgs::new();
-            args.set("names", names.join(&separator));
-            parts.push(tr.get_with(by_name, &args));
-        }
-    };
-    named(
-        &changes.installed,
-        "update-change-installed-names",
-        "update-change-installed-count",
-    );
-    named(
-        &changes.removed,
-        "update-change-removed-names",
-        "update-change-removed-count",
-    );
-    let mut args = FluentArgs::new();
-    args.set("list", parts.join(&separator));
-    Some(tr.get_with("update-point-changes", &args))
-}
-
-fn count_text(tr: &Translations, id: &str, count: usize) -> String {
-    let mut args = FluentArgs::new();
-    args.set("count", count);
-    tr.get_with(id, &args)
-}
-
-/// 빌드 번호는 이름이라 자릿수를 나누지 않는다. 글로 넣는다
-fn build_text(tr: &Translations, id: &str, build: u32) -> String {
-    let mut args = FluentArgs::new();
-    args.set("build", build.to_string());
-    tr.get_with(id, &args)
-}
-
-/// "오늘 오전 9:30", "12월 18일 오후 8:05". 메뉴 막대의 시계처럼 고른 12·24시간제를 따른다
-fn when(tr: &Translations, time: &glib::DateTime) -> String {
-    let use_24h =
-        interface_settings().is_some_and(|settings| settings.string("clock-format") == "24h");
-    let format = |id: &str| {
-        time.format(&tr.get(id))
-            .map(|text| text.to_string())
-            .unwrap_or_default()
-    };
-    let day =
-        glib::DateTime::now_local().map_or("update-day-year-format", |now| day_id(&now, time));
-    let mut args = FluentArgs::new();
-    args.set(
-        "day",
-        match day {
-            "update-today" | "update-yesterday" => tr.get(day),
-            pattern => format(pattern),
-        },
-    );
-    args.set(
-        "time",
-        format(if use_24h {
-            "update-time-format-24h"
-        } else {
-            "update-time-format-12h"
-        }),
-    );
-    tr.get_with("update-when", &args)
-}
-
-fn day_id(now: &glib::DateTime, time: &glib::DateTime) -> &'static str {
-    let same_day = |now: &glib::DateTime| now.ymd() == time.ymd();
-    if same_day(now) {
-        "update-today"
-    } else if now.add_days(-1).is_ok_and(|yesterday| same_day(&yesterday)) {
-        "update-yesterday"
-    } else if now.year() == time.year() {
-        "update-day-format"
-    } else {
-        "update-day-year-format"
-    }
+fn package_list() -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["update-list"])
+        .build()
 }
 
 fn package_line(name: &str, version: &str, mark: Option<&str>) -> gtk::Box {
@@ -1313,147 +1275,45 @@ fn scrolled(lines: &gtk::Box) -> gtk::ScrolledWindow {
 mod tests {
     use super::*;
 
-    fn korean() -> Translations {
-        Translations::from_source(
-            "ko",
-            include_str!("../../../i18n/ko/bunt-settings-update.ftl"),
-        )
-    }
-
-    fn job(task: Task, status: u32, percentage: Option<u32>) -> Job {
-        Job {
-            task,
-            progress: Progress {
-                status,
-                percentage,
-                can_cancel: false,
-            },
-            cancel: Cancel::default(),
-        }
-    }
-
-    #[test]
-    fn a_job_says_what_it_is_doing() {
-        let tr = korean();
-        let text = |job: &Job| (tr.get(job_title(job)), job_detail(&tr, job));
-        let megabytes = 84_000_000;
-        assert_eq!(
-            text(&job(
-                Task::Update(Some(megabytes)),
-                status::DOWNLOAD,
-                Some(42)
-            )),
-            (
-                "내려받는 중…".to_owned(),
-                Some(format!("{} 중 42%", glib::format_size(megabytes)))
-            )
-        );
-        // 다시 열어 이어서 보는 설치는 크기를 모른다
-        assert_eq!(
-            text(&job(Task::Update(None), status::DOWNLOAD, Some(42))).1,
-            Some("42%".to_owned())
-        );
-        assert_eq!(
-            text(&job(Task::Kernel, status::INSTALL, Some(10))),
-            (
-                "설치하는 중…".to_owned(),
-                Some("끝날 때까지 전원을 끄지 마십시오.".to_owned())
-            )
-        );
-        // 목록을 받는 것도 내려받는 일이지만 설치하는 것처럼 보이지 않게 한다
-        assert_eq!(
-            text(&job(Task::Check, status::DOWNLOAD, Some(5))),
-            ("업데이트를 확인하는 중…".to_owned(), None)
-        );
-    }
-
-    #[test]
-    fn changes_name_a_few_and_count_many() {
-        let tr = korean();
-        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
-        let changes = Changes {
-            buntos: true,
-            kernel: Some(1395),
-            installed: names(&["mpv", "vlc"]),
-            upgraded: 10,
-            removed: names(&["a", "b", "c"]),
-        };
-        assert_eq!(
-            changes_text(&tr, &changes).unwrap(),
-            "이 뒤에 바뀐 것: buntOS 업데이트, 커널 #1395, 패키지 10개 업데이트, mpv, vlc 설치, 패키지 3개 제거"
-        );
-        assert_eq!(changes_text(&tr, &Changes::default()), None);
-    }
-
-    #[test]
-    fn restarting_finishes_what_is_pending() {
-        let tr = korean();
-        let running = KernelRelease::parse("7.2.12-tb375fc-393");
-        let text = |system: &System| restart_text(&tr, system, running.as_ref());
-        let mut system = System {
-            boot_kernel: running.clone(),
-            ..System::default()
-        };
-        assert_eq!(text(&system), None);
-        system.boot_kernel = KernelRelease::parse("7.2.12-tb375fc-395");
-        assert_eq!(
-            text(&system),
-            Some((
-                "다시 시작하면 커널이 바뀝니다".to_owned(),
-                Some("커널 #395".to_owned())
-            ))
-        );
-        system.restart = true;
-        assert_eq!(
-            text(&system).unwrap(),
-            (
-                "다시 시작하면 업데이트가 끝납니다".to_owned(),
-                Some("커널 #395".to_owned())
-            )
-        );
-        // 되돌렸으면 그 앞의 업데이트 이야기는 하지 않는다
-        system.rollback_pending = true;
-        assert_eq!(
-            text(&system).unwrap().0,
-            "다시 시작하면 되돌리기가 끝납니다"
-        );
-    }
-
     #[test]
     fn a_restore_point_needs_room_after_the_download() {
-        let gigabyte = 1 << 30;
-        assert_eq!(missing_space(10 * gigabyte, gigabyte, 3 * gigabyte), None);
-        assert_eq!(
-            missing_space(3 * gigabyte, gigabyte, 3 * gigabyte),
-            Some(gigabyte)
-        );
+        let gb = 1 << 30;
+        assert_eq!(missing_space(4 * gb, gb / 2, 3 * gb), None);
+        assert_eq!(missing_space(3 * gb, gb / 2, 3 * gb), Some(gb / 2));
+        // 여유를 정해 두지 않은 시스템(시점이 없다)에서는 받을 만큼만 있으면 된다
+        assert_eq!(missing_space(gb, gb / 2, 0), None);
     }
 
     #[test]
-    fn days_are_named_when_they_are_near() {
-        let at =
-            |day: &str| glib::DateTime::from_iso8601(day, Some(&glib::TimeZone::utc())).unwrap();
-        let now = at("2027-01-01T00:10:00");
-        for (day, id) in [
-            ("2027-01-01T00:01:00", "update-today"),
-            ("2026-12-31T23:59:00", "update-yesterday"),
-            ("2026-12-30T23:59:00", "update-day-year-format"),
-        ] {
-            assert_eq!(day_id(&now, &at(day)), id, "{day}");
-        }
-        assert_eq!(
-            day_id(&at("2026-12-22T09:00:00"), &at("2026-12-18T20:05:00")),
-            "update-day-format"
+    fn a_point_is_chosen_by_what_it_undoes() {
+        let tr = Translations::from_source(
+            "ko",
+            include_str!("../../../i18n/ko/bunt-settings-update.ftl"),
         );
-    }
-
-    #[test]
-    fn a_cancelled_password_is_not_an_error() {
-        let tr = korean();
-        assert_eq!(helper_reason(&tr, &HelperError::Dismissed), None);
+        let point = |name: &str, kernel| Point {
+            name: name.to_owned(),
+            kernel,
+        };
+        let new = point("apt-20261222-093000", KernelAfter::Previous);
+        let old = point("apt-20261211-192144", KernelAfter::Missing);
+        let system = System {
+            points: vec![new.clone(), old],
+            boot_kernel: KernelRelease::parse("7.2.12-tb375fc-395"),
+            previous_kernel: KernelRelease::parse("7.2.12-tb375fc-393"),
+            ..System::default()
+        };
+        let choices = choices(&tr, &system, &[]);
+        let targets: Vec<_> = choices.iter().map(|choice| choice.target.clone()).collect();
+        // 맞는 커널이 없는 시점은 보이되 고를 수 없다
         assert_eq!(
-            helper_reason(&tr, &HelperError::Other("no space".to_owned())),
-            Some("오류: no space".to_owned())
+            targets,
+            [
+                Some(Target::Point(new)),
+                None,
+                Some(Target::PreviousKernel(393))
+            ]
         );
+        assert_eq!(choices[2].title, "커널만");
+        assert_eq!(choices[2].subtitle.as_deref(), Some("#395 → #393"));
     }
 }

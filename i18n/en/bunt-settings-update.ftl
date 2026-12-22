@@ -6,16 +6,21 @@
 page-update = Software Update
 page-update-keywords = update upgrade new version security patch kernel rollback restore
 
-# Top: current state
+# Top card: current state
 update-checking = Checking for updates…
 update-available = Updates are available
+update-needs-restart = Requires a restart after installing
+update-now = Update Now
 update-none = Your system is up to date
 update-last-check = Last checked: { $when }
 update-check = Check Now
+update-check-again = Check Again
 update-check-failed = Couldn’t check for updates
 update-install-failed = Couldn’t install the updates
-update-kernel-install-failed = Couldn’t install the kernel
+update-kernel-failed = Couldn’t install the kernel
 update-retry = Try Again
+update-broken = Can’t update yet
+update-broken-description = The packages in the repository don’t match each other, and updating now would remove buntOS. Check again in a few days.
 
 # In progress
 update-preparing = Preparing to install…
@@ -23,80 +28,81 @@ update-waiting = Waiting for another installation to finish…
 update-authorizing = Waiting for administrator authentication…
 update-downloading = Downloading…
 update-installing = Installing…
+update-kernel-downloading = Downloading the kernel…
+update-kernel-installing = Installing the kernel…
 update-progress-size = { $percent }% of { $size }
 update-progress-percent = { $percent }%
 update-keep-power = Don’t turn off the power until this finishes.
 
-# Updates group
-update-group = Updates
-update-buntos-description = Shell, System Settings, AI agents · Version { $version }
-update-packages = { $count ->
-    [one] 1 package
-   *[other] { $count } packages
+# Bottom of the card: what changes
+update-buntos-description = Desktop, System Settings, AI agents
+update-parts-title = Apps and System Components
+update-parts-count = { $count ->
+    [one] 1 item
+   *[other] { $count } items
 }
-update-packages-security = { $count ->
-    [one] Includes 1 security update
-   *[other] Includes { $count } security updates
+update-parts-security = { $count ->
+    [one] 1 item
+   *[other] { $count } items
+} · { $security ->
+    [one] includes 1 security fix
+   *[other] includes { $security } security fixes
 }
-update-size = { $size } to download
 update-details = Details…
-update-now = Update Now
-update-broken = The packages in the repository don’t match each other yet, and updating now would remove buntOS. Check again in a few days.
-update-details-title = Packages to Update
 update-details-security = Security
-update-details-removals = Packages to Remove
-update-removals-title = { $count ->
-    [one] Updating removes 1 package
-   *[other] Updating removes { $count } packages
+update-details-removals = To Be Removed
+update-kernel-row = Kernel (Hardware Drivers)
+update-kernel-change = #{ $from } → #{ $to }
+
+# Asked only when there is a kernel or something is removed
+update-kernel-title = This also changes the kernel
+update-kernel-only-title = This changes the kernel to #{ $build }
+update-kernel-description = If the device doesn’t start after restarting, turn off the power, turn it on while holding the volume down key, and choose “이전 커널로 켜기” (start with the previous kernel).
+update-without-kernel = Update Without Kernel
+update-removals = { $count ->
+    [one] Updating removes 1 item
+   *[other] Updating removes { $count } items
 }
-update-removals-confirm = Update
+update-confirm = Update
 
-# Kernel group
-update-kernel-group = Kernel
-update-kernel = Kernel #{ $build }
-update-kernel-current = Current kernel: #{ $build }
-update-kernel-install = Install…
-update-kernel-title = Install Kernel #{ $build }
-update-kernel-description = If the new kernel doesn’t start, turn off the power, turn it on while holding the volume down key, and choose “이전 커널로 켜기” (start with the previous kernel).
-update-kernel-confirm = Install
-
-# Roll back group
-update-rollback-group = Roll Back
-update-point = Restore point from { $when }
-update-point-changes = Changed since then: { $list }
-update-point-no-kernel = The kernel from that time is gone, so this point can’t be restored.
+# Roll back
+update-rollback-title = Roll Back to an Earlier State
+update-rollback-description = Rolls back apps and the system. Your files stay as they are.
+update-rollback-description-home = Rolls back apps, the system, and your files.
 update-rollback = Roll Back…
-update-change-buntos = buntOS updated
-update-change-kernel = kernel #{ $build }
-update-change-upgraded = { $count ->
-    [one] 1 package updated
-   *[other] { $count } packages updated
+update-rollback-question = Roll back to when?
+# A point is described like “Before updating buntOS, kernel #395, 10 others”. $list joins update-change-* with
+# update-clause-separator, updated names with update-list-separator, installed and removed names with update-and
+update-point-before = Before { $list }
+update-point-no-kernel = The kernel from that time is gone, so you can’t roll back to it.
+update-change-updated = updating { $names }
+update-change-installed = installing { $names }
+update-change-removed = removing { $names }
+update-kernel = kernel #{ $build }
+update-parts = { $count ->
+    [one] 1 app or system component
+   *[other] { $count } apps and system components
 }
-update-change-installed-names = { $names } installed
-update-change-installed-count = { $count ->
-    [one] 1 package installed
-   *[other] { $count } packages installed
+update-others = { $count ->
+    [one] 1 other
+   *[other] { $count } others
 }
-update-change-removed-names = { $names } removed
-update-change-removed-count = { $count ->
-    [one] 1 package removed
-   *[other] { $count } packages removed
+update-apps = { $count ->
+    [one] 1 app
+   *[other] { $count } apps
 }
 update-list-separator = { ", " }
-update-previous-kernel = Previous kernel #{ $build }
-update-previous-kernel-use = Use This Kernel…
-update-recovery-note = If you can’t open Settings, turn on the power while holding the volume down key. You can also roll back from the recovery screen.
-update-rollback-title = Roll back to { $when }?
-update-rollback-home-apart = Apps and packages installed or updated since then, and changes to system settings, will be lost. Your files and accounts stay as they are.
-update-rollback-home-inside = Apps and packages installed or updated since then, and changes to system settings, will be lost. Your files and accounts also go back to that time.
-update-rollback-kernel = The kernel also changes to the previous one (#{ $build }).
+update-clause-separator = { "; " }
+update-and = { " and " }
+update-kernel-only = Kernel Only
+update-rollback-note = Apps installed and system settings changed since then will be lost. Your files and accounts stay as they are.
+update-rollback-note-home = Apps installed and system settings changed since then will be lost. Your files and accounts also go back to that time.
+update-rollback-note-kernel = Apps and system settings stay as they are.
+update-recovery-note = If you can’t open Settings, turn on the power while holding the volume down key to roll back from the recovery screen.
 update-rollback-confirm = Roll Back
-update-previous-kernel-title = Switch to the previous kernel (#{ $build })?
-update-previous-kernel-keeps = The current kernel (#{ $build }) is kept as the previous one.
-update-previous-kernel-confirm = Switch
 
 # Restart
-update-restart-updates = Restart to finish updating
+update-restart-updates = Restart to finish
 update-restart-kernel = Restart to switch kernels
 update-restart-rollback = Restart to finish rolling back
 update-restart-rollback-note = Apps you install and system settings you change before then will be lost.

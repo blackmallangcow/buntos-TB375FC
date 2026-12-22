@@ -197,7 +197,7 @@ pub struct Change {
     removed: Vec<String>,
 }
 
-/// 한 시점 뒤에 바뀐 것
+/// 어느 동안 바뀐 것
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Changes {
     /// buntOS 자체 컴포넌트가 바뀌었다
@@ -207,12 +207,6 @@ pub struct Changes {
     pub installed: Vec<String>,
     pub upgraded: usize,
     pub removed: Vec<String>,
-}
-
-impl Changes {
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 /// apt의 기록을 읽는다. 옛것부터다
@@ -272,13 +266,41 @@ fn package_names(list: &str) -> impl Iterator<Item = String> {
     })
 }
 
-/// 이 시점 뒤에 바뀐 것을 합친다. 깔았다 지운 것처럼 되돌아온 것은 세지 않는다
-pub fn changes_after(point: &Point, history: &[Change]) -> Changes {
-    let stamp = point.stamp();
+/// 이 시점을 만들고 나서 다음 시점까지 바뀐 것. 무엇을 하기 전의 상태인지 알려 준다. 가장 새 시점은 지금까지다
+pub fn changes_after(point: &Point, next: Option<&Point>, history: &[Change]) -> Changes {
+    let (from, to) = (point.stamp(), next.map(Point::stamp));
+    merge(
+        history.iter().filter(|change| {
+            change.start >= from && to.as_ref().is_none_or(|to| change.start < *to)
+        }),
+    )
+}
+
+/// 이번에 켠 뒤에 바뀐 것
+pub fn changes_since_boot(history: &[Change]) -> Changes {
+    let booted = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|text| text.split('.').next()?.parse::<i32>().ok())
+        .and_then(|uptime| {
+            let now = glib::DateTime::now_local().ok()?;
+            let booted = now.add_seconds(-f64::from(uptime)).ok()?;
+            booted.format("%Y%m%d%H%M%S").ok()
+        });
+    booted.map_or_else(Changes::default, |booted| {
+        merge(
+            history
+                .iter()
+                .filter(|change| change.start.as_str() >= booted.as_str()),
+        )
+    })
+}
+
+/// 여러 번 한 것을 합친다. 깔았다 지운 것처럼 되돌아온 것은 세지 않는다
+fn merge<'a>(history: impl Iterator<Item = &'a Change>) -> Changes {
     let mut installed = BTreeSet::new();
     let mut upgraded = BTreeSet::new();
     let mut removed = BTreeSet::new();
-    for change in history.iter().filter(|change| change.start >= stamp) {
+    for change in history {
         for name in &change.installed {
             if !removed.remove(name) {
                 installed.insert(name.clone());
@@ -432,9 +454,20 @@ End-Date: 2026-12-12  10:00:03
     fn changes_are_counted_from_the_point_on() {
         let history = parse_history(LOG);
         assert_eq!(history.len(), 4);
-        // 첫 시점 뒤로는 모두. 두 번 올린 openssl은 한 번 센다
+        let (first, second) = (point("apt-20261211-192144"), point("apt-20261212-093000"));
+        // 첫 시점은 다음 시점 앞까지
         assert_eq!(
-            changes_after(&point("apt-20261211-192144"), &history),
+            changes_after(&first, Some(&second), &history),
+            Changes {
+                buntos: true,
+                upgraded: 2,
+                removed: vec!["libold1".to_owned()],
+                ..Changes::default()
+            }
+        );
+        // 다음 시점이 없으면 지금까지. 두 번 올린 openssl은 한 번 센다
+        assert_eq!(
+            changes_after(&first, None, &history),
             Changes {
                 buntos: true,
                 kernel: Some(395),
@@ -444,7 +477,7 @@ End-Date: 2026-12-12  10:00:03
             }
         );
         assert_eq!(
-            changes_after(&point("apt-20261212-093000"), &history),
+            changes_after(&second, None, &history),
             Changes {
                 buntos: false,
                 kernel: Some(395),
@@ -453,7 +486,10 @@ End-Date: 2026-12-12  10:00:03
                 removed: vec![],
             }
         );
-        assert!(changes_after(&point("apt-20261213-000000"), &history).is_empty());
+        assert_eq!(
+            changes_after(&point("apt-20261213-000000"), None, &history),
+            Changes::default()
+        );
     }
 
     #[test]
@@ -463,6 +499,9 @@ End-Date: 2026-12-12  10:00:03
              Start-Date: 2026-12-12  09:10:00\nPurge: mpv:arm64 (0.40-1), foot:arm64 (1.2)\n\n\
              Start-Date: 2026-12-12  09:20:00\nInstall: foot:arm64 (1.2)\n",
         );
-        assert!(changes_after(&point("apt-20261212-085959"), &history).is_empty());
+        assert_eq!(
+            changes_after(&point("apt-20261212-085959"), None, &history),
+            Changes::default()
+        );
     }
 }
