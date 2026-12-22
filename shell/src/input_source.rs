@@ -251,6 +251,7 @@ fn display_name(tr: &Translations, source: &Source) -> String {
     match source.id.as_str() {
         "keyboard-us" => tr.get("input-source-abc"),
         "hangul" => tr.get("input-source-hangul"),
+        "pinyin" => tr.get("input-source-pinyin"),
         _ => source.name.clone(),
     }
 }
@@ -314,5 +315,6 @@ mod tests {
         assert_eq!(badge(&source("hangul", "한")), "한");
         assert_eq!(badge(&source("keyboard-us", "en")), "A");
         assert_eq!(badge(&source("mozc", "あ")), "あ");
+        assert_eq!(badge(&source("pinyin", "拼")), "拼");
     }
 }

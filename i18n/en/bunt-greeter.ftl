@@ -53,6 +53,7 @@ setup-timezone = Time Zone
 setup-input-sources = Input Sources
 setup-input-abc = ABC
 setup-input-hangul = 2-Set Korean
+setup-input-pinyin = Pinyin
 setup-language-error = Couldn’t change the language: { $error }
 setup-timezone-error = Couldn’t change the time zone: { $error }
 setup-wifi-title = Choose a Wi-Fi Network

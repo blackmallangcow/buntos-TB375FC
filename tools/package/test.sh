@@ -243,6 +243,13 @@ check "control: 이름, 판, 아키텍처, 지은이, Source와 꾸러미별 값
 check "desktop은 나머지 셋에 같은 판으로 기댄다(@VERSION@이 남지 않는다)" \
 	'dep=$(field "$(deb buntos-desktop)" Depends);
 	 [[ $dep == *"buntos-agent (= $ver)"* && $dep == *"buntos-face (= $ver)"* && $dep == *"buntos-foot (= $ver)"* && $dep != *@* ]]'
+# 기기의 apt는 Recommends도 깐다. fcitx5-pinyin의 fcitx5-pinyin-gui는 Qt WebEngine을 끌어오므로 그 자리를 채워 둔다
+# (image/mkosi.conf.d/25-input-method.conf)
+check "desktop은 이미지의 입력기 셋에 기대고, 병음의 사전 관리 창은 끌어오지 않는다" \
+	'dep=$(field "$(deb buntos-desktop)" Depends);
+	 for n in fcitx5 fcitx5-hangul fcitx5-pinyin; do
+	   grep -qx "[[:space:]]*$n" "$repo/image/mkosi.conf.d/25-input-method.conf" && [[ ", $dep," == *", $n,"* ]] || return 1; done;
+	 [[ $(field "$(deb buntos-desktop)" Provides) == fcitx5-pinyin-gui ]]'
 # libc6 조건은 바이너리마다 다를 수 있다. 합치면 이름마다 가장 높은 판 하나다
 libc_true=$(head -n 1 "$work/shlibs/usr/bin/bunt-comp.shlibs" | grep -o 'libc6 (>= [^)]*)' | sed 's/libc6 (>= \(.*\))/\1/')
 maxv() { if dpkg --compare-versions "$1" gt "$2"; then echo "$1"; else echo "$2"; fi; }

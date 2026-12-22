@@ -43,16 +43,19 @@ pub enum InputSource {
     Abc,
     /// 한국어 두벌식 (fcitx5-hangul)
     Hangul,
+    /// 중국어 간체 병음 (fcitx5-pinyin)
+    Pinyin,
 }
 
 impl InputSource {
-    pub const ALL: [InputSource; 2] = [InputSource::Abc, InputSource::Hangul];
+    pub const ALL: [InputSource; 3] = [InputSource::Abc, InputSource::Hangul, InputSource::Pinyin];
 
     /// fcitx5 프로필의 항목 이름이자 D-Bus로 넘기는 이름
     pub fn fcitx_name(self) -> &'static str {
         match self {
             Self::Abc => "keyboard-us",
             Self::Hangul => "hangul",
+            Self::Pinyin => "pinyin",
         }
     }
 
@@ -66,8 +69,21 @@ impl InputSource {
     pub fn defaults_for(language_code: &str) -> Vec<InputSource> {
         match language_code {
             "ko" => vec![Self::Abc, Self::Hangul],
+            "zh-Hans" => vec![Self::Abc, Self::Pinyin],
             _ => vec![Self::Abc],
         }
+    }
+
+    /// 고르는 목록의 차례: ABC 다음에 그 표시 언어의 입력 소스를 둔다. 프로필도 이 차례로 쓰므로 ABC 다음 것이
+    /// 켠 상태의 입력기가 된다([`fcitx_profile`])
+    pub fn choices_for(language_code: &str) -> Vec<InputSource> {
+        let mut choices = Self::defaults_for(language_code);
+        for source in Self::ALL {
+            if !choices.contains(&source) {
+                choices.push(source);
+            }
+        }
+        choices
     }
 }
 
@@ -450,9 +466,14 @@ mod tests {
             None
         );
         assert_eq!(
-            parse_input_sources(&names(&["keyboard-us", "pinyin"])),
-            None
+            parse_input_sources(&names(&["keyboard-us", "pinyin", "hangul"])),
+            Some(vec![
+                InputSource::Abc,
+                InputSource::Pinyin,
+                InputSource::Hangul
+            ])
         );
+        assert_eq!(parse_input_sources(&names(&["keyboard-us", "mozc"])), None);
     }
 
     #[test]
@@ -462,7 +483,10 @@ mod tests {
         assert!(abc.contains("[Groups/0/Items/0]\nName=keyboard-us\n"));
         assert!(abc.contains("DefaultIM=keyboard-us\n"));
         assert!(!abc.contains("hangul"));
-        assert_eq!(InputSource::defaults_for("zh-Hans"), vec![InputSource::Abc]);
+        let chinese = fcitx_profile(&InputSource::defaults_for("zh-Hans")).unwrap();
+        assert!(chinese.contains("DefaultIM=pinyin\n"));
+        assert!(chinese.contains("[Groups/0/Items/1]\nName=pinyin\n"));
+        assert!(!chinese.contains("hangul"));
     }
 
     #[test]
@@ -651,6 +675,14 @@ mod tests {
         let language = fs::read_to_string(home.join(LANGUAGE_FILE)).unwrap();
         assert_eq!(lang_from(&language).as_deref(), Some("zh_CN.UTF-8"));
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn the_language_puts_its_input_source_after_abc() {
+        use InputSource::{Abc, Hangul, Pinyin};
+        assert_eq!(InputSource::choices_for("ko"), [Abc, Hangul, Pinyin]);
+        assert_eq!(InputSource::choices_for("zh-Hans"), [Abc, Pinyin, Hangul]);
+        assert_eq!(InputSource::choices_for("en"), [Abc, Hangul, Pinyin]);
     }
 
     #[test]

@@ -53,6 +53,7 @@ setup-timezone = 시간대
 setup-input-sources = 입력 소스
 setup-input-abc = ABC
 setup-input-hangul = 두벌식
+setup-input-pinyin = 병음
 setup-language-error = 언어를 바꾸지 못했습니다: { $error }
 setup-timezone-error = 시간대를 바꾸지 못했습니다: { $error }
 setup-wifi-title = Wi-Fi 네트워크 고르기

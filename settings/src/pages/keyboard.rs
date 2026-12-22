@@ -42,13 +42,36 @@ struct InputMethod {
 }
 
 impl InputMethod {
-    fn label(&self) -> String {
-        if self.native_name.is_empty() {
+    /// 보이는 이름. 병음은 메뉴 막대와 같은 이름을 쓴다(fcitx5는 한국어에서도 "Pinyin"이라고 한다)
+    fn label(&self, tr: &Translations) -> String {
+        if self.unique_name == "pinyin" {
+            tr.get("keyboard-source-pinyin")
+        } else if self.native_name.is_empty() {
             self.name.clone()
         } else {
             self.native_name.clone()
         }
     }
+
+    /// 글자를 그대로 넣는 키보드 배치(xkb)인가. 아니면 한글, 병음처럼 조합하는 입력기다
+    fn is_layout(&self) -> bool {
+        self.unique_name.starts_with("keyboard-")
+    }
+}
+
+/// 입력 소스 추가 목록의 차례: 입력기가 키보드 배치보다 먼저이고, 그 안에서는 표시 언어(`shown`, "zh-Hans"처럼 뒤가
+/// 붙어도 된다), 영어, 나머지 차례다
+fn source_rank(method: &InputMethod, shown: &str) -> (bool, u8) {
+    let base = |code: &str| code.split(['_', '-']).next().unwrap_or_default().to_owned();
+    let language = base(&method.language);
+    let rank = if language == base(shown) {
+        0
+    } else if language == "en" {
+        1
+    } else {
+        2
+    };
+    (method.is_layout(), rank)
 }
 
 /// 입력 소스 그룹: (그룹 이름, 기본 키보드 배치, [(입력기 이름, 배치)])
@@ -91,7 +114,12 @@ fn language_name(tr: &Translations, code: &str) -> String {
         "ko" => tr.get("keyboard-language-korean"),
         "en" => tr.get("keyboard-language-english"),
         "ja" => tr.get("keyboard-language-japanese"),
-        "zh" => tr.get("keyboard-language-chinese"),
+        // 중국어 입력기는 간체와 번체가 따로다. 키보드 배치의 언어에는 지역이 없다(zh)
+        "zh" => match code {
+            "zh_CN" | "zh-Hans" => tr.get("keyboard-language-chinese-simplified"),
+            "zh_TW" | "zh_HK" | "zh-Hant" => tr.get("keyboard-language-chinese-traditional"),
+            _ => tr.get("keyboard-language-chinese"),
+        },
         "" => String::new(),
         other => other.to_owned(),
     }
@@ -434,7 +462,7 @@ impl KeyboardPage {
         let removable = group.items.len() > 1;
         for (index, (unique_name, _)) in group.items.iter().enumerate() {
             let method = available.get(unique_name);
-            let title = method.map_or_else(|| unique_name.clone(), InputMethod::label);
+            let title = method.map_or_else(|| unique_name.clone(), |method| method.label(tr));
             let subtitle = method
                 .map(|method| language_name(tr, &method.language))
                 .filter(|language| !language.is_empty());
@@ -510,15 +538,9 @@ impl KeyboardPage {
             })
             .cloned()
             .collect();
-        // 한국어와 영어를 먼저, 그 안에서는 이름순
-        candidates.sort_by_key(|method| {
-            let rank = match method.language.split(['_', '-']).next().unwrap_or_default() {
-                "ko" => 0,
-                "en" => 1,
-                _ => 2,
-            };
-            (rank, method.label().to_lowercase())
-        });
+        let shown = tr.language();
+        candidates
+            .sort_by_key(|method| (source_rank(method, &shown), method.label(tr).to_lowercase()));
 
         let sheet = Sheet::new(
             self.context.window().as_ref(),
@@ -538,7 +560,7 @@ impl KeyboardPage {
             let language = language_name(tr, &method.language);
             let (row, _) = widgets::rich_row(
                 None,
-                &method.label(),
+                &method.label(tr),
                 (!language.is_empty()).then_some(language.as_str()),
             );
             row.set_widget_name(&method.unique_name);
@@ -549,12 +571,38 @@ impl KeyboardPage {
             .iter()
             .map(|method| {
                 format!(
-                    "{} {} {} {}",
-                    method.name, method.native_name, method.unique_name, method.language
+                    "{} {} {} {} {} {}",
+                    method.label(tr),
+                    method.name,
+                    method.native_name,
+                    method.unique_name,
+                    method.language,
+                    language_name(tr, &method.language)
                 )
                 .to_lowercase()
             })
             .collect();
+        // 입력기와 키보드 배치를 나눠 보인다. 중국어 키보드 배치는 라틴 글자만 넣어, 섞여 있으면 병음과 헷갈린다
+        let layouts: Vec<bool> = candidates.iter().map(InputMethod::is_layout).collect();
+        let titles = [
+            tr.get("keyboard-add-input-methods"),
+            tr.get("keyboard-add-layouts"),
+        ];
+        list.set_header_func(move |row, before| {
+            let section = |row: &gtk::ListBoxRow| layouts.get(row.index() as usize).copied();
+            let Some(layout) = section(row).filter(|_| before.and_then(section) != section(row))
+            else {
+                row.set_header(None::<&gtk::Widget>);
+                return;
+            };
+            row.set_header(Some(
+                &gtk::Label::builder()
+                    .label(&titles[usize::from(layout)])
+                    .xalign(0.0)
+                    .css_classes(["source-picker-title"])
+                    .build(),
+            ));
+        });
         let query = Rc::new(RefCell::new(String::new()));
         let filter_query = query.clone();
         list.set_filter_func(move |row| {
@@ -626,5 +674,60 @@ mod tests {
         assert_eq!(nearest(&RATES, 0), 0);
         assert_eq!(nearest(&DELAYS, 600), 3);
         assert_eq!(nearest(&DELAYS, 200), DELAYS.len() - 1);
+    }
+
+    fn method(unique_name: &str, language: &str) -> InputMethod {
+        InputMethod {
+            unique_name: unique_name.into(),
+            name: unique_name.into(),
+            native_name: String::new(),
+            language: language.into(),
+        }
+    }
+
+    #[test]
+    fn input_methods_come_before_layouts_and_the_shown_language_first() {
+        let sorted = |shown: &str| {
+            let mut methods = [
+                method("keyboard-cn", "zh"),
+                method("keyboard-us", "en"),
+                method("keyboard-de", "de"),
+                method("hangul", "ko"),
+                method("pinyin", "zh_CN"),
+            ];
+            methods.sort_by_key(|method| source_rank(method, shown));
+            methods.map(|method| method.unique_name)
+        };
+        assert_eq!(
+            sorted("zh-Hans"),
+            [
+                "pinyin",
+                "hangul",
+                "keyboard-cn",
+                "keyboard-us",
+                "keyboard-de"
+            ]
+        );
+        assert_eq!(
+            sorted("ko"),
+            [
+                "hangul",
+                "pinyin",
+                "keyboard-us",
+                "keyboard-cn",
+                "keyboard-de"
+            ]
+        );
+    }
+
+    #[test]
+    fn chinese_input_methods_say_which_script_they_type() {
+        let tr =
+            Translations::from_source("ko", include_str!("../../../i18n/ko/bunt-settings.ftl"));
+        assert_eq!(language_name(&tr, "zh_CN"), "중국어(간체)");
+        assert_eq!(language_name(&tr, "zh_TW"), "중국어(번체)");
+        assert_eq!(language_name(&tr, "zh"), "중국어");
+        assert_eq!(method("pinyin", "zh_CN").label(&tr), "병음");
+        assert_eq!(method("shuangpin", "zh_CN").label(&tr), "shuangpin");
     }
 }

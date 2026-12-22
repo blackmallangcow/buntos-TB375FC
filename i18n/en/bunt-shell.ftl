@@ -140,6 +140,7 @@ bluetooth-settings = Bluetooth Settings…
 input-source-title = Input Source
 input-source-abc = ABC
 input-source-hangul = 2-Set Korean
+input-source-pinyin = Pinyin
 input-source-shortcut = Switch with Ctrl+Space or the Han/Eng key
 input-source-settings = Keyboard Settings…
 
