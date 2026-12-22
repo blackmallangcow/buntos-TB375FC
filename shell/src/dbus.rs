@@ -9,8 +9,8 @@ use std::{cell::Cell, rc::Rc};
 use gtk4::{gio, glib, prelude::*};
 
 /// 서비스의 객체 하나를 지켜본다. 처음 연결되면 한 번, 그 뒤로는 속성이 바뀌거나 서비스가
-/// 켜지고 꺼질 때마다 changed를 부른다. 서비스가 꺼져 있으면 프록시의 name_owner()가 None이다.
-/// 프록시는 셸이 끝날 때까지 산다.
+/// 켜지고 꺼질 때마다 changed를 부른다. 서비스가 꺼져 있으면 띄우고(D-Bus 활성화), 뜨지 않으면
+/// 프록시의 name_owner()가 None이다. 프록시는 셸이 끝날 때까지 산다.
 pub fn watch(
     bus: gio::BusType,
     name: &str,
@@ -18,32 +18,53 @@ pub fn watch(
     interface: &str,
     changed: impl Fn(&gio::DBusProxy) + 'static,
 ) {
-    let service = name.to_owned();
-    gio::DBusProxy::for_bus(
-        bus,
-        gio::DBusProxyFlags::NONE,
-        None,
-        name,
-        path,
-        interface,
-        gio::Cancellable::NONE,
-        move |result| match result {
-            Ok(proxy) => {
-                let changed = Rc::new(changed);
-                let on_change = changed.clone();
-                // 처리기가 프록시를 붙들어 프록시가 사라지지 않게 한다
-                let keep = proxy.clone();
-                proxy.connect_local("g-properties-changed", false, move |_| {
-                    on_change(&keep);
-                    None
-                });
-                let on_owner = changed.clone();
-                proxy.connect_notify_local(Some("g-name-owner"), move |proxy, _| on_owner(proxy));
-                changed(&proxy);
-            }
-            Err(err) => eprintln!("bunt-shell: {service}: {err}"),
-        },
-    );
+    let (name, path, interface) = (name.to_owned(), path.to_owned(), interface.to_owned());
+    glib::spawn_future_local(async move {
+        match gio::bus_get_future(bus).await {
+            Ok(connection) => watch_on(&connection, &name, &path, &interface, changed).await,
+            Err(err) => eprintln!("bunt-shell: {name}: {err}"),
+        }
+    });
+}
+
+/// watch와 같되 버스 연결을 받는다. 시험은 개인 버스의 연결을 준다
+async fn watch_on(
+    connection: &gio::DBusConnection,
+    name: &str,
+    path: &str,
+    interface: &str,
+    changed: impl Fn(&gio::DBusProxy) + 'static,
+) {
+    let proxy =
+        |flags| gio::DBusProxy::new_future(connection, flags, None, Some(name), path, interface);
+    let proxy = match proxy(gio::DBusProxyFlags::NONE).await {
+        Ok(proxy) => Ok(proxy),
+        // 띄우기가 제때 끝나지 않으면 GLib은 프록시도 만들지 않는다. 시동이 덜 끝났을 때 로그인하면 그렇다:
+        // power-profiles-daemon은 multi-user.target 뒤에 떠서 버스가 기다리는 25초를 넘긴다. 띄우지 않는
+        // 프록시로 다시 만들어, 나중에 뜨면 g-name-owner로 받는다
+        Err(err) => {
+            eprintln!("bunt-shell: {name}: {err}; waiting for it to appear");
+            proxy(gio::DBusProxyFlags::DO_NOT_AUTO_START_AT_CONSTRUCTION).await
+        }
+    };
+    let proxy = match proxy {
+        Ok(proxy) => proxy,
+        Err(err) => {
+            eprintln!("bunt-shell: {name}: {err}");
+            return;
+        }
+    };
+    let changed = Rc::new(changed);
+    let on_change = changed.clone();
+    // 처리기가 프록시를 붙들어 프록시가 사라지지 않게 한다
+    let keep = proxy.clone();
+    proxy.connect_local("g-properties-changed", false, move |_| {
+        on_change(&keep);
+        None
+    });
+    let on_owner = changed.clone();
+    proxy.connect_notify_local(Some("g-name-owner"), move |proxy, _| on_owner(proxy));
+    changed(&proxy);
 }
 
 /// 버스 연결에서 서비스 이름을 셸이 끝날 때까지 지켜본다. 서비스가 (다시) 뜨면 appeared를, 꺼지거나
@@ -175,7 +196,7 @@ mod tests {
     use std::{
         cell::RefCell,
         io::{BufRead, BufReader},
-        path::PathBuf,
+        path::{Path, PathBuf},
         process::{Child, Command, Stdio},
         sync::atomic::{AtomicUsize, Ordering},
         time::{Duration, Instant},
@@ -196,6 +217,42 @@ mod tests {
 
     impl Bus {
         fn start() -> Option<Self> {
+            Self::start_with(|_| vec!["--session".into()])
+        }
+
+        /// NAME을 띄우려 하면 0.3초 뒤에 실패하는 버스. 띄운 프로그램이 이름을 얻지 않는다
+        fn start_with_a_service_that_never_answers() -> Option<Self> {
+            Self::start_with(|dir| {
+                std::fs::write(
+                    dir.join("late.service"),
+                    format!("[D-BUS Service]\nName={NAME}\nExec=/bin/sleep 10\n"),
+                )
+                .unwrap();
+                let config = dir.join("bus.conf");
+                std::fs::write(
+                    &config,
+                    format!(
+                        r#"<busconfig>
+  <type>session</type>
+  <listen>unix:dir={0}</listen>
+  <servicedir>{0}</servicedir>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+  <limit name="service_start_timeout">300</limit>
+</busconfig>"#,
+                        dir.display()
+                    ),
+                )
+                .unwrap();
+                vec![format!("--config-file={}", config.display())]
+            })
+        }
+
+        /// config는 소켓 폴더를 받아 버스 설정을 고르는 인자를 준다
+        fn start_with(config: impl FnOnce(&Path) -> Vec<String>) -> Option<Self> {
             let dir = std::env::temp_dir().join(format!(
                 "bunt-shell-test-{}-{}",
                 std::process::id(),
@@ -203,7 +260,8 @@ mod tests {
             ));
             std::fs::create_dir_all(&dir).unwrap();
             let spawned = Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address"])
+                .args(config(&dir))
+                .args(["--nofork", "--print-address"])
                 .arg(format!("--address=unix:dir={}", dir.display()))
                 .stdout(Stdio::piped())
                 .spawn();
@@ -366,6 +424,64 @@ mod tests {
                 pump_until(&|| watcher.is_closed());
                 while context.iteration(false) {}
                 assert_eq!(events.borrow().as_slice(), expected);
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn watch_follows_a_service_that_starts_after_the_bus_gave_up() {
+        let Some(bus) = Bus::start_with_a_service_that_never_answers() else {
+            eprintln!("dbus-daemon is not installed; skipping the late service test");
+            return;
+        };
+        const PATH: &str = "/org/buntos/test";
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let (watcher, service) = (bus.connect(), bus.connect());
+                let seen = Rc::new(RefCell::new(Vec::new()));
+                let record = seen.clone();
+                context.spawn_local(async move {
+                    watch_on(&watcher, NAME, PATH, NAME, move |proxy| {
+                        let mode = property::<String>(proxy, "Mode");
+                        record.borrow_mut().push((is_running(proxy), mode));
+                    })
+                    .await;
+                });
+                let wait_for = |expected: (bool, Option<&str>)| {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    let last = || seen.borrow().last().cloned();
+                    while last()
+                        .as_ref()
+                        .map(|(running, mode)| (*running, mode.as_deref()))
+                        != Some(expected)
+                    {
+                        assert!(Instant::now() < deadline, "{:?}", seen.borrow());
+                        if !context.iteration(false) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                };
+                // 버스가 띄우기를 포기해도 지켜보기는 이어진다
+                wait_for((false, None));
+                // 서비스가 그 뒤에 뜬다. 속성도 읽힌다
+                let node = gio::DBusNodeInfo::for_xml(&format!(
+                    r#"<node><interface name="{NAME}">
+                        <property name="Mode" type="s" access="read"/>
+                    </interface></node>"#
+                ))
+                .unwrap();
+                let interface = node.lookup_interface(NAME).unwrap();
+                let _registration = service
+                    .register_object(PATH, &interface)
+                    .property(|_, _, _, _, _| "balanced".to_variant())
+                    .build()
+                    .unwrap();
+                call_bus(&service, "RequestName", (NAME, 0u32).to_variant());
+                wait_for((true, Some("balanced")));
+                // 다시 꺼지면 그것도 안다
+                call_bus(&service, "ReleaseName", (NAME,).to_variant());
+                wait_for((false, None));
             })
             .unwrap();
     }
