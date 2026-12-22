@@ -251,6 +251,7 @@ fn display_name(tr: &Translations, source: &Source) -> String {
     match source.id.as_str() {
         "keyboard-us" => tr.get("input-source-abc"),
         "hangul" => tr.get("input-source-hangul"),
+        "pinyin" => tr.get("input-source-pinyin"),
         _ => source.name.clone(),
     }
 }
@@ -289,7 +290,13 @@ pub fn extra(tr: &Rc<Translations>, sources: &InputSources) -> gtk::MenuButton {
             );
         }
         menu.separator();
-        menu.text(&tr.get("input-source-shortcut"));
+        // 한/영 키는 한국어 입력 소스가 있을 때만 적는다: 중국어나 영어만 쓰는 사람의 키보드에는 그 키가 없다
+        let hangul = sources.sources().iter().any(|source| source.id == "hangul");
+        menu.text(&tr.get(if hangul {
+            "input-source-shortcut"
+        } else {
+            "input-source-shortcut-plain"
+        }));
         menu.action(&tr.get("input-source-settings"), || {
             open_settings(Some("keyboard"))
         });
@@ -314,5 +321,6 @@ mod tests {
         assert_eq!(badge(&source("hangul", "한")), "한");
         assert_eq!(badge(&source("keyboard-us", "en")), "A");
         assert_eq!(badge(&source("mozc", "あ")), "あ");
+        assert_eq!(badge(&source("pinyin", "拼")), "拼");
     }
 }

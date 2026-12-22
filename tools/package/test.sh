@@ -104,6 +104,14 @@ mkdir -p "$work/models"
 for f in face_detection_yunet_2023mar.onnx face_recognition_sface_2021dec.onnx LICENSE-yunet LICENSE-sface; do echo "\$f" >"$work/models/\$f"; done
 echo "$work/models"
 EOF
+cat >"$fake/ime/build.sh" <<EOF
+#!/bin/bash
+set -e
+mkdir -p "$work/ime"
+{ cat "$true_elf"; printf '\nime %s\n' "\${STUB_TAG:-1}"; } >"$work/ime/libbuntosk.so"
+echo 'libc6 (>= 2.38), libfcitx5core7 (>= 5.1.12), libwayland-client0 (>= 1.22.0)' >"$work/ime/libbuntosk.so.shlibs"
+echo "$work/ime/libbuntosk.so"
+EOF
 cat >"$fake/image/foot/build.sh" <<EOF
 #!/bin/bash
 set -e
@@ -124,7 +132,7 @@ os.makedirs(os.path.join(sys.argv[1], 'stereo'), exist_ok=True)
 open(os.path.join(sys.argv[1], 'index.theme'), 'w').write('[Sound Theme]\n')
 open(os.path.join(sys.argv[1], 'stereo', 'bell.wav'), 'w').write('RIFF')
 EOF
-chmod +x "$fake/face/engine/build.sh" "$fake/face/engine/models.sh" "$fake/image/foot/build.sh"
+chmod +x "$fake/face/engine/build.sh" "$fake/face/engine/models.sh" "$fake/ime/build.sh" "$fake/image/foot/build.sh"
 g() { git -C "$fake" -c user.name=t -c user.email=t@t "$@"; }
 g init -q
 g add -A
@@ -194,11 +202,12 @@ field() { dpkg-deb -f "$1" "$2"; }
 echo "== 만들기"
 check "stage.sh가 대역 빌드로 끝난다" 'stage'
 check "의존성을 이 컴퓨터의 dpkg-shlibdeps로 쟀다(cargo 산출물마다 libc6)" \
-	'[[ $(find "$work/shlibs" -name "*.shlibs" | wc -l) == $((${#bins[@]} + 2)) ]] && grep -q "^libc6 (>= " "$work/shlibs/usr/bin/bunt-comp.shlibs"'
-check "외부 크레이트 고지 재료가 ELF마다 있고, foot·얼굴 엔진(C·C++)은 빈 목록이다" \
-	'[[ $(find "$work/shlibs" -name "*.licenses.json" | wc -l) == $((${#bins[@]} + 2)) ]] &&
+	'[[ $(find "$work/shlibs" -name "*.shlibs" | wc -l) == $((${#bins[@]} + 3)) ]] && grep -q "^libc6 (>= " "$work/shlibs/usr/bin/bunt-comp.shlibs"'
+check "외부 크레이트 고지 재료가 ELF마다 있고, foot·얼굴 엔진·입력기 부품(C·C++)은 빈 목록이다" \
+	'[[ $(find "$work/shlibs" -name "*.licenses.json" | wc -l) == $((${#bins[@]} + 3)) ]] &&
 	 [[ $(cat "$work/shlibs/usr/bin/foot.licenses.json") == "{\"licenses\": []}" &&
-	    $(cat "$work/shlibs/usr/libexec/buntos/buntos-face-engine.licenses.json") == "{\"licenses\": []}" ]]'
+	    $(cat "$work/shlibs/usr/libexec/buntos/buntos-face-engine.licenses.json") == "{\"licenses\": []}" &&
+	    $(cat "$work/shlibs/usr/lib/$(uname -m)-linux-gnu/fcitx5/libbuntosk.so.licenses.json") == "{\"licenses\": []}" ]]'
 check "cargo-about은 cargo fetch 뒤에 크레이트마다 한 번(산출물이 셋인 bunt-greeter도 한 번)" \
 	'[[ $(wc -l <"$work/about.log") == $((${#bins[@]} - 2)) && -z $(sort "$work/about.log" | uniq -d) ]]'
 check "한 크레이트의 산출물은 같은 재료, cdylib은 lib<이름>.so로 맞춘다" \
@@ -243,6 +252,17 @@ check "control: 이름, 판, 아키텍처, 지은이, Source와 꾸러미별 값
 check "desktop은 나머지 셋에 같은 판으로 기댄다(@VERSION@이 남지 않는다)" \
 	'dep=$(field "$(deb buntos-desktop)" Depends);
 	 [[ $dep == *"buntos-agent (= $ver)"* && $dep == *"buntos-face (= $ver)"* && $dep == *"buntos-foot (= $ver)"* && $dep != *@* ]]'
+check "desktop은 fcitx5의 후보 부품과 그 라이브러리를 담는다" \
+	'grep -qx "/usr/lib/$(uname -m)-linux-gnu/fcitx5/libbuntosk.so" "$work/files.buntos-desktop" &&
+	 grep -qx /usr/share/fcitx5/addon/buntosk.conf "$work/files.buntos-desktop" &&
+	 [[ $(field "$(deb buntos-desktop)" Depends) == *"libfcitx5core7 (>= 5.1.12)"* ]]'
+# 기기의 apt는 Recommends도 깐다. fcitx5-pinyin의 fcitx5-pinyin-gui는 Qt WebEngine을 끌어오므로 그 자리를 채워 둔다
+# (image/mkosi.conf.d/25-input-method.conf)
+check "desktop은 이미지의 입력기 셋에 기대고, 병음의 사전 관리 창은 끌어오지 않는다" \
+	'dep=$(field "$(deb buntos-desktop)" Depends);
+	 for n in fcitx5 fcitx5-hangul fcitx5-pinyin; do
+	   grep -qx "[[:space:]]*$n" "$repo/image/mkosi.conf.d/25-input-method.conf" && [[ ", $dep," == *", $n,"* ]] || return 1; done;
+	 [[ $(field "$(deb buntos-desktop)" Provides) == fcitx5-pinyin-gui ]]'
 # libc6 조건은 바이너리마다 다를 수 있다. 합치면 이름마다 가장 높은 판 하나다
 libc_true=$(head -n 1 "$work/shlibs/usr/bin/bunt-comp.shlibs" | grep -o 'libc6 (>= [^)]*)' | sed 's/libc6 (>= \(.*\))/\1/')
 maxv() { if dpkg --compare-versions "$1" gt "$2"; then echo "$1"; else echo "$2"; fi; }
@@ -259,6 +279,7 @@ check "소유자는 root, 실행 파일 0755, 나머지(PAM 모듈 포함) 0644"
 	'for n in "${names[@]}"; do dpkg-deb -c "$(deb "$n")"; done >"$work/list" &&
 	 ! awk "\$2 != \"root/root\"" "$work/list" | grep -q . &&
 	 grep -q "^-rwxr-xr-x .* ./usr/bin/bunt-comp$" "$work/list" && grep -q "^-rw-r--r-- .*/security/pam_buntos_face.so$" "$work/list" &&
+	 grep -q "^-rw-r--r-- .*/fcitx5/libbuntosk.so$" "$work/list" &&
 	 grep -q "^-rw-r--r-- .* ./usr/share/applications/org.buntos.Settings.desktop$" "$work/list" &&
 	 ! grep -E "^-" "$work/list" | grep -vqE "^-(rwxr-xr-x|rw-r--r--) "'
 ctrl() { rm -rf "$work/ctrl" && dpkg-deb -e "$(deb "$1")" "$work/ctrl"; }

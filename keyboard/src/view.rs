@@ -10,6 +10,8 @@
 //! - 키 사이의 틈과 들여쓴 자리를 눌러도 가장 가까운 키다. 키는 키보드 포커스를 받지 않는다(포커스를 가진 글 칸이
 //!   포커스를 지킨다).
 //! - 키마다 접근성 역할(단추)과 이름이 있다. 접근성 동작은 없다: 화면 키보드는 사람만 누른다
+//! - 후보(셸의 창에만): 입력기의 후보가 있으면 단축 줄의 빈 곳에 한 줄로 보이고, 오른쪽 끝의 단추로 글자판 자리에
+//!   펼친다(candidates.rs). 후보가 없어지거나 키보드가 들어가면 접는다
 //! - 단축 줄(셸의 창에만): 키 줄 위의 줄이고 왼쪽 끝에 오려두기, 복사하기, 붙여넣기 단추가 있다(iPadOS 26). 기능 키처럼 누른
 //!   단추에서 뗄 때 한다. 잠금·로그인 화면의 키보드에는 없다: 클립보드에 닿는 길을 두지 않는다
 
@@ -25,7 +27,9 @@ use gtk4::{self as gtk, gdk, glib, graphene, prelude::*};
 use crate::{
     KeySink,
     board::{Board, Output},
-    layout::{self, Action, COLUMNS, Commands, Face, Icon, Key, Script, Slot},
+    candidates::{CandidateView, Candidates},
+    fcitx::{candidate_language, console_keys_of, script_of},
+    layout::{self, Action, COLUMNS, Commands, Face, Icon, Key, Script, Slot, Strip},
 };
 
 const TRANSLATIONS: &Sources = &[
@@ -56,7 +60,7 @@ const ROW_SHARE: f64 = 0.085;
 const MIN_ROW: i32 = 52;
 const MAX_ROW: i32 = 80;
 /// 단축 줄의 높이. 줄 전체가 단추의 누를 자리다. HIG의 누를 영역 44px보다 조금 크다
-const BAR_HEIGHT: i32 = 48;
+pub(crate) const BAR_HEIGHT: i32 = 48;
 /// 단축 줄의 자리 ([`Placed`]의 줄 번호). 키 줄은 0~3이다
 const BAR_ROW: usize = 4;
 /// 기능 키 그림의 크기
@@ -128,6 +132,8 @@ struct Inner {
     bar: Option<gtk::Grid>,
     /// 단축 줄에 내놓는 명령
     commands: Cell<Commands>,
+    /// 입력기의 후보 (Window)
+    candidates: CandidateView,
     /// 미리 보기 풍선을 띄우는 겹치기와 풍선
     host: gtk::Overlay,
     preview: gtk::Label,
@@ -136,6 +142,9 @@ struct Inner {
     globe: Cell<bool>,
     /// 단축 줄에 콘솔 키를 둔다 (xkb 자판일 때, fcitx.rs의 console_keys_of)
     console: Cell<bool>,
+    /// 스페이스 막대에 옅게 보이는 지금 입력 소스 이름 (입력 소스가 둘 이상일 때, iPadOS). 병음과 ABC는 둘 다 QWERTY라
+    /// 이것이 없으면 겉으로 같다
+    space_label: RefCell<Option<String>>,
     row: Cell<i32>,
     on_next_source: RefCell<Option<Rc<dyn Fn()>>>,
     on_hide: RefCell<Option<Rc<dyn Fn()>>>,
@@ -181,7 +190,11 @@ impl Keyboard {
             panel.append(&bar);
             bar
         });
-        panel.append(&grid);
+        // 후보를 펼치는 판은 글자판과 같은 자리에 겹친다. 글자판의 크기를 따르고 판의 높이는 그대로다
+        let candidates = CandidateView::new();
+        let keys = gtk::Overlay::builder().child(&grid).build();
+        keys.add_overlay(candidates.panel());
+        panel.append(&keys);
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideUp)
             .transition_duration(SLIDE)
@@ -225,12 +238,14 @@ impl Keyboard {
             grid,
             bar,
             commands: Cell::default(),
+            candidates,
             host,
             preview,
             placed: RefCell::default(),
             touches: RefCell::default(),
             globe: Cell::new(false),
             console: Cell::new(true),
+            space_label: RefCell::default(),
             row: Cell::new(MIN_ROW),
             on_next_source: RefCell::default(),
             on_hide: RefCell::default(),
@@ -286,6 +301,28 @@ impl Keyboard {
         }
     }
 
+    /// 입력기의 후보가 바뀌었다. 단축 줄이 없는 키보드(잠금·로그인 화면)에는 보이지 않는다
+    pub fn set_candidates(&self, candidates: Candidates) {
+        let inner = &self.0;
+        if inner.bar.is_none() {
+            return;
+        }
+        let had = !inner.candidates.is_empty();
+        inner.candidates.update(candidates);
+        let has = !inner.candidates.is_empty();
+        if !has {
+            inner.expand(false);
+        }
+        if had != has {
+            inner.refresh_bar();
+        }
+    }
+
+    /// 후보를 골랐다: (후보들의 번호, 차례)
+    pub fn connect_candidate(&self, f: impl Fn(u32, u32) + 'static) {
+        self.0.candidates.connect_select(f);
+    }
+
     /// 단축 줄에 콘솔 키(esc, tab, ctrl, 방향키)를 둘지 (xkb 자판일 때만). 없애면 켜 둔 ctrl도 끈다
     pub fn set_console_keys(&self, console: bool) {
         if self.0.console.replace(console) != console {
@@ -294,6 +331,50 @@ impl Keyboard {
             }
             self.0.rebuild();
         }
+    }
+
+    /// 지금 입력 소스(fcitx5의 입력기 이름)를 따른다: 글자 배열(fcitx.rs의 script_of), 단축 줄의 콘솔 키
+    /// (console_keys_of), 후보의 글자 모양(candidate_language), 입력 소스가 둘 이상(`several`)이면 지구본 키와 스페이스 막대의 이름. 이름은 잘 아는 입력
+    /// 소스면 이 키보드의 문구(keyboard-source-*), 아니면 `name`(fcitx5가 주는 이름)이다. 바뀐 것이 있을 때 한 번 다시 만든다
+    pub fn set_input_source(&self, input_method: &str, name: Option<&str>, several: bool) {
+        let label = several
+            .then(|| {
+                self.source_name(input_method)
+                    .or_else(|| name.map(str::to_owned))
+            })
+            .flatten()
+            .filter(|label| !label.is_empty());
+        let mut changed = self
+            .0
+            .board
+            .borrow_mut()
+            .set_script(script_of(input_method));
+        let console = console_keys_of(input_method);
+        if self.0.console.replace(console) != console {
+            if !console {
+                self.0.board.borrow_mut().drop_ctrl();
+            }
+            changed = true;
+        }
+        changed |= self.0.globe.replace(several) != several;
+        changed |= self.0.space_label.replace(label.clone()) != label;
+        self.0
+            .candidates
+            .set_language(candidate_language(input_method));
+        if changed {
+            self.0.rebuild();
+        }
+    }
+
+    /// 잘 아는 입력 소스의 이름 (메뉴 막대의 입력 메뉴와 같은 이름). 모르면 None
+    fn source_name(&self, input_method: &str) -> Option<String> {
+        let id = match input_method {
+            "keyboard-us" => "keyboard-source-abc",
+            "hangul" => "keyboard-source-hangul",
+            "pinyin" => "keyboard-source-pinyin",
+            _ => return None,
+        };
+        Some(self.0.tr.get(id))
     }
 
     /// 입력 소스를 바꾸는 지구본 키를 둘지 (입력 소스가 둘 이상일 때)
@@ -365,6 +446,7 @@ impl Keyboard {
     /// 미끄러져 들어간다. 누르던 키는 그만둔다
     pub fn conceal(&self) {
         self.0.cancel_all();
+        self.set_candidates(Candidates::default());
         self.0.revealer.set_reveal_child(false);
     }
 
@@ -556,7 +638,35 @@ impl Inner {
             Action::Delete | Action::Shift => {}
             Action::NextSource => call(&self.on_next_source),
             Action::Hide => call(&self.on_hide),
+            Action::Expand => {
+                self.expand(!self.candidates.is_expanded());
+                self.refresh_bar();
+            }
             action => self.apply(action),
+        }
+    }
+
+    /// 후보를 글자판 자리에 펼치거나 접는다. 펼친 동안 글자판은 보이지 않고 눌리지 않는다
+    fn expand(&self, expanded: bool) {
+        if self.candidates.is_expanded() == expanded {
+            return;
+        }
+        self.cancel_all();
+        self.candidates.set_expanded(expanded);
+        // 감추면(set_visible) 자리까지 없어져 판이 줄어든다
+        self.grid.set_opacity(if expanded { 0.0 } else { 1.0 });
+        self.grid.set_can_target(!expanded);
+        self.grid
+            .update_state(&[gtk::accessible::State::Hidden(expanded)]);
+    }
+
+    fn strip(&self) -> Strip {
+        if self.candidates.is_empty() {
+            Strip::Empty
+        } else if self.candidates.is_expanded() {
+            Strip::Expanded
+        } else {
+            Strip::Row
         }
     }
 
@@ -779,6 +889,15 @@ impl Inner {
         self.show_pressed();
     }
 
+    /// 단축 줄만 새로 만든다. 후보는 글자를 칠 때마다 나고 없어지므로 글자판까지 다시 만들지 않는다
+    fn refresh_bar(&self) {
+        let mut placed = self.placed.take();
+        placed.retain(|key| key.at.0 != BAR_ROW);
+        self.rebuild_bar(&mut placed);
+        self.placed.replace(placed);
+        self.show_pressed();
+    }
+
     /// 단축 줄의 단추를 새로 만든다. 격자는 놓인 칸만 세므로 빈 칸도 채워 46칸을 지킨다: 내놓지 않는 단추의 자리가
     /// 비어 있어도 다른 단추가 움직이지 않는다
     fn rebuild_bar(&self, placed: &mut Vec<Placed>) {
@@ -790,8 +909,11 @@ impl Inner {
         }
         let mut column = 0u8;
         let ctrl = self.board.borrow().ctrl();
-        for slot in layout::bar(self.commands.get(), self.console.get(), ctrl) {
-            let widget = match &slot {
+        // 한글이면 붙여넣기 옆에 한자 키를 둔다
+        let hanja = self.board.borrow().script() == Script::Hangul;
+        let (commands, console) = (self.commands.get(), self.console.get());
+        for slot in layout::bar(commands, hanja, console, ctrl, self.strip()) {
+            let widget: gtk::Widget = match &slot {
                 Slot::Key(key) => {
                     let widget = self.key_widget(key, true);
                     placed.push(Placed {
@@ -799,7 +921,7 @@ impl Inner {
                         key: key.clone(),
                         at: (BAR_ROW, column),
                     });
-                    widget
+                    widget.upcast()
                 }
                 Slot::Gap(_) => {
                     let gap = gtk::Box::builder()
@@ -807,8 +929,10 @@ impl Inner {
                         .hexpand(true)
                         .build();
                     gap.set_size_request(-1, BAR_HEIGHT);
-                    gap
+                    gap.upcast()
                 }
+                // 밀어 둔 자리를 지키도록 같은 위젯을 다시 놓는다
+                Slot::Candidates(_) => self.candidates.row().clone(),
             };
             bar.attach(&widget, i32::from(column), 0, i32::from(slot.width()), 1);
             column += slot.width();
@@ -857,7 +981,22 @@ impl Inner {
                 );
             }
             Face::Icon(icon) => face.append(&icon_widget(*icon)),
-            Face::Blank => {}
+            Face::Blank => {
+                // 스페이스 막대의 입력 소스 이름. 접근성 이름은 그대로 "스페이스"다
+                if key.action == Action::Space
+                    && let Some(label) = self.space_label.borrow().as_deref()
+                {
+                    face.append(
+                        &gtk::Label::builder()
+                            .label(label)
+                            .vexpand(true)
+                            .valign(gtk::Align::Center)
+                            .css_classes(["osk-space-label"])
+                            .accessible_role(gtk::AccessibleRole::Presentation)
+                            .build(),
+                    );
+                }
+            }
         }
         let slot = gtk::Box::builder()
             .accessible_role(gtk::AccessibleRole::Button)
@@ -1142,6 +1281,8 @@ mod tests {
         keyboard.set_commands(Commands::default());
         tap((BAR_ROW, 0));
         assert_eq!(take(), [Output::Command(Command::Cut)]);
+        candidates_take_the_empty_part_of_the_bar(&keyboard, &context, &tap);
+        assert_eq!(take(), []);
         // 단축 줄이 있어도 판은 키보드의 높이에 든다 (셸이 이 높이를 입력 영역으로 둔다)
         assert_eq!(keyboard.heights(), (20, 328));
         // 키보드 가리기
@@ -1154,6 +1295,103 @@ mod tests {
         assert_eq!(take(), []);
         window.destroy();
         typing_into_the_focused_field_of_the_window(&context);
+    }
+
+    /// 후보 줄과 펼침 판. 위 시험에서 부른다
+    fn candidates_take_the_empty_part_of_the_bar(
+        keyboard: &Keyboard,
+        context: &glib::MainContext,
+        tap: &dyn Fn((usize, u8)),
+    ) {
+        let inner = &keyboard.0;
+        // 후보가 놓일 때까지 기다린다. 기계가 바쁘면 200ms에 다 놓이지 않는다
+        let settle = || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(200)
+                || (inner.candidates.row_bounds(0, &inner.grid).width() <= 0.0
+                    && start.elapsed() < Duration::from_secs(5))
+            {
+                context.iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let offer = |serial, texts: &[&str], highlighted| {
+            keyboard.set_candidates(Candidates {
+                serial,
+                texts: texts.iter().map(|text| (*text).to_owned()).collect(),
+                highlighted,
+            });
+        };
+        let bar = |action| {
+            inner
+                .placed
+                .borrow()
+                .iter()
+                .find(|key| key.at.0 == BAR_ROW && key.key.action == action)
+                .map(|key| key.at)
+        };
+        keyboard.set_console_keys(false);
+        assert_eq!(bar(Action::Expand), None);
+        let (size, grid) = (keyboard.heights(), inner.grid.height());
+        let many: Vec<String> = (0..90).map(|index| format!("候选{index}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        offer(1, &many, Some(0));
+        settle();
+        // 한글이면 한자 키 오른쪽에서 시작한다. 칸의 너비는 정수라 남는 픽셀은 왼쪽 칸들이 하나씩 더 갖는다
+        let at_column = |x: f32, column: f32| {
+            (x - column * inner.grid.width() as f32 / f32::from(COLUMNS)).abs() < 4.0
+        };
+        let hanja = Action::Key(layout::Special::Hanja);
+        assert_eq!(bar(hanja), Some((BAR_ROW, 9)));
+        let first = inner.candidates.row_bounds(0, &inner.grid);
+        assert!(at_column(first.x(), 12.0), "{first:?}");
+        // 그 밖에는 붙여넣기 오른쪽에서 시작하고, 펼치는 단추는 오른쪽 끝이다. 다른 단추는 그대로다
+        keyboard.set_script(Script::Pinyin);
+        settle();
+        assert_eq!(bar(hanja), None);
+        let first = inner.candidates.row_bounds(0, &inner.grid);
+        assert!(at_column(first.x(), 9.0), "{first:?}");
+        assert!(first.width() >= 44.0 && first.height() >= 44.0, "{first:?}");
+        assert_eq!(bar(Action::Command(Command::Paste)), Some((BAR_ROW, 6)));
+        assert_eq!(bar(Action::Expand), Some((BAR_ROW, 43)));
+        // 후보가 많아도 창과 글자판의 크기는 그대로다
+        assert_eq!((keyboard.heights(), inner.grid.height()), (size, grid));
+        assert_eq!(inner.host.width(), 1280);
+        // 고를 후보를 줄 밖으로 옮기면 보이게 민다
+        offer(1, &many, Some(40));
+        settle();
+        let highlighted = inner.candidates.row_bounds(40, inner.candidates.row());
+        assert!(
+            highlighted.x() >= 0.0
+                && highlighted.x() + highlighted.width()
+                    <= inner.candidates.row().width() as f32 + 1.0,
+            "{highlighted:?}"
+        );
+        // 새 후보는 처음부터 보이고, 남는 위젯은 숨는다
+        offer(2, &["你好", "你", "尼"], Some(0));
+        settle();
+        assert_eq!(inner.candidates.row_texts(), ["你好", "你", "尼"]);
+        assert!(at_column(
+            inner.candidates.row_bounds(0, &inner.grid).x(),
+            9.0
+        ));
+        // 펼치면 글자판 자리에 모두 놓이고 글자판은 눌리지 않는다. 다시 누르면 접는다
+        offer(3, &many, Some(0));
+        tap((BAR_ROW, 43));
+        settle();
+        assert!(inner.candidates.is_expanded());
+        assert_eq!(inner.candidates.row_texts().len(), 60);
+        assert_eq!(inner.candidates.sheet_len(), 90);
+        assert!(!inner.grid.can_target());
+        assert_eq!((keyboard.heights(), inner.grid.height()), (size, grid));
+        tap((BAR_ROW, 43));
+        assert!(!inner.candidates.is_expanded() && inner.grid.can_target());
+        // 후보가 없어지면 접고 단추도 없앤다
+        tap((BAR_ROW, 43));
+        offer(4, &[], None);
+        assert!(!inner.candidates.is_expanded() && inner.grid.can_target());
+        assert_eq!(bar(Action::Expand), None);
+        keyboard.set_console_keys(true);
     }
 
     /// 잠금 화면처럼 창 안에 넣은 키보드는 그 창의 포커스를 가진 칸에 바로 넣는다 (EditableKeys). 위 시험에서 이어

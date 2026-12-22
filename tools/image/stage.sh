@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # 자체 컴포넌트(bunt-comp, bunt-shell, bunt-settings, bunt-packages, buntd-agent와 bunt, bunt-greeter와 bunt-lock, 얼굴
-# 확인 서비스와 엔진)와 고친 foot(image/foot)을 빌드해 이미지 안 경로 그대로 한 트리로 모은다. 그 트리를
+# 확인 서비스와 엔진)와 입력기 부품(ime), 고친 foot(image/foot)을 빌드해 이미지 안 경로 그대로 한 트리로 모은다. 그 트리를
 # tools/package/build.sh가 꾸러미로 나눈다(설치기·복구 설계안 7.1a절).
 # 바뀐 곳(2026-12-11, 꾸러미): 예전에는 tools/image/build.sh 안의 stage_components였고, mkosi가 이 트리를 루트에 그대로
 # 덮었다(dpkg가 모르는 파일). 시험(tools/package/test.sh)이 빌드 없이 돌리도록 따로 떼었다. 하는 일은 같고, 바이너리마다
@@ -121,14 +121,14 @@ python3 -I "$repo/tools/package/licenses.py" collect --repo "$repo" --cargo "$ho
 
 # 다른 컨테이너에서 빌드한 ELF는 그 빌드가 옆에 둔 <파일>.shlibs를 함께 옮긴다
 add_built() {
-	local src=$1 dst=$2
-	install -D -m 0755 "$src" "$stage$dst"
+	local src=$1 dst=$2 mode=${3:-0755}
+	install -D -m "$mode" "$src" "$stage$dst"
 	[[ -s $src.shlibs ]] || {
 		echo "stage.sh: $src.shlibs가 없다(그 빌드 스크립트가 의존성을 재어 둔다)" >&2
 		exit 1
 	}
 	install -D -m 0644 "$src.shlibs" "$shlibs$dst.shlibs"
-	# 바뀐 곳(2026-12-11): 여기서 옮기는 C·C++ 프로그램(foot, 얼굴 엔진)은 외부 Rust 크레이트를 담지 않는다. 담은 코드의
+	# 바뀐 곳(2026-12-11): 여기서 옮기는 C·C++ 프로그램(foot, 얼굴 엔진, 입력기 부품)은 외부 Rust 크레이트를 담지 않는다. 담은 코드의
 	# 라이선스(foot의 MIT)는 꾸러미 copyright가 적는다
 	printf '{"licenses": []}\n' >"$shlibs$dst.licenses.json"
 }
@@ -141,6 +141,10 @@ add_built "$engine" /usr/libexec/buntos/buntos-face-engine
 models=$("$repo/face/engine/models.sh" | tail -n 1)
 install -d "$stage/usr/share/buntos/face/models"
 install -m 0644 "$models"/*.onnx "$models"/LICENSE-* "$stage/usr/share/buntos/face/models/"
+# fcitx5의 부품 buntosk(ime): 화면 키보드가 떠 있는 동안 후보를 키보드 윗줄로 보낸다. 엔진처럼 컨테이너에서 빌드한다
+ime=$("$repo/ime/build.sh" | tail -n 1)
+add_built "$ime" "/usr/lib/$host-linux-gnu/fcitx5/libbuntosk.so" 0644
+install -D -m 0644 "$repo/ime/buntosk.conf" "$stage/usr/share/fcitx5/addon/buntosk.conf"
 # 크레이트의 data/root는 이미지 루트에 그대로 놓는다(안의 경로가 이미지 안의 경로다):
 # 로그인 화면의 greetd·D-Bus 설정, 접근 정책의 polkit 동작, 얼굴 확인 서비스의 유닛 등
 for crate in greeter access face/faced; do

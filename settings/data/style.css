@@ -670,6 +670,14 @@ list.source-picker > row {
   padding: 6px 0;
 }
 
+/* 입력 소스 추가 목록의 묶음 이름 (입력기, 키보드 배치) */
+.source-picker-title {
+  padding: 10px 14px 4px;
+  font-size: var(--text-footnote);
+  font-weight: 600;
+  color: var(--label-secondary);
+}
+
 /* 파일 형식별 기본 앱 시트의 목록: 묶음 상자처럼 보인다 */
 scrolledwindow.file-types-frame {
   border-radius: var(--radius-md);

@@ -9,6 +9,7 @@
 //!   조합된다. 요청은 보낸 차례로 처리되므로 답을 기다리지 않는다.
 //! - 글 입력 상태, 단축 줄에 내놓을 명령, 눌린 칸: 셸만 받는다([`CompositorKeyboard::watch_text_input`]). 로그인 화면은
 //!   제 창의 글 칸을 본다(embed.rs).
+//! - 후보(판 2): 키보드가 떠 있는 동안 입력기의 후보를 받아 윗줄에 보이고, 고른 것을 돌려보낸다. 셸만 쓴다.
 //! - GTK와 같은 Wayland 연결을 쓴다. 소켓은 GTK가 읽고, 이 객체의 이벤트는 따로 둔 큐에 쌓인다.
 //!   [`CompositorKeyboard::take_text_input`]이 그 큐를 처리한다(shell/src/toplevels.rs와 같은 방법).
 //! - 바꾼 점: 처음에는 세션 버스의 셸 전용 메서드(`PressOnScreenKeys`)로 보냈다. 같은 사용자의 프로그램이 세션
@@ -19,7 +20,7 @@ use std::{cell::RefCell, rc::Rc};
 use gtk4::{gdk, prelude::*};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, protocol::wl_registry};
 
-use crate::{Commands, KeySink, Output};
+use crate::{Candidates, Commands, KeySink, Output};
 
 use protocol::bunt_osk_v1::{self, BuntOskV1};
 
@@ -47,10 +48,10 @@ mod protocol {
 }
 
 /// 이 크레이트가 아는 판
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// 컴포지터가 셸에 알린 글 입력 소식
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextInputEvent {
     /// 키보드 포커스를 가진 앱의 글 입력이 켜졌거나 꺼졌다
     Changed(bool),
@@ -58,6 +59,8 @@ pub enum TextInputEvent {
     Commands(Commands),
     /// 사람이 그 앱의 글 칸을 눌렀다
     Tapped,
+    /// 입력기의 후보가 바뀌었다
+    Candidates(Candidates),
 }
 
 /// 컴포지터의 화면 키보드. 복제해도 같은 연결을 가리킨다. 버릴 때 destroy를 보내지 않는다: 연결은 GTK의 것이라
@@ -79,6 +82,8 @@ struct Events {
     osk: Option<BuntOskV1>,
     /// 받은 글 입력 소식 (받은 차례)
     text_input: Vec<TextInputEvent>,
+    /// 다음 candidates에 들 후보
+    candidates: Vec<String>,
 }
 
 impl CompositorKeyboard {
@@ -117,6 +122,23 @@ impl CompositorKeyboard {
             eprintln!("bunt-keyboard: the on-screen keyboard protocol: {err}");
         }
         std::mem::take(&mut events.text_input)
+    }
+
+    /// 키보드가 떠서 후보를 보일 수 있는지 알린다. 컴포지터는 그동안에만 후보를 보내고 입력기의 후보 창을 막는다. 옛
+    /// 컴포지터(판 1)에는 없는 요청이라 보내지 않는다: 입력기가 후보 창을 띄운다
+    pub fn show_candidates(&self, shown: bool) {
+        if self.0.osk.version() >= bunt_osk_v1::REQ_SHOW_CANDIDATES_SINCE {
+            self.0.osk.show_candidates(u32::from(shown));
+            self.flush();
+        }
+    }
+
+    /// 후보를 골랐다. 그사이 후보가 바뀌었으면 컴포지터가 버린다
+    pub fn select_candidate(&self, serial: u32, index: u32) {
+        if self.0.osk.version() >= bunt_osk_v1::REQ_SELECT_CANDIDATE_SINCE {
+            self.0.osk.select_candidate(serial, index);
+            self.flush();
+        }
     }
 
     fn flush(&self) {
@@ -174,6 +196,18 @@ impl Dispatch<BuntOskV1, ()> for Events {
                 })
             }
             bunt_osk_v1::Event::Tapped => TextInputEvent::Tapped,
+            bunt_osk_v1::Event::Candidate { text } => {
+                state.candidates.push(text);
+                return;
+            }
+            bunt_osk_v1::Event::Candidates {
+                serial,
+                highlighted,
+            } => TextInputEvent::Candidates(Candidates {
+                serial,
+                texts: std::mem::take(&mut state.candidates),
+                highlighted: usize::try_from(highlighted).ok(),
+            }),
         });
     }
 }
@@ -253,6 +287,15 @@ mod tests {
                     resource.text_input(0);
                     state.watchers.push(resource.clone());
                 }
+                // 후보의 요청도 키와 같은 곳에 적는다. 차례를 함께 본다
+                served::Request::ShowCandidates { shown } => {
+                    let mut pressed = state.pressed.lock().unwrap();
+                    pressed.push(format!("show {shown}"));
+                }
+                served::Request::SelectCandidate { serial, index } => {
+                    let mut pressed = state.pressed.lock().unwrap();
+                    pressed.push(format!("select {serial} {index}"));
+                }
                 served::Request::Destroy => {}
             }
         }
@@ -274,8 +317,8 @@ mod tests {
     }
 
     impl Server {
-        /// `offer`면 화면 키보드 전역을 준다(셸에게). 아니면 앱에게처럼 주지 않는다
-        fn start(stream: UnixStream, offer: bool) -> Self {
+        /// `version`이면 그 판의 화면 키보드 전역을 준다(셸에게). 아니면 앱에게처럼 주지 않는다
+        fn start(stream: UnixStream, version: Option<u32>) -> Self {
             let pressed = Arc::new(Mutex::new(Vec::new()));
             let (announce, announced) = mpsc::channel::<Announce>();
             let stop = Arc::new(AtomicBool::new(false));
@@ -285,8 +328,8 @@ mod tests {
                 thread::spawn(move || {
                     let mut display = Display::<Compositor>::new().unwrap();
                     let mut handle = display.handle();
-                    if offer {
-                        handle.create_global::<Compositor, ServedOsk, ()>(1, ());
+                    if let Some(version) = version {
+                        handle.create_global::<Compositor, ServedOsk, ()>(version, ());
                     }
                     handle.insert_client(stream, Arc::new(TestClient)).unwrap();
                     let mut state = Compositor {
@@ -297,9 +340,9 @@ mod tests {
                         display.dispatch_clients(&mut state).unwrap();
                         while let Ok((event, done)) = announced.try_recv() {
                             for watcher in &state.watchers {
-                                match event {
+                                match &event {
                                     TextInputEvent::Changed(active) => {
-                                        watcher.text_input(u32::from(active));
+                                        watcher.text_input(u32::from(*active));
                                     }
                                     TextInputEvent::Commands(commands) => watcher.edit_commands(
                                         u32::from(commands.cut),
@@ -307,6 +350,15 @@ mod tests {
                                         u32::from(commands.paste),
                                     ),
                                     TextInputEvent::Tapped => watcher.tapped(),
+                                    TextInputEvent::Candidates(candidates) => {
+                                        for text in &candidates.texts {
+                                            watcher.candidate(text.clone());
+                                        }
+                                        watcher.candidates(
+                                            candidates.serial,
+                                            candidates.highlighted.map_or(-1, |index| index as i32),
+                                        );
+                                    }
                                 }
                             }
                             let _ = done.send(());
@@ -355,7 +407,7 @@ mod tests {
     }
 
     /// 시험용 컴포지터에 붙은 연결. 이 기계에 libwayland-client가 없으면(실행 중에 연다) None이다
-    fn connect(offer: bool) -> Option<(Server, Connection)> {
+    fn connect(version: Option<u32>) -> Option<(Server, Connection)> {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let connection = match Connection::from_socket(ours) {
             Ok(connection) => connection,
@@ -364,7 +416,7 @@ mod tests {
                 return None;
             }
         };
-        Some((Server::start(theirs, offer), connection))
+        Some((Server::start(theirs, version), connection))
     }
 
     /// GTK가 소켓을 읽는 대신 시험이 읽는다: 컴포지터가 그때까지 보낸 이벤트를 받아 큐에 넣는다
@@ -380,7 +432,7 @@ mod tests {
     /// 셸·로그인 화면의 키가 컴포지터에 누른 차례로 닿고, 셸은 컴포지터가 알린 글 입력 소식을 받은 차례로 받는다
     #[test]
     fn keys_and_text_input_go_over_the_shell_protocol() {
-        let Some((server, connection)) = connect(true) else {
+        let Some((server, connection)) = connect(Some(VERSION)) else {
             return;
         };
         let keyboard = CompositorKeyboard::bind(connection).expect("the shell sees the global");
@@ -432,10 +484,59 @@ mod tests {
         assert!(keyboard.take_text_input().is_empty());
     }
 
+    /// 후보는 한 벌씩 온다. 고른 것은 번호와 차례로 돌아간다
+    #[test]
+    fn candidates_come_in_whole_sets() {
+        let Some((server, connection)) = connect(Some(VERSION)) else {
+            return;
+        };
+        let keyboard = CompositorKeyboard::bind(connection).expect("the shell sees the global");
+        keyboard.watch_text_input();
+        keyboard.show_candidates(true);
+        read_socket(&keyboard);
+        keyboard.take_text_input();
+        let first = Candidates {
+            serial: 3,
+            texts: vec!["你好".into(), "你".into()],
+            highlighted: Some(0),
+        };
+        let none = Candidates {
+            serial: 4,
+            ..Candidates::default()
+        };
+        server.announce(TextInputEvent::Candidates(first.clone()));
+        server.announce(TextInputEvent::Candidates(none.clone()));
+        read_socket(&keyboard);
+        assert_eq!(
+            keyboard.take_text_input(),
+            [
+                TextInputEvent::Candidates(first),
+                TextInputEvent::Candidates(none)
+            ]
+        );
+        keyboard.select_candidate(3, 1);
+        keyboard.show_candidates(false);
+        assert_eq!(server.wait_for_keys(3), ["show 1", "select 3 1", "show 0"]);
+    }
+
+    /// 옛 컴포지터(판 1)에는 후보의 요청을 보내지 않는다. 보내면 프로토콜 오류로 셸이 끝난다
+    #[test]
+    fn an_older_compositor_gets_no_candidate_requests() {
+        let Some((server, connection)) = connect(Some(1)) else {
+            return;
+        };
+        let keyboard = CompositorKeyboard::bind(connection).expect("the shell sees the global");
+        keyboard.show_candidates(true);
+        keyboard.select_candidate(1, 0);
+        keyboard.send(Output::Char('a'));
+        read_socket(&keyboard);
+        assert_eq!(server.wait_for_keys(1), ["a"]);
+    }
+
     /// 컴포지터가 전역을 주지 않으면(앱, 다른 컴포지터) 쓰지 못한다. 로그인 화면은 그때 제 칸에 바로 넣는다
     #[test]
     fn without_the_global_there_is_no_compositor_keyboard() {
-        let Some((_server, connection)) = connect(false) else {
+        let Some((_server, connection)) = connect(None) else {
             return;
         };
         assert!(CompositorKeyboard::bind(connection).is_none());

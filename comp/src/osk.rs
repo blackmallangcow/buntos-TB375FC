@@ -22,6 +22,7 @@
 //!   `app.copy`, `app.paste`)이 그곳에서 보낼 키를 그대로 보내므로 ⌘X, ⌘C, ⌘V와 결과가 같다(앱에는 Ctrl+C, 터미널에는
 //!   Ctrl+Shift+C). 무엇을 내놓을지는 [`offered`]가 정해 셸에 알린다(`edit_commands`). iPadOS는 글자를 고른 동안에만
 //!   오려두기와 복사하기를 내놓지만 여기서는 고른 글자가 있는지 믿고 알 길이 없어 늘 내놓는다([`offered`]).
+//! - 후보: 키보드가 떠 있는 동안 입력기의 후보(병음, 한자)를 키보드 윗줄에 보인다. 입력기와 잇는 것은 candidates.rs다.
 //! - 자리: 키보드는 화면 맨 아래의 overlay 레이어이고 배타 영역을 쓰지 않는다(-1). Dock보다 먼저 놓여야 하는데
 //!   smithay는 배타 영역을 놓인 차례대로 쌓아 키보드를 Dock 위에 올리기 때문이다. 대신 창 자리(window_area)를
 //!   키보드가 키를 받는 영역(입력 영역)의 위쪽 끝까지로 줄인다. 앱(GTK)은 가려진 글 칸이 보이게 스스로 스크롤하지
@@ -60,7 +61,8 @@ use crate::{
     state::{BuntState, ClientState},
 };
 
-use protocol::bunt_osk_v1::{self, BuntOskV1};
+use protocol::bunt_osk_v1;
+pub(crate) use protocol::bunt_osk_v1::BuntOskV1;
 
 /// 셸 전용 프로토콜 bunt_osk_v1의 서버 쪽 (wayland-protocols처럼 XML에서 만든다)
 mod protocol {
@@ -88,7 +90,7 @@ mod protocol {
 /// 셸의 화면 키보드 레이어 이름 (shell/src/osk.rs, agent/src/atspi.rs의 KEYBOARD_WINDOW)
 pub const KEYBOARD_NAMESPACE: &str = "bunt-osk";
 /// bunt_osk_v1의 판
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// evdev 키 코드 + 8 (xkb 키 코드)의 범위 (agent.rs와 같다)
 const KEYCODES: std::ops::RangeInclusive<u32> = 8..=255;
 /// 손가락이나 포인터가 이보다 덜 움직였으면 누르기다. 더 움직였으면 끌기나 스크롤이다 (touch.rs의 SLOP과 같은 값)
@@ -130,13 +132,15 @@ pub enum OskKey {
     Down,
     Up,
     Right,
+    /// 한자 키(Hangul_Hanja). 한글 입력 소스일 때 단축 줄에 있다. 한글 입력기가 받아 한자 후보를 연다
+    Hanja,
     /// Ctrl과 함께 누르는 라틴 소문자 (a-z). 터미널의 Ctrl+C·Ctrl+D 같은 것이다. 그 밖의 Ctrl 조합(세션을 끝내는 것
     /// 같은)은 받지 않는다
     Ctrl(char),
 }
 
 /// 셸이 보낸 키 이름: 인쇄할 수 있는 ASCII 글자 하나(공백 포함)나 "BackSpace", "Return", 단축 줄의 콘솔 키 "Escape",
-/// "Tab", "Left", "Down", "Up", "Right", 그리고 "Ctrl+a"~"Ctrl+z". 다른 키(Alt, Super, Ctrl과 다른 글자, 가상 터미널
+/// "Tab", "Left", "Down", "Up", "Right", 한자 키 "Hangul_Hanja", 그리고 "Ctrl+a"~"Ctrl+z". 다른 키(Alt, Super, Ctrl과 다른 글자, 가상 터미널
 /// 전환 등)는 받지 않는다: 화면 키보드에 없는 키이고, 이 길로 세션을 끝내는 키(Ctrl+Alt+Backspace) 같은 것을 누르지
 /// 못하게 한다. Ctrl+라틴 소문자는 실제 키보드의 Ctrl 조합과 같은 키를 앱에 보낼 뿐이고 컴포지터 단축키는 보지 않는다
 pub fn parse_key(text: &str) -> Result<OskKey, String> {
@@ -149,6 +153,7 @@ pub fn parse_key(text: &str) -> Result<OskKey, String> {
         "Down" => Ok(OskKey::Down),
         "Up" => Ok(OskKey::Up),
         "Right" => Ok(OskKey::Right),
+        "Hangul_Hanja" => Ok(OskKey::Hanja),
         _ if text.starts_with("Ctrl+") => {
             let mut chars = text["Ctrl+".len()..].chars();
             match (chars.next(), chars.next()) {
@@ -266,7 +271,7 @@ impl OskKey {
             OskKey::Return => '\r',
             OskKey::Escape => '\u{1b}',
             OskKey::Tab => '\t',
-            OskKey::Left | OskKey::Down | OskKey::Up | OskKey::Right => '\u{0}',
+            OskKey::Left | OskKey::Down | OskKey::Up | OskKey::Right | OskKey::Hanja => '\u{0}',
             OskKey::Ctrl(letter) => letter,
         }
     }
@@ -536,6 +541,7 @@ fn resolve(keymap: &xkb::Keymap, layout: u32, key: OskKey) -> Result<Press, char
         OskKey::Down => Keysym::Down,
         OskKey::Up => Keysym::Up,
         OskKey::Right => Keysym::Right,
+        OskKey::Hanja => Keysym::Hangul_Hanja,
         OskKey::Ctrl(letter) => xkb::utf32_to_keysym(u32::from(letter)),
     };
     if let Some(code) = find_key(keymap, layout, keysym, 0) {
@@ -628,12 +634,21 @@ impl Dispatch<BuntOskV1, ()> for BuntState {
                     state.osk.watchers.push(resource.clone());
                 }
             }
+            bunt_osk_v1::Request::ShowCandidates { shown } => {
+                state.candidates.shown_by(resource, shown != 0);
+            }
+            bunt_osk_v1::Request::SelectCandidate { serial, index } => {
+                if !state.on_screen_candidate(serial, index) {
+                    tracing::debug!("on-screen keyboard: dropped a candidate that is gone");
+                }
+            }
             bunt_osk_v1::Request::Destroy => {}
         }
     }
 
     fn destroyed(state: &mut Self, _client: ClientId, resource: &BuntOskV1, _data: &()) {
         state.osk.watchers.retain(|watcher| watcher != resource);
+        state.candidates.forget(resource);
     }
 }
 
@@ -746,7 +761,17 @@ impl BuntState {
         Ok(())
     }
 
-    /// 사람이 화면 키보드로 키나 단축 줄 단추를 눌렀다. 실제 키보드의 키처럼 적는다. 셸 표면(모든 앱 패널의 검색 칸)에
+    /// 셸의 후보 줄에서 고른 후보를 입력기에 보낸다. 입력기가 그 글을 앱에 넣는다. 후보가 그사이 바뀌었거나 화면이 잠겼으면
+    /// 거짓이다 (candidates.rs)
+    fn on_screen_candidate(&mut self, serial: u32, index: u32) -> bool {
+        if self.session_lock.is_locked() || !self.candidates.select(serial, index) {
+            return false;
+        }
+        self.note_on_screen_typing();
+        true
+    }
+
+    /// 사람이 화면 키보드로 키나 단축 줄 단추를 눌렀거나 후보를 골랐다. 실제 키보드의 키처럼 적는다. 셸 표면(모든 앱 패널의 검색 칸)에
     /// 친 것은 앱에 친 글이 아니다
     fn note_on_screen_typing(&mut self) {
         let to_app = self
@@ -774,7 +799,9 @@ impl BuntState {
     /// 바뀌었거나 사람이 칸을 눌렀으면 셸에 알린다. 잠긴 동안에는 끈 것으로 알린다. 잠금 화면의 암호 칸에 셸의 키보드를 띄우지
     /// 않는다
     pub fn publish_text_input(&mut self) {
-        let active = !self.session_lock.is_locked() && self.text_input_active();
+        let locked = self.session_lock.is_locked();
+        self.candidates.publish(locked);
+        let active = !locked && self.text_input_active();
         if active != self.osk.published {
             self.osk.published = active;
             tracing::debug!("text input {}", if active { "on" } else { "off" });
@@ -979,6 +1006,7 @@ mod tests {
 
     /// evdev 키 코드 (linux/input-event-codes.h)
     const KEY_ESC: u32 = 1;
+    const KEY_HANJA: u32 = 123;
     const KEY_1: u32 = 2;
     const KEY_2: u32 = 3;
     const KEY_0: u32 = 11;
@@ -1039,6 +1067,7 @@ mod tests {
         }
         // 단축 줄의 콘솔 키와 Ctrl+라틴 소문자
         assert_eq!(parse_key("Escape"), Ok(OskKey::Escape));
+        assert_eq!(parse_key("Hangul_Hanja"), Ok(OskKey::Hanja));
         assert_eq!(parse_key("Tab"), Ok(OskKey::Tab));
         assert_eq!(parse_key("Left"), Ok(OskKey::Left));
         assert_eq!(parse_key("Ctrl+c"), Ok(OskKey::Ctrl('c')));
@@ -1129,6 +1158,8 @@ mod tests {
             (OskKey::Down, KEY_DOWN),
             (OskKey::Up, KEY_UP),
             (OskKey::Right, KEY_RIGHT),
+            // xkeyboard-config의 pc 기호(us 배열이 들인다)가 <HJCV>(KEY_HANJA)에 둔다
+            (OskKey::Hanja, KEY_HANJA),
         ] {
             assert_eq!(plan(&keymap, 0, key), Ok((code(evdev), None)), "{key:?}");
         }

@@ -73,8 +73,8 @@ pub struct FirstRun {
     dots: gtk::Box,
     /// 고른 표시 언어 (LANGUAGES의 차례)
     language: Cell<usize>,
-    /// 두벌식을 켤지 (ABC는 늘 켠다)
-    hangul: Cell<bool>,
+    /// 켠 입력 소스 (ABC는 늘 켠다)
+    sources: RefCell<Vec<InputSource>>,
     /// 시간대 목록과 고른 시간대, 시스템의 지금 시간대 (timedated)
     zones: RefCell<Vec<String>>,
     zone: RefCell<Option<String>>,
@@ -126,9 +126,7 @@ pub fn build(shared: &Rc<Shared>) -> gtk::Widget {
         stack,
         dots,
         language: Cell::new(language),
-        hangul: Cell::new(
-            InputSource::defaults_for(LANGUAGES[language].code).contains(&InputSource::Hangul),
-        ),
+        sources: RefCell::new(InputSource::defaults_for(LANGUAGES[language].code)),
         zones: RefCell::default(),
         // 바뀐 곳(2026-12-12 맥 VM 시험): timedated를 기다리는 몇 초 동안 시간대가 "—"였다. /etc/localtime으로 바로 보인다
         zone: RefCell::new(system_zone.clone()),
@@ -344,18 +342,33 @@ impl FirstRun {
             return;
         }
         self.language.set(index);
-        self.hangul
-            .set(InputSource::defaults_for(self.language_code()).contains(&InputSource::Hangul));
+        self.sources
+            .replace(InputSource::defaults_for(self.language_code()));
         self.shared.set_language(self.language_code());
         self.rebuild();
     }
 
     fn input_source_names(&self, tr: &Translations) -> String {
-        let mut names = vec![tr.get("setup-input-abc")];
-        if self.hangul.get() {
-            names.push(tr.get("setup-input-hangul"));
-        }
+        let names: Vec<String> = self
+            .sources
+            .borrow()
+            .iter()
+            .map(|source| tr.get(source_message(*source)))
+            .collect();
         names.join(", ")
+    }
+
+    /// 입력 소스 하나를 켜고 끈다. 차례는 고르는 목록과 같다
+    fn set_source(&self, source: InputSource, on: bool) {
+        let mut sources = InputSource::choices_for(self.language_code());
+        sources.retain(|item| {
+            if *item == source {
+                on
+            } else {
+                self.sources.borrow().contains(item)
+            }
+        });
+        self.sources.replace(sources);
     }
 
     fn language_view(self: &Rc<Self>) -> gtk::Widget {
@@ -471,7 +484,7 @@ impl FirstRun {
         dropdown.upcast()
     }
 
-    /// 입력 소스: ABC는 늘 켜고, 두벌식을 켜고 끈다
+    /// 입력 소스: ABC는 늘 켜고, 두벌식과 병음을 켜고 끈다. 표시 언어의 입력 소스가 ABC 바로 다음이다
     fn input_choice(self: &Rc<Self>, tr: &Rc<Translations>) -> gtk::Widget {
         let options = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -481,17 +494,6 @@ impl FirstRun {
             .margin_start(6)
             .margin_end(6)
             .build();
-        let abc = gtk::CheckButton::builder()
-            .label(tr.get("setup-input-abc"))
-            .active(true)
-            .sensitive(false)
-            .build();
-        let hangul = gtk::CheckButton::builder()
-            .label(tr.get("setup-input-hangul"))
-            .active(self.hangul.get())
-            .build();
-        options.append(&abc);
-        options.append(&hangul);
         let popover = gtk::Popover::builder().child(&options).build();
         let button = gtk::MenuButton::builder()
             .label(self.input_source_names(tr))
@@ -499,18 +501,26 @@ impl FirstRun {
             .valign(gtk::Align::Center)
             .css_classes(["setup-value-button"])
             .build();
-        let weak = Rc::downgrade(self);
-        let tr = tr.clone();
-        hangul.connect_toggled(glib::clone!(
-            #[weak]
-            button,
-            move |check| {
-                if let Some(flow) = weak.upgrade() {
-                    flow.hangul.set(check.is_active());
-                    button.set_label(&flow.input_source_names(&tr));
+        for source in InputSource::choices_for(self.language_code()) {
+            let check = gtk::CheckButton::builder()
+                .label(tr.get(source_message(source)))
+                .active(self.sources.borrow().contains(&source))
+                .sensitive(source != InputSource::Abc)
+                .build();
+            let weak = Rc::downgrade(self);
+            let tr = tr.clone();
+            check.connect_toggled(glib::clone!(
+                #[weak]
+                button,
+                move |check| {
+                    if let Some(flow) = weak.upgrade() {
+                        flow.set_source(source, check.is_active());
+                        button.set_label(&flow.input_source_names(&tr));
+                    }
                 }
-            }
-        ));
+            ));
+            options.append(&check);
+        }
         button.upcast()
     }
 
@@ -592,14 +602,20 @@ impl Flow for FirstRun {
     }
 
     fn input_sources(&self) -> Vec<String> {
-        let mut sources = vec![InputSource::Abc];
-        if self.hangul.get() {
-            sources.push(InputSource::Hangul);
-        }
-        sources
-            .into_iter()
+        self.sources
+            .borrow()
+            .iter()
             .map(|source| source.fcitx_name().to_owned())
             .collect()
+    }
+}
+
+/// 입력 소스의 이름 (i18n/<언어>/bunt-greeter.ftl)
+fn source_message(source: InputSource) -> &'static str {
+    match source {
+        InputSource::Abc => "setup-input-abc",
+        InputSource::Hangul => "setup-input-hangul",
+        InputSource::Pinyin => "setup-input-pinyin",
     }
 }
 
