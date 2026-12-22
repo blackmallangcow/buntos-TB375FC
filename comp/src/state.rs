@@ -247,6 +247,8 @@ pub struct BuntState {
     pub input_devices: crate::input_mode::InputDevices,
     /// 셸 전용 화면 키보드 프로토콜(bunt_osk_v1)과 셸에 알린 글 입력 상태 (osk.rs)
     pub osk: crate::osk::OskState,
+    /// 입력기의 후보를 셸의 화면 키보드로 넘기는 상태 (candidates.rs)
+    pub candidates: crate::candidates::CandidateState,
     /// 사람의 실제 입력 기록, 사람 우선 규칙, AI 멈춤과 활동 (agent_guard.rs)
     pub agent_guard: crate::agent_guard::AgentGuard,
     /// AI 대상 강조 테두리 (agent_target.rs)
@@ -376,6 +378,7 @@ impl BuntState {
         let input_devices = crate::input_mode::InputDevices::start(config.input.mode, &dbus);
         // 셸의 화면 키보드(bunt_osk_v1): 컴포지터가 셸로 띄운 클라이언트만 본다 (osk.rs)
         let osk = crate::osk::OskState::new(&dh);
+        let candidates = crate::candidates::CandidateState::new(&dh);
         let agent_guard = crate::agent_guard::AgentGuard::new(config.agent.yield_ms);
 
         Ok(Self {
@@ -438,6 +441,7 @@ impl BuntState {
             touch: crate::touch::Touch::default(),
             input_devices,
             osk,
+            candidates,
             agent_guard,
             agent_target: crate::agent_target::AgentTarget::default(),
         })

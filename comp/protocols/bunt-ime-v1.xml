@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-FileCopyrightText: 2026 buntOS contributors
+  SPDX-License-Identifier: GPL-3.0-or-later
+
+  wayland-scanner는 <protocol> 앞의 XML 사건을 셋까지만 본다. 주석을 하나로 둔다.
+-->
+<protocol name="bunt_ime_v1">
+  <description summary="입력기의 후보를 화면 키보드로 보내는 길">
+    컴포지터(bunt-comp)가 직접 띄운 입력기(fcitx5)에게만 여는 프로토콜이다(comp/src/candidates.rs). 입력기 쪽은 fcitx5의
+    부품 buntosk(ime/buntosk.cpp)다. 화면 키보드가 떠 있는 동안 입력기는 후보 창을 띄우지 않고 후보를 여기로 보낸다.
+    컴포지터가 그것을 셸의 화면 키보드에 넘기고(bunt-osk-v1.xml의 candidates), 사람이 고른 것을 돌려준다.
+
+    후보는 사람이 치고 있는 글이다. 세션 버스로 보내면(fcitx5의 kimpanel, virtualkeyboard) 같은 사용자의 프로그램이 모두 볼
+    수 있어(BecomeMonitor, dbus-monitor) 쓰지 않는다.
+  </description>
+
+  <interface name="bunt_ime_v1" version="1">
+    <description summary="후보를 보내고 고른 것을 받는다"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="후보를 그만 보낸다">컴포지터는 보이던 후보를 치운다.</description>
+    </request>
+
+    <request name="candidate">
+      <description summary="후보 하나">
+        다음 candidates에 들 후보 하나다. 차례대로 보낸다. 컴포지터는 너무 많거나(512개 넘게) 긴 것을 버린다.
+      </description>
+      <arg name="text" type="string" summary="후보의 글"/>
+    </request>
+
+    <request name="candidates">
+      <description summary="후보가 바뀌었다">
+        앞의 candidates 뒤로 보낸 candidate들이 지금 후보 전부다. 하나도 보내지 않았으면 후보가 없다.
+      </description>
+      <arg name="serial" type="uint" summary="이 후보들의 번호. select로 돌아온다"/>
+      <arg name="highlighted" type="int" summary="스페이스가 고를 후보의 차례(0부터). 없으면 -1"/>
+    </request>
+
+    <event name="shown">
+      <description summary="화면 키보드가 후보를 보이는지">
+        1이면 화면 키보드가 떠 있다: 입력기는 후보 창을 띄우지 않고 후보를 보낸다. 0이면 후보 창을 띄운다. 객체를 만들면
+        지금 상태를 바로 보내고, 바뀔 때마다 다시 보낸다.
+      </description>
+      <arg name="shown" type="uint" summary="후보를 보이면 1, 아니면 0"/>
+    </event>
+
+    <event name="select">
+      <description summary="사람이 후보를 골랐다">
+        그사이 입력기가 후보를 바꿨으면 serial이 마지막에 보낸 것과 다르다. 입력기는 그런 것을 버린다.
+      </description>
+      <arg name="serial" type="uint" summary="candidates의 serial"/>
+      <arg name="index" type="uint" summary="고른 후보의 차례(0부터)"/>
+    </event>
+  </interface>
+</protocol>

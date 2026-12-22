@@ -22,6 +22,7 @@
 //!   `app.copy`, `app.paste`)이 그곳에서 보낼 키를 그대로 보내므로 ⌘X, ⌘C, ⌘V와 결과가 같다(앱에는 Ctrl+C, 터미널에는
 //!   Ctrl+Shift+C). 무엇을 내놓을지는 [`offered`]가 정해 셸에 알린다(`edit_commands`). iPadOS는 글자를 고른 동안에만
 //!   오려두기와 복사하기를 내놓지만 여기서는 고른 글자가 있는지 믿고 알 길이 없어 늘 내놓는다([`offered`]).
+//! - 후보: 키보드가 떠 있는 동안 입력기의 후보(병음, 한자)를 키보드 윗줄에 보인다. 입력기와 잇는 것은 candidates.rs다.
 //! - 자리: 키보드는 화면 맨 아래의 overlay 레이어이고 배타 영역을 쓰지 않는다(-1). Dock보다 먼저 놓여야 하는데
 //!   smithay는 배타 영역을 놓인 차례대로 쌓아 키보드를 Dock 위에 올리기 때문이다. 대신 창 자리(window_area)를
 //!   키보드가 키를 받는 영역(입력 영역)의 위쪽 끝까지로 줄인다. 앱(GTK)은 가려진 글 칸이 보이게 스스로 스크롤하지
@@ -60,7 +61,8 @@ use crate::{
     state::{BuntState, ClientState},
 };
 
-use protocol::bunt_osk_v1::{self, BuntOskV1};
+use protocol::bunt_osk_v1;
+pub(crate) use protocol::bunt_osk_v1::BuntOskV1;
 
 /// 셸 전용 프로토콜 bunt_osk_v1의 서버 쪽 (wayland-protocols처럼 XML에서 만든다)
 mod protocol {
@@ -88,7 +90,7 @@ mod protocol {
 /// 셸의 화면 키보드 레이어 이름 (shell/src/osk.rs, agent/src/atspi.rs의 KEYBOARD_WINDOW)
 pub const KEYBOARD_NAMESPACE: &str = "bunt-osk";
 /// bunt_osk_v1의 판
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// evdev 키 코드 + 8 (xkb 키 코드)의 범위 (agent.rs와 같다)
 const KEYCODES: std::ops::RangeInclusive<u32> = 8..=255;
 /// 손가락이나 포인터가 이보다 덜 움직였으면 누르기다. 더 움직였으면 끌기나 스크롤이다 (touch.rs의 SLOP과 같은 값)
@@ -628,12 +630,21 @@ impl Dispatch<BuntOskV1, ()> for BuntState {
                     state.osk.watchers.push(resource.clone());
                 }
             }
+            bunt_osk_v1::Request::ShowCandidates { shown } => {
+                state.candidates.shown_by(resource, shown != 0);
+            }
+            bunt_osk_v1::Request::SelectCandidate { serial, index } => {
+                if !state.on_screen_candidate(serial, index) {
+                    tracing::debug!("on-screen keyboard: dropped a candidate that is gone");
+                }
+            }
             bunt_osk_v1::Request::Destroy => {}
         }
     }
 
     fn destroyed(state: &mut Self, _client: ClientId, resource: &BuntOskV1, _data: &()) {
         state.osk.watchers.retain(|watcher| watcher != resource);
+        state.candidates.forget(resource);
     }
 }
 
@@ -746,7 +757,17 @@ impl BuntState {
         Ok(())
     }
 
-    /// 사람이 화면 키보드로 키나 단축 줄 단추를 눌렀다. 실제 키보드의 키처럼 적는다. 셸 표면(모든 앱 패널의 검색 칸)에
+    /// 셸의 후보 줄에서 고른 후보를 입력기에 보낸다. 입력기가 그 글을 앱에 넣는다. 후보가 그사이 바뀌었거나 화면이 잠겼으면
+    /// 거짓이다 (candidates.rs)
+    fn on_screen_candidate(&mut self, serial: u32, index: u32) -> bool {
+        if self.session_lock.is_locked() || !self.candidates.select(serial, index) {
+            return false;
+        }
+        self.note_on_screen_typing();
+        true
+    }
+
+    /// 사람이 화면 키보드로 키나 단축 줄 단추를 눌렀거나 후보를 골랐다. 실제 키보드의 키처럼 적는다. 셸 표면(모든 앱 패널의 검색 칸)에
     /// 친 것은 앱에 친 글이 아니다
     fn note_on_screen_typing(&mut self) {
         let to_app = self
@@ -774,7 +795,9 @@ impl BuntState {
     /// 바뀌었거나 사람이 칸을 눌렀으면 셸에 알린다. 잠긴 동안에는 끈 것으로 알린다. 잠금 화면의 암호 칸에 셸의 키보드를 띄우지
     /// 않는다
     pub fn publish_text_input(&mut self) {
-        let active = !self.session_lock.is_locked() && self.text_input_active();
+        let locked = self.session_lock.is_locked();
+        self.candidates.publish(locked);
+        let active = !locked && self.text_input_active();
         if active != self.osk.published {
             self.osk.published = active;
             tracing::debug!("text input {}", if active { "on" } else { "off" });
