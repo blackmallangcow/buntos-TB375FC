@@ -64,8 +64,27 @@
   /* 유리 가장자리: 안쪽 밝은 선과 바깥 얇은 선 */
   --glass-highlight: rgba(255, 255, 255, 0.6);
   --glass-outline: rgba(0, 0, 0, 0.12);
-  /* 유리 위의 모듈(제어 센터 칸, 칩) */
+  /* 유리 위의 모듈(분류 칩) */
   --glass-fill: rgba(255, 255, 255, 0.45);
+
+  /* 제어 센터의 항목 (macOS 26). 큰 판 없이 배경화면이나 창 위에 하나씩 뜨므로 밝게에서도 어두운 유리에 흰 글자다.
+   * 바탕은 뒤에 흰 창이 비쳐도 흰 글자가 4.5:1을 넘게 진하다. 켜면 동그라미가 하얘지고 기호에 색이 든다: 파랑,
+   * 방해 금지 남색, 깨어 있기 주황. 흰 바탕 위의 기호라 시스템 색보다 진하다 */
+  --control-glass: rgba(72, 74, 92, 0.78);
+  --control-glass-hover: rgba(84, 86, 106, 0.82);
+  --control-edge: rgba(255, 255, 255, 0.3);
+  --control-fg: #ffffff;
+  --control-fill: rgba(255, 255, 255, 0.18);
+  --control-track: rgba(255, 255, 255, 0.28);
+  --control-on: #ffffff;
+  --control-on-blue: rgb(0, 112, 224);
+  --control-on-indigo: rgb(94, 92, 230);
+  --control-on-orange: rgb(201, 52, 0);
+  /* 제어 항목 편집의 갤러리에 보이는 항목과 −, + 동그라미 */
+  --control-chip: rgb(93, 96, 112);
+  --control-remove-bg: rgb(233, 233, 238);
+  --control-remove-fg: rgb(28, 28, 30);
+  --control-add-bg: rgb(31, 143, 61);
 
   /* 메뉴 막대와 배경화면 위 글자: 밝게·어둡게와 상관없이 흰 글씨에 그림자 (macOS와 같다).
    * 앞의 창이 화면을 채우면 메뉴 막대 바탕이 검정이 된다 */
@@ -111,7 +130,6 @@
   --text-body: 13px;
   --text-callout: 12px;
   --text-footnote: 11px;
-  --text-caption: 10px;
 
   /* 움직임 */
   --duration-fast: 120ms;
@@ -169,6 +187,10 @@
   --glass-highlight: rgba(255, 255, 255, 0.14);
   --glass-outline: rgba(0, 0, 0, 0.5);
   --glass-fill: rgba(255, 255, 255, 0.1);
+  --control-glass: rgba(44, 44, 52, 0.78);
+  --control-glass-hover: rgba(62, 62, 72, 0.82);
+  --control-edge: rgba(255, 255, 255, 0.16);
+  --control-chip: rgb(91, 91, 102);
 
   --shadow-menu: 0 10px 28px rgba(0, 0, 0, 0.45);
   --shadow-panel: 0 20px 60px rgba(0, 0, 0, 0.55);

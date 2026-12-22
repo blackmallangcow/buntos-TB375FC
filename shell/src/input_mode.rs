@@ -538,7 +538,7 @@ mod tests {
         extra_row: gtk::Button,
         slider_icon: gtk::Button,
         scale: gtk::Scale,
-        cc_button: gtk::Button,
+        cc_edit: gtk::Button,
         card: gtk::Box,
         expand: gtk::Button,
         close: gtk::Button,
@@ -615,15 +615,15 @@ mod tests {
             scale.set_hexpand(true);
             slider.append(&slider_icon);
             slider.append(&scale);
-            let cc_button = gtk::Button::builder()
-                .label("Bluetooth")
-                .css_classes(["cc-button"])
+            let cc_edit = gtk::Button::builder()
+                .label("제어 항목 편집")
+                .css_classes(["cc-edit"])
                 .build();
             for widget in [
                 title.upcast_ref::<gtk::Widget>(),
                 extra_row.upcast_ref(),
                 slider.upcast_ref(),
-                cc_button.upcast_ref(),
+                cc_edit.upcast_ref(),
             ] {
                 extra.append(widget);
             }
@@ -767,7 +767,7 @@ mod tests {
                 extra_row,
                 slider_icon,
                 scale,
-                cc_button,
+                cc_edit,
                 card,
                 expand,
                 close,
@@ -822,7 +822,7 @@ mod tests {
         /// 높이만 44px이어야 하는 것(줄, 막대, 칸)
         fn rows(&self) -> Vec<(&'static str, gtk::Widget)> {
             vec![
-                ("control center row", self.cc_button.clone().upcast()),
+                ("control center edit button", self.cc_edit.clone().upcast()),
                 ("clear notifications", self.clear.clone().upcast()),
                 ("search field", self.search.clone().upcast()),
                 ("category chip", self.chip.clone().upcast()),

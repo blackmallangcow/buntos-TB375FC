@@ -18,7 +18,14 @@ mod compositor;
 mod config;
 // 단축 메뉴: 메뉴를 연 누르기의 떼기로 항목을 누르지 않는다(macOS)
 mod context_menu;
+// 내장 화면의 밝기와 자동 밝기
+mod backlight;
+// 제어 센터: 항목의 목록(controls), 놓은 자리(control_layout), 모양(control_tile), 편집 화면(control_editor)
 mod control_center;
+mod control_editor;
+mod control_layout;
+mod control_tile;
+mod controls;
 mod dbus;
 // 데스크탑 폴더의 파일과 폴더(배경화면 위 층)
 mod desktop;
@@ -47,6 +54,8 @@ mod recording;
 mod screenshot;
 mod sound;
 mod status_items;
+// 깨어 있기의 상태와 메뉴 막대의 잔 아이콘
+mod stay_awake;
 mod switcher;
 mod toplevels;
 mod volume_hud;
@@ -74,7 +83,7 @@ use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 use crate::{
     bluetooth::Bluetooth, config::Config, control_center::Services, input_source::InputSources,
     launcher::Launcher, network::Network, notifications::Notifications, power::Power, sound::Sound,
-    toplevels::Toplevels,
+    stay_awake::StayAwake, toplevels::Toplevels,
 };
 
 const APP_ID: &str = "org.buntos.Shell";
@@ -131,6 +140,7 @@ fn main() -> glib::ExitCode {
             bluetooth: Bluetooth::start(),
             power: Power::start(),
             sound: Sound::start(),
+            stay_awake: StayAwake::start(),
         };
         // 배터리가 20, 10, 5 %로 내려가면 알린다
         crate::power::watch_low_battery(&services.power, &tr);
@@ -171,6 +181,7 @@ fn main() -> glib::ExitCode {
             screenshot::share_options(&settings);
             minimized::share_effect(&settings);
         }
+        add_control_actions(app, &screenshot_toolbar, &launcher);
         // 음량 키의 표시
         let volume_hud = volume_hud::VolumeHud::start(app, &tr, &services.sound);
         compositor::follow_shortcuts(
@@ -200,6 +211,23 @@ fn main() -> glib::ExitCode {
         follow_color_scheme(windows);
     });
     app.run()
+}
+
+/// 제어 센터의 단추가 부르는 동작 (controls.rs). 화면 잠금과 잠자기는 로고 메뉴의 것을 쓴다(session.rs)
+fn add_control_actions(app: &gtk::Application, toolbar: &screenshot::Toolbar, launcher: &Launcher) {
+    let shots = toolbar.clone();
+    let screenshot = gio::ActionEntry::builder("screenshot")
+        .activate(move |_, _, _| shots.open_for(false))
+        .build();
+    let recordings = toolbar.clone();
+    let recording = gio::ActionEntry::builder("screen-recording")
+        .activate(move |_, _, _| recordings.open_for(true))
+        .build();
+    let launcher = launcher.clone();
+    let clipboard = gio::ActionEntry::builder("clipboard-history")
+        .activate(move |_, _, _| launcher.show_clipboard())
+        .build();
+    app.add_action_entries([screenshot, recording, clipboard]);
 }
 
 fn load_style() {

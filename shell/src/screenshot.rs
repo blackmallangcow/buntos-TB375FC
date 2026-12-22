@@ -66,6 +66,8 @@ const MODES: [(&str, &str, &str); 5] = [
 ];
 /// 캡처 방식의 수 (MODES의 앞부분). 그 뒤의 화면 기록 방식과는 구분선으로 나눈다
 const CAPTURE_MODES: usize = 3;
+/// 고른 적이 없을 때의 방식: 선택 부분 캡처 (MODES의 차례)
+const DEFAULT_MODE: usize = 2;
 /// 옵션 메뉴의 저장 위치 (설정 값, 이름). macOS의 차례다
 const LOCATIONS: [(&str, &str); 4] = [
     ("desktop", "screenshot-location-desktop"),
@@ -390,22 +392,35 @@ impl Toolbar {
 
     /// ⇧⌘5: 열려 있으면 닫고, 아니면 마지막으로 고른 방식으로 연다
     pub fn toggle(&self) {
-        let inner = &self.0;
-        if inner.window.is_visible() {
-            inner.window.set_visible(false);
-            return;
+        if self.0.window.is_visible() {
+            self.0.window.set_visible(false);
+        } else {
+            self.open(self.last_mode().unwrap_or(DEFAULT_MODE));
         }
-        let mode = inner
-            .settings
-            .as_ref()
-            .map(|settings| settings.string(MODE_KEY).to_string())
-            .unwrap_or_default();
-        let index = MODES
-            .iter()
-            .position(|(name, _, _)| *name == mode)
-            .unwrap_or(2);
-        inner.modes[index].set_active(true);
-        inner.window.present();
+    }
+
+    /// 캡처(제어 센터의 스크린샷)나 화면 기록(화면 기록)으로 연다. 마지막으로 고른 방식이 그 종류면 그 방식이다
+    pub fn open_for(&self, recording: bool) {
+        let first = if recording {
+            CAPTURE_MODES
+        } else {
+            DEFAULT_MODE
+        };
+        let last = self
+            .last_mode()
+            .filter(|index| (*index >= CAPTURE_MODES) == recording);
+        self.open(last.unwrap_or(first));
+    }
+
+    /// 마지막으로 고른 방식 (MODES의 차례)
+    fn last_mode(&self) -> Option<usize> {
+        let mode = self.0.settings.as_ref()?.string(MODE_KEY);
+        MODES.iter().position(|(name, _, _)| *name == mode)
+    }
+
+    fn open(&self, mode: usize) {
+        self.0.modes[mode].set_active(true);
+        self.0.window.present();
     }
 
     /// 막대에서 고른 찍기 방식 (MODES의 설정 값)
@@ -415,7 +430,7 @@ impl Toolbar {
             .modes
             .iter()
             .position(|button| button.is_active())
-            .unwrap_or(2);
+            .unwrap_or(DEFAULT_MODE);
         MODES[index].0
     }
 
