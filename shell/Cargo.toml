@@ -18,6 +18,8 @@ bunt-face-glyph = { path = "../face/glyph" }
 bunt-i18n = { path = "../i18n" }
 # 화면 키보드 (bunt-osk 창). 로그인·잠금 화면과 같은 키보드를 쓴다
 bunt-keyboard = { path = "../keyboard" }
+# 하루 한 번 업데이트 확인: 시스템 설정의 소프트웨어 업데이트와 같은 PackageKit 연결
+bunt-packagekit = { path = "../packagekit" }
 # 사운드 메뉴와 알림 소리: wpctl·pw-dump·pw-cli 출력 읽기, 채널 음량(균형), 사운드 테마 (시스템 설정과 같이 쓴다)
 bunt-sound = { path = "../sound" }
 gdk4-wayland = { version = "0.11", features = ["wayland_crate"] }

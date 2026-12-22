@@ -385,3 +385,19 @@ face-hud-dark = Too Dark
 auth-face-scanning = Checking your face…
 auth-face-match = Verified
 auth-face-no-match = Your face wasn’t recognized. Enter your password.
+
+## Notification of the daily update check (shell/src/updates.rs). Clicking it opens Software Update in System Settings
+updates-title = Updates are available
+updates-kernel = Kernel #{ $build }
+updates-packages = { $count ->
+    [one] 1 app or system component
+   *[other] { $count } apps and system components
+}
+updates-packages-security = { $count ->
+    [one] 1 app or system component (security fix)
+   *[other] { $count } apps and system components ({ $security ->
+        [one] 1 security fix
+       *[other] { $security } security fixes
+    })
+}
+updates-separator = { ", " }

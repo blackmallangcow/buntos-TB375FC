@@ -91,31 +91,30 @@ fn bar_window(
         start.append(&appmenu::build(tr, toplevels));
     }
     // 오른쪽 항목은 macOS와 같은 순서다: ... 배터리, Wi-Fi, 제어 센터, 시계
-    let end = gtk::Box::builder().spacing(2).build();
     // 화면 기록 중에만 보이는 기록 중단 단추는 맨 왼쪽에 둔다 (macOS)
-    end.append(&recording::stop_button(tr));
+    let mut items: Vec<gtk::Widget> = vec![recording::stop_button(tr).upcast()];
     if monitor.is_none() {
         // AI가 제어하는 동안과 사람이 멈춘 동안만 보이는 AI 표시. 누르면 사람만 누르는 AI 제어 창을 연다
-        end.append(&agent_control::indicator(app, tr));
+        items.push(agent_control::indicator(app, tr).upcast());
         // 얼굴 확인 서비스가 카메라를 켠 동안만 보이는 초록 카메라 표시. 개인정보 표시라 숨길 수 없다
-        end.append(&crate::face::indicator(app, tr));
+        items.push(crate::face::indicator(app, tr).upcast());
         // 앱이 넣는 항목은 시스템 항목 왼쪽에 둔다
-        end.append(&status_items::build());
+        items.push(status_items::build().upcast());
     }
-    end.append(&stay_awake::extra(tr, &services.stay_awake));
-    end.append(&control_center::focus_extra(tr));
-    end.append(&input_source::extra(tr, input_sources));
-    end.append(&bluetooth::extra(tr, &services.bluetooth));
-    end.append(&sound::extra(tr, &services.sound));
-    end.append(&power::extra(tr, &services.power));
-    end.append(&network::extra(tr, &services.network));
-    end.append(&control_center::extra(app, tr, services));
-    end.append(&clock(tr, notifications));
-    HoverSwitch::attach(&end);
+    items.extend([
+        stay_awake::extra(tr, &services.stay_awake).upcast(),
+        control_center::focus_extra(tr).upcast(),
+        input_source::extra(tr, input_sources).upcast(),
+        bluetooth::extra(tr, &services.bluetooth).upcast(),
+        sound::extra(tr, &services.sound).upcast(),
+        power::extra(tr, &services.power).upcast(),
+        network::extra(tr, &services.network).upcast(),
+        control_center::extra(app, tr, services).upcast(),
+        clock(tr, notifications).upcast(),
+    ]);
 
-    let bar = gtk::CenterBox::builder().css_classes(["bar"]).build();
-    bar.set_start_widget(Some(&start));
-    bar.set_end_widget(Some(&end));
+    let bar = bar_row(&start, &items);
+    HoverSwitch::attach(&bar, items);
     if let Some(toplevels) = toplevels {
         let bar = bar.clone();
         toplevels.subscribe(move |toplevels| {
@@ -135,6 +134,19 @@ fn bar_window(
         follow_background(&settings, &bar);
     }
     window
+}
+
+/// 막대의 한 줄: 왼쪽 메뉴, 늘어나는 빈칸, 오른쪽 항목. 오른쪽 항목은 상자로 묶지 않고 막대에 바로 넣는다. 묶으면
+/// 항목이 나타나거나 사라질 때(깨어 있기의 잔, 방해 금지의 달) 상자의 자리가 먼저 바뀌고 상자 안의 단추 자리가 나중에
+/// 바뀐다. GTK는 그때마다 열린 메뉴를 다시 놓으므로, 제어 센터가 한 칸 옆으로 튀었다가 돌아왔다
+fn bar_row(start: &gtk::Box, items: &[gtk::Widget]) -> gtk::Box {
+    let bar = gtk::Box::builder().spacing(2).css_classes(["bar"]).build();
+    bar.append(start);
+    bar.append(&gtk::Box::builder().hexpand(true).build());
+    for item in items {
+        bar.append(item);
+    }
+    bar
 }
 
 const COMPOSITOR_NAME: &str = "org.buntos.Compositor";
@@ -307,8 +319,8 @@ impl SecondaryBars {
 }
 
 /// 메뉴 막대 배경 보기를 켜면 흐린 유리 바탕에 화면 모드의 글씨색을 쓴다 (macOS 26과 같다)
-fn follow_background(settings: &gio::Settings, bar: &gtk::CenterBox) {
-    let apply = |settings: &gio::Settings, bar: &gtk::CenterBox| {
+fn follow_background(settings: &gio::Settings, bar: &gtk::Box) {
+    let apply = |settings: &gio::Settings, bar: &gtk::Box| {
         if settings.boolean(BACKGROUND_KEY) {
             bar.add_css_class("background");
         } else {
@@ -361,7 +373,8 @@ fn logo_menu_model(tr: &Translations, log_out: &str) -> (gio::Menu, gio::Menu) {
 /// 그 상태로 넘긴다. 포인터를 옮기자마자 누르면(에이전트의 누르기) 그 누르기가 방금 연 메뉴를 닫으므로,
 /// REOPEN_WITHIN 안에 닫히고 포인터가 아직 그 항목 위에 있으면 다시 연다
 struct HoverSwitch {
-    area: gtk::Box,
+    /// 서로 넘기는 항목들. 메뉴 단추이거나 메뉴 단추가 든 상자다
+    items: Vec<gtk::Widget>,
     /// 움직임으로 넘겨 연 항목과 그때
     switched: RefCell<Option<(gtk::MenuButton, Instant)>>,
     /// hover 상태를 지켜보는 단추와 닫힘을 지켜보는 팝오버
@@ -372,35 +385,45 @@ struct HoverSwitch {
 }
 
 impl HoverSwitch {
-    fn attach(area: &gtk::Box) {
+    /// `bar`는 `items`가 든 막대다. 막대가 사는 동안 넘기기도 함께 산다
+    fn attach(bar: &gtk::Box, items: Vec<gtk::Widget>) {
         let switch = Rc::new(HoverSwitch {
-            area: area.clone(),
+            items,
             switched: RefCell::default(),
             buttons: RefCell::default(),
             popovers: RefCell::default(),
             pending: RefCell::default(),
         });
-        // 앱이 넣는 항목은 나중에 붙으므로 포인터가 막대에 들어올 때마다 새 단추를 찾는다. 메뉴를 열려면 먼저
-        // 막대에 들어와 누르므로 열린 메뉴의 단추와 그 이웃은 이미 지켜보고 있다
+        // 앱이 넣는 항목은 나중에 붙으므로 포인터가 항목에 들어올 때마다 새 단추를 찾는다. 메뉴를 열려면 먼저
+        // 항목에 들어와 누르므로 열린 메뉴의 단추와 그 이웃은 이미 지켜보고 있다
         switch.follow_buttons();
-        let motion = gtk::EventControllerMotion::new();
-        let entered = Rc::downgrade(&switch);
-        motion.connect_enter(move |_, _, _| {
-            if let Some(switch) = entered.upgrade() {
-                switch.follow_buttons();
-            }
-        });
-        area.add_controller(motion);
-        // 단추의 처리기가 약한 참조만 드므로 상자가 사는 동안 함께 산다
-        area.connect_destroy(move |_| {
+        for item in &switch.items {
+            let motion = gtk::EventControllerMotion::new();
+            let entered = Rc::downgrade(&switch);
+            motion.connect_enter(move |_, _, _| {
+                if let Some(switch) = entered.upgrade() {
+                    switch.follow_buttons();
+                }
+            });
+            item.add_controller(motion);
+        }
+        // 단추의 처리기가 약한 참조만 드므로 막대가 사는 동안 함께 산다
+        bar.connect_destroy(move |_| {
             let _ = &switch;
         });
     }
 
-    /// 막대 안의 메뉴 단추마다 hover 상태가 켜지는 것을 듣는다 (이미 듣는 단추는 건너뛴다)
+    /// 메뉴가 열린 항목의 단추
+    fn open_button(&self) -> Option<gtk::MenuButton> {
+        self.items.iter().find_map(open_menu_button)
+    }
+
+    /// 항목의 메뉴 단추마다 hover 상태가 켜지는 것을 듣는다 (이미 듣는 단추는 건너뛴다)
     fn follow_buttons(self: &Rc<Self>) {
         let mut found = Vec::new();
-        menu_buttons(self.area.upcast_ref(), &mut found);
+        for item in &self.items {
+            menu_buttons(item, &mut found);
+        }
         let mut buttons = self.buttons.borrow_mut();
         buttons.retain(|known| known.upgrade().is_some());
         for button in found {
@@ -426,7 +449,7 @@ impl HoverSwitch {
 
     /// 포인터가 그 단추 위로 왔다. 다른 단추의 메뉴가 열려 있으면 이 단추의 메뉴로 바꾼다
     fn hovered(self: &Rc<Self>, hovered: &gtk::MenuButton) {
-        let Some(open) = open_menu_button(self.area.upcast_ref()) else {
+        let Some(open) = self.open_button() else {
             return;
         };
         if open == *hovered {
@@ -448,7 +471,7 @@ impl HoverSwitch {
         let Some(target) = self.pending.take() else {
             return;
         };
-        let Some(open) = open_menu_button(self.area.upcast_ref()) else {
+        let Some(open) = self.open_button() else {
             return;
         };
         if open == target || !target.state_flags().contains(gtk::StateFlags::PRELIGHT) {
@@ -488,7 +511,7 @@ impl HoverSwitch {
                 glib::idle_add_local_once(move || {
                     // 그사이 사람이 다른 메뉴를 열었으면 그대로 둔다
                     let over = button.state_flags().contains(gtk::StateFlags::PRELIGHT);
-                    if over && open_menu_button(switch.area.upcast_ref()).is_none() {
+                    if over && switch.open_button().is_none() {
                         button.popup();
                     }
                 });
@@ -894,29 +917,100 @@ mod tests {
         }
     }
 
+    /// GTK는 처음 초기화한 스레드에서만 쓸 수 있으므로 GTK를 쓰는 시험은 따로 띄운 프로세스에서 돈다. 띄운 쪽에는 그
+    /// 프로세스가 적은 것을, 그 프로세스 안에서는 None을 돌려준다. 한 화면에 창이 함께 뜨면 서로 크기와 hover 상태를
+    /// 바꾸므로 한 번에 하나만 띄운다
+    fn in_own_process(test: &str) -> Option<String> {
+        const INSIDE: &str = "BUNT_SHELL_TEST_MENUBAR_PROCESS";
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        if std::env::var_os(INSIDE).is_some() {
+            return None;
+        }
+        let _turn = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 출력은 파이프가 아니라 파일로 받는다 (input_mode의 시험과 같은 까닭)
+        let log =
+            std::env::temp_dir().join(format!("bunt-shell-{test}-{}.log", std::process::id()));
+        let file = std::fs::File::create(&log).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("menubar::tests::{test}"), "--nocapture"])
+            .env(INSIDE, "1")
+            .env("GSK_RENDERER", "cairo")
+            .env("WAYLAND_DEBUG", "client")
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .status()
+            .unwrap();
+        let output = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(&log);
+        assert!(status.success(), "{output}");
+        Some(output)
+    }
+
+    /// 메뉴가 열린 채 그 왼쪽 항목이 나타나고 사라져도(깨어 있기의 잔) 메뉴는 제자리에 있다. 전에는 틀린 자리로 한 번
+    /// 옮겼다가 되돌려 제어 센터가 옆으로 튀었다. Wayland 화면이 없으면 건너뛴다
+    #[test]
+    fn an_open_menu_stays_when_an_item_appears() {
+        const TOGGLED: &str = "the item appears";
+        if let Some(output) = in_own_process("an_open_menu_stays_when_an_item_appears") {
+            // 시험 창의 크기가 늦게 정해지면 메뉴가 제자리로 한 번 옮겨질 수는 있다. 다른 자리를 거치면 안 된다
+            let (_, after) = output.split_once(TOGGLED).unwrap_or_default();
+            let mut places: Vec<&str> = after
+                .lines()
+                .filter_map(|line| line.split_once("set_anchor_rect"))
+                .map(|(_, place)| place)
+                .collect();
+            places.dedup();
+            assert!(places.len() <= 1, "the menu moved through {places:?}");
+            return;
+        }
+        if gtk::init().is_err() {
+            eprintln!("no display: skipping the menu position test");
+            return;
+        }
+        let popover = gtk::Popover::builder()
+            .child(&gtk::Label::new(Some("menu")))
+            .autohide(false)
+            .build();
+        let button = gtk::MenuButton::builder()
+            .label("open")
+            .popover(&popover)
+            .build();
+        let extra = gtk::Button::builder().label("extra").visible(false).build();
+        let clock = gtk::Label::new(Some("clock"));
+        let start = gtk::Box::builder().build();
+        start.append(&gtk::Label::new(Some("app")));
+        let items = [
+            extra.clone().upcast(),
+            button.clone().upcast(),
+            clock.upcast(),
+        ];
+        let window = gtk::Window::builder().default_width(600).build();
+        window.set_child(Some(&bar_row(&start, &items)));
+        window.present();
+        // 창이 크기를 받기 전에 메뉴를 열면 GTK가 메뉴의 자리를 기다리며 멈춘다
+        assert!(wait(&|| button.width() > 0), "the window did not open");
+        button.popup();
+        assert!(wait(&|| popover.is_mapped()), "the menu did not open");
+        settle();
+
+        eprintln!("{TOGGLED}");
+        for visible in [true, false] {
+            extra.set_visible(visible);
+            // 바뀐 배치는 다음 프레임에 나온다
+            let shown = Instant::now();
+            wait(&|| shown.elapsed() > Duration::from_millis(100));
+            assert_eq!(extra.is_mapped(), visible);
+        }
+        window.destroy();
+    }
+
     /// 메뉴가 열린 채 포인터가 항목 여럿을 한꺼번에 지나가도 메뉴는 하나만 뜬다. 전에는 지나간 항목의 메뉴가 떠 있는
-    /// 채로 다음 메뉴를 띄워 GTK가 누르기를 가로챈 채 남았다(popups.rs). GTK는 처음 초기화한 스레드에서만 쓸 수
-    /// 있어 따로 띄운 프로세스에서 돈다. 화면이 없으면 건너뛴다
+    /// 채로 다음 메뉴를 띄워 GTK가 누르기를 가로챈 채 남았다(popups.rs). 화면이 없으면 건너뛴다
     #[test]
     fn sweeping_over_several_items_opens_one_menu() {
-        const INSIDE: &str = "BUNT_SHELL_TEST_HOVER_PROCESS";
-        const TEST: &str = "menubar::tests::sweeping_over_several_items_opens_one_menu";
-        if std::env::var_os(INSIDE).is_none() {
-            // 출력은 파이프가 아니라 파일로 받는다 (input_mode의 시험과 같은 까닭)
-            let log = std::env::temp_dir()
-                .join(format!("bunt-shell-hover-test-{}.log", std::process::id()));
-            let file = std::fs::File::create(&log).unwrap();
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", TEST, "--nocapture"])
-                .env(INSIDE, "1")
-                .env("GSK_RENDERER", "cairo")
-                .stdout(file.try_clone().unwrap())
-                .stderr(file)
-                .status()
-                .unwrap();
-            let output = std::fs::read_to_string(&log).unwrap_or_default();
-            let _ = std::fs::remove_file(&log);
-            assert!(status.success(), "{output}");
+        if in_own_process("sweeping_over_several_items_opens_one_menu").is_some() {
             return;
         }
         if gtk::init().is_err() {
@@ -943,7 +1037,8 @@ mod tests {
                 (button, popover)
             })
             .collect();
-        HoverSwitch::attach(&area);
+        let items = menus.iter().map(|(button, _)| button.clone().upcast());
+        HoverSwitch::attach(&area, items.collect());
         // 뜬 차례와, 한꺼번에 떠 있던 메뉴의 가장 큰 수
         let shown = Rc::new(RefCell::new(Vec::new()));
         let most = Rc::new(std::cell::Cell::new(0));
@@ -962,7 +1057,8 @@ mod tests {
         }
         window.present();
         let (first, second, third) = (&menus[0], &menus[1], &menus[2]);
-        assert!(wait(&|| first.0.is_mapped()), "the window did not open");
+        // 창이 크기를 받기 전에 메뉴를 열면 GTK가 메뉴의 자리를 기다리며 멈춘다
+        assert!(wait(&|| first.0.width() > 0), "the window did not open");
         let hover = gtk::StateFlags::PRELIGHT;
 
         first.0.popup();

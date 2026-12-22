@@ -1,0 +1,222 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 시스템 설정 › 소프트웨어 업데이트가 pkexec로 부르는 도우미. 받기와 설치는 PackageKit이 하고, 여기서는 root만 볼 수
+# 있는 것을 읽고 되돌리기를 한다. 되돌리기는 이미 있는 두 도구에 맡긴다: 루트는 apt-guard의 스냅숏, 커널은 buntos-bootimg가
+# 떠 둔 이전 부트 이미지다. 동작마다 polkit 동작이 다르다(org.buntos.update.policy): status는 묻지 않고, 나머지는 관리자
+# 인증을 묻는다.
+#
+#   status                   되돌릴 수 있는 시점과 다시 시동해야 하는지를 "<이름> <값…>" 줄로 낸다. 아무것도 바꾸지 않는다
+#   rollback <스냅숏>        다음 부팅부터 루트를 그 스냅숏으로 돌린다(apt-guard rollback)
+#   previous-kernel <빌드>   이전 커널을 다음 부팅의 커널로 굽는다. 지금 것은 이전 커널로 남는다. 빌드는 화면이 보여 준
+#                            번호이고, 그 사이 이전 커널이 바뀌었으면 하지 않는다
+#
+# status의 줄:
+#   snapshots yes|no             스냅숏을 쓰는 루트(btrfs 서브볼륨)인가
+#   home apart|inside            /home이 루트 밖에 따로 붙었나. inside면 되돌릴 때 사용자 파일도 그때로 돌아간다
+#   min-free-gb <수>             이보다 루트 여유가 적으면 스냅숏을 못 만들어 apt가 멈춘다(apt-guard.conf)
+#   rollback pending             되돌린 뒤 아직 다시 시동하지 않았다. 지금 루트에 하는 일은 다음 부팅에 사라진다
+#   restart yes                  도는 프로그램이 업데이트로 바뀐 옛 파일을 쓰고 있다
+#   boot-kernel <판>             다음 부팅의 커널(이미 구운 새 커널이면 켜져 있는 것과 다르다)
+#   previous-kernel <판>         previous-kernel로 돌아갈 수 있는 커널
+#   recovery-key <키>            켤 때 누르고 있으면 복구 메뉴가 뜨는 키(board.conf). 적은 보드에서만 있다
+#   snapshot <이름> [keep|previous|none]   되돌릴 시점(옛것부터). 뒤는 그때 커널이 어떻게 되는지: 그대로, 이전 커널로 함께
+#                                바뀜, 맞는 커널이 없어 되돌릴 수 없음. 부트 이미지를 루트 밖에 두는 보드에서만 있다
+#
+# 끝 코드: 0 했다, 1 실패(까닭은 stderr의 마지막 줄), 2 사용법, 3 다른 설치가 도는 중, 4 이미 되돌려 다시 시동을 기다린다,
+# 5 그 커널이 이제 없다. pkexec의 126(취소)·127(권한 없음)과 겹치지 않는다
+set -uo pipefail
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+
+# 시험(tests/unit/update-control-test.sh)이 바꾼다. pkexec는 환경을 비우므로 기기에서는 늘 기본값이다
+ROOT=${BUNTOS_APT_GUARD_ROOT:-/}
+GUARD=${BUNTOS_UPDATE_GUARD:-/usr/libexec/buntos/apt-guard}
+GUARD_CONF=${BUNTOS_APT_GUARD_CONF:-/etc/buntos/apt-guard.conf}
+GUARD_CONF_D=${BUNTOS_APT_GUARD_CONF_D:-/etc/buntos/apt-guard.conf.d}
+BOOTIMG=${BUNTOS_UPDATE_BOOTIMG:-/usr/sbin/buntos-bootimg}
+BOARD_CONF=${BUNTOS_UPDATE_BOARD_CONF:-/usr/lib/buntos/board.conf}
+BOOT_DIR=${BUNTOS_BOOTIMG_DIR:-/var/lib/buntos/boot}
+MODULES=${BUNTOS_BOOTIMG_MODULES:-/usr/lib/modules}
+RUNNING=${BUNTOS_BOOTIMG_RELEASE:-$(uname -r)}
+DPKG_LOCK=${BUNTOS_UPDATE_DPKG_LOCK:-/var/lib/dpkg/lock-frontend}
+PROC=${BUNTOS_UPDATE_PROC:-/proc}
+# status가 맨 위 서브볼륨을 붙이는 곳. 이 프로세스만의 마운트 이름공간이라 밖에서는 보이지 않는다
+TOP=/mnt
+
+die() {
+	echo "update-control: $*" >&2
+	exit 1
+}
+
+usage() {
+	echo "usage: update-control status | rollback <snapshot> | previous-kernel <build>" >&2
+	exit 2
+}
+
+# 루트가 btrfs 서브볼륨이면 dev와 sub를 채운다 (apt-guard의 root_parse와 같다). 예: /dev/sdc83[/buntos-full] btrfs
+root_parse() {
+	local src fstype
+	read -r src fstype < <(findmnt -nro SOURCE,FSTYPE "$ROOT")
+	[[ ${fstype:-} == btrfs && $src == *'[/'*']' ]] || return 1
+	dev=${src%%\[*}
+	sub=${src#*\[/}
+	sub=${sub%\]}
+}
+
+# apt-guard rollback은 지금 루트의 이름을 <이름>.before-rollback-<시각>으로 바꾸고, 붙은 루트는 다시 시동할 때까지 그것이다
+rollback_pending() {
+	local dev sub
+	root_parse && [[ $sub == *.before-rollback-* ]]
+}
+
+# boot.info 꼴 파일의 값. 여러 번 나오면 마지막 것 (buntos-bootimg의 info와 같다)
+info() {
+	sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
+}
+
+boot_time() {
+	awk '$1 == "btime" { print $2 }' "$PROC/stat"
+}
+
+# 다음 부팅의 커널. 보드의 buntos-bootimg는 부트 파티션에 구운 것을 cur.info에 적는다. 이번에 켠 뒤에 적은 것이면 그것이고,
+# 그 전에 적은 것이면 지금 켜져 있는 커널이 부트 파티션의 것이다(복구 메뉴에서 맞바꿨으면 cur.info가 맞지 않는다)
+boot_kernel() {
+	local written
+	written=$(stat -c %Y "$BOOT_DIR/cur.info" 2>/dev/null) || written=0
+	if [ "$written" -gt "$(boot_time)" ]; then
+		info "$BOOT_DIR/cur.info" release
+	else
+		echo "$RUNNING"
+	fi
+}
+
+# 되돌아갈 이전 커널. 떠 둔 이미지와 그 모듈이 있어야 한다
+previous_kernel() {
+	local rel
+	[ -s "$BOOT_DIR/prev.img" ] || return 1
+	rel=$(info "$BOOT_DIR/prev.info" release)
+	[ -n "$rel" ] && [ -s "$MODULES/$rel/modules.dep" ] && echo "$rel"
+}
+
+# 시스템 서비스(시스템 계정으로 도는 것)나 세션의 뼈대가 지워진 실행 파일이나 라이브러리를 물고 있나. dpkg는 새 파일을
+# 옛 파일 위로 옮기므로 옛 판을 쓰던 프로세스의 maps에는 "(deleted)"가 붙는다. 앱(그 밖의 사용자 프로세스)은 닫았다 열면
+# 되므로 보지 않는다
+restart_needed() {
+	local dir uid comm
+	# Debian 커널을 쓰는 보드는 새 커널이 /boot에 온다
+	[ -e /run/reboot-required ] && return 0
+	[ -n "$(find /boot -maxdepth 1 -name 'vmlinuz-*' -newerct "@$(boot_time)" -print -quit 2>/dev/null)" ] && return 0
+	while read -r dir; do
+		dir=${dir%/maps}
+		uid=$(stat -c %u "$dir" 2>/dev/null) || continue
+		[ "$uid" -lt 1000 ] && return 0
+		read -r comm 2>/dev/null <"$dir/comm" || continue
+		case "$comm" in bunt-comp | bunt-shell | buntd-agent) return 0 ;; esac
+	done < <(grep -lE ' r-xp .* /(usr|opt)/.* \(deleted\)$' "$PROC"/[0-9]*/maps 2>/dev/null)
+	return 1
+}
+
+# 스냅숏($1)으로 돌리면 커널이 어떻게 되나. 보드의 buntos-bootimg fit-root와 같은 규칙이다(bsp/README.md)
+kernel_after() {
+	if [ -s "$1/usr/lib/modules/$boot/modules.dep" ]; then
+		echo keep
+	elif [ -n "$previous" ] && [ -s "$1/usr/lib/modules/$previous/modules.dep" ]; then
+		echo previous
+	else
+		echo none
+	fi
+}
+
+min_free_gb() (
+	GUARD_MIN_FREE_GB=3
+	for conf in "$GUARD_CONF" "$GUARD_CONF_D"/*.conf; do
+		# shellcheck source=/dev/null
+		[ -r "$conf" ] && . "$conf"
+	done
+	echo "$GUARD_MIN_FREE_GB"
+)
+
+cmd_status() {
+	local dev sub boot='' previous='' key name
+	if [ -x "$BOOTIMG" ]; then
+		boot=$(boot_kernel)
+		previous=$(previous_kernel)
+		echo "boot-kernel $boot"
+		[ -z "$previous" ] || [ "$previous" = "$boot" ] || echo "previous-kernel $previous"
+	fi
+	key=$(info "$BOARD_CONF" recovery-key)
+	[ -z "$key" ] || echo "recovery-key $key"
+	restart_needed && echo "restart yes"
+	if ! root_parse || [ ! -x "$GUARD" ]; then
+		echo "snapshots no"
+		return 0
+	fi
+	echo "snapshots yes"
+	echo "min-free-gb $(min_free_gb)"
+	if findmnt -n --mountpoint "${ROOT%/}/home" >/dev/null 2>&1; then
+		echo "home apart"
+	else
+		echo "home inside"
+	fi
+	rollback_pending && echo "rollback pending"
+	mount -o ro,subvolid=5 "$dev" "$TOP" || die "cannot mount the top-level subvolume"
+	for name in "$TOP"/snapshots/apt-*; do
+		[ -d "$name" ] || continue
+		echo "snapshot ${name##*/}${boot:+ $(kernel_after "$name")}"
+	done
+}
+
+# 다른 설치가 도는 동안 루트나 부트 이미지를 바꾸지 않는다. apt와 dpkg가 쓰는 잠금을 끝날 때까지 쥔다. 그 잠금은
+# flock(2)이 아니라 fcntl이다
+lock_packages() {
+	exec 9<>"$DPKG_LOCK" || die "cannot open $DPKG_LOCK"
+	flock --fcntl --nonblock 9 || exit 3
+}
+
+cmd_rollback() {
+	[[ $1 =~ ^apt-[0-9]{8}-[0-9]{6}$ ]] || usage
+	lock_packages
+	! rollback_pending || exit 4
+	"$GUARD" rollback "$1" || exit 1
+}
+
+cmd_previous_kernel() {
+	local rel meta
+	[[ $1 =~ ^[1-9][0-9]{0,8}$ ]] || usage
+	[ -x "$BOOTIMG" ] || die "this board keeps no previous kernel"
+	lock_packages
+	! rollback_pending || exit 4
+	rel=$(previous_kernel) && [ "${rel##*-}" = "$1" ] || exit 5
+	# install은 boot.info 꼴을 받는다. prev.info에는 크기만 없다
+	meta=$(mktemp) || die "cannot create a temporary file"
+	# shellcheck disable=SC2064 # 지금 이름으로 지운다
+	trap "rm -f '$meta'" EXIT
+	{
+		cat "$BOOT_DIR/prev.info"
+		echo "size=$(stat -c %s "$BOOT_DIR/prev.img")"
+	} >"$meta"
+	"$BOOTIMG" install "$BOOT_DIR/prev.img" "$meta" || exit 1
+}
+
+case "${1:-}" in
+status)
+	[ $# = 1 ] || usage
+	# 맨 위 서브볼륨을 붙이는 것을 밖에서 보지 못하게 한다. 이 프로세스가 끝나면 저절로 떨어지므로, 도중에 끊겨도 남지
+	# 않고 도는 apt-guard의 붙이기와 섞이지도 않는다
+	if [ -z "${UPDATE_CONTROL_UNSHARED:-}" ]; then
+		UPDATE_CONTROL_UNSHARED=1 exec unshare --mount -- "$0" status
+	fi
+	cmd_status
+	;;
+rollback)
+	[ $# = 2 ] || usage
+	cmd_rollback "$2"
+	;;
+previous-kernel)
+	[ $# = 2 ] || usage
+	cmd_previous_kernel "$2"
+	;;
+*) usage ;;
+esac

@@ -18,6 +18,9 @@ buntos-desktop /usr/bin/bunt-lock
 buntos-desktop /usr/libexec/buntos/buntd-setup
 buntos-desktop /usr/libexec/buntos/greeter-session
 buntos-desktop /usr/libexec/buntos/first-run
+# 시스템 설정 › 소프트웨어 업데이트의 되돌리기 도우미와 그 polkit 동작
+buntos-desktop /usr/libexec/buntos/update-control
+buntos-desktop /usr/share/polkit-1/actions/org.buntos.update.policy
 buntos-desktop /etc/buntos/greeter.toml
 buntos-desktop /usr/lib/systemd/system/buntd-setup.service
 buntos-desktop /usr/lib/systemd/system/buntos-account.service
