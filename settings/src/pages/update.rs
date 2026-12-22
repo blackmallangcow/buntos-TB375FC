@@ -960,8 +960,11 @@ impl UpdatePage {
                 } else {
                     "update-kernel-title"
                 });
-                let hint = tr.get("update-kernel-description");
-                self.sheet(&title, Some(&hint), "update-confirm")
+                let hint = state
+                    .system
+                    .as_ref()
+                    .and_then(|system| text::recovery(tr, "update-kernel-description", system));
+                self.sheet(&title, hint.as_deref(), "update-confirm")
             }
             None => self.sheet(&removals_title, None, "update-confirm"),
         };
@@ -1080,9 +1083,8 @@ impl UpdatePage {
             None => sheet.confirm.set_sensitive(false),
         }
         sheet.content.append(&note);
-        // 복구 화면은 부트 이미지를 따로 두는 기기에만 있다
-        if system.boot_kernel.is_some() {
-            let hint = sheet_text(&tr.get("update-recovery-note"));
+        if let Some(hint) = text::recovery(tr, "update-recovery-note", system) {
+            let hint = sheet_text(&hint);
             hint.add_css_class("update-sheet-hint");
             sheet.content.append(&hint);
         }

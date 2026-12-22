@@ -52,6 +52,13 @@ pub fn reason(tr: &Translations, id: &str, reason: String) -> String {
     tr.get_with(id, &args)
 }
 
+/// 복구 화면을 안내하는 문장. 여는 키를 모르는 기기에서는 None이다
+pub fn recovery(tr: &Translations, id: &str, system: &System) -> Option<String> {
+    let mut args = FluentArgs::new();
+    args.set("key", system.recovery_key?.name());
+    Some(tr.get_with(id, &args))
+}
+
 /// 도는 일의 제목
 pub fn job_title(job: &Job) -> &'static str {
     match job.task {
@@ -280,6 +287,7 @@ mod tests {
     use bunt_packagekit::{Cancel, Progress};
 
     use super::*;
+    use crate::updates::RecoveryKey;
 
     fn korean() -> Translations {
         Translations::from_source(
@@ -302,6 +310,23 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn recovery_is_opened_with_the_key_of_the_device() {
+        let tr = korean();
+        let mut system = System::default();
+        assert_eq!(recovery(&tr, "update-recovery-note", &system), None);
+        for (key, name) in [
+            (RecoveryKey::VolumeDown, "음량 아래 키"),
+            (RecoveryKey::VolumeUp, "음량 위 키"),
+        ] {
+            system.recovery_key = Some(key);
+            for id in ["update-recovery-note", "update-kernel-description"] {
+                let text = recovery(&tr, id, &system).unwrap();
+                assert!(text.contains(&format!(" {name}를 ")), "{text}");
+            }
+        }
     }
 
     #[test]

@@ -48,7 +48,12 @@ update-kernel-change = #{ $from } → #{ $to }
 # 仅在包含内核或有内容会被移除时询问
 update-kernel-title = 内核也会一起更换
 update-kernel-only-title = 内核将会更换
-update-kernel-description = 如果重新启动后无法开机，请关闭电源，按住音量减键开机，然后选择“이전 커널로 켜기”（使用以前的内核启动）。
+# $key 是设备提供的、用于打开恢复画面的按键
+update-kernel-description =
+    如果重新启动后无法开机，请关闭电源，按住{ $key ->
+        [volume-up] 音量加
+       *[volume-down] 音量减
+    }键开机，然后选择“이전 커널로 켜기”（使用以前的内核启动）。
 update-without-kernel = 不更新内核
 update-removals = 更新会移除 { $count } 个
 update-confirm = 更新
@@ -77,7 +82,11 @@ update-kernel-only = 仅内核
 update-rollback-note = 此后安装的应用和更改的系统设置将会丢失。你的文件和账户保持不变。
 update-rollback-note-home = 此后安装的应用和更改的系统设置将会丢失，你的文件和账户也会恢复到当时的状态。
 update-rollback-note-kernel = 应用和系统设置保持不变。
-update-recovery-note = 如果无法打开“系统设置”，请按住音量减键开机，在恢复画面中也可以恢复。
+update-recovery-note =
+    如果无法打开“系统设置”，请按住{ $key ->
+        [volume-up] 音量加
+       *[volume-down] 音量减
+    }键开机，在恢复画面中也可以恢复。
 update-rollback-confirm = 恢复
 
 # 重新启动

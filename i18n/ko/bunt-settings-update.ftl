@@ -48,7 +48,12 @@ update-kernel-change = #{ $from } → #{ $to }
 # 커널이 들어 있거나 지울 것이 있을 때만 묻는다
 update-kernel-title = 커널도 함께 바뀝니다
 update-kernel-only-title = 커널이 바뀝니다
-update-kernel-description = 다시 시작했는데 켜지지 않으면, 전원을 끈 뒤 음량 아래 키를 누른 채 켜고 “이전 커널로 켜기”를 고르십시오.
+# $key는 기기가 알려 준, 복구 화면을 여는 키다
+update-kernel-description =
+    다시 시작했는데 켜지지 않으면, 전원을 끈 뒤 { $key ->
+        [volume-up] 음량 위
+       *[volume-down] 음량 아래
+    } 키를 누른 채 켜고 “이전 커널로 켜기”를 고르십시오.
 update-without-kernel = 커널 빼고 업데이트
 update-removals = 업데이트하면 { $count }개가 지워집니다
 update-confirm = 업데이트
@@ -77,7 +82,11 @@ update-kernel-only = 커널만
 update-rollback-note = 그 뒤에 설치한 앱과 바꾼 시스템 설정은 사라집니다. 내 파일과 계정은 그대로입니다.
 update-rollback-note-home = 그 뒤에 설치한 앱과 바꾼 시스템 설정은 사라지고, 내 파일과 계정도 그때로 돌아갑니다.
 update-rollback-note-kernel = 앱과 시스템 설정은 그대로입니다.
-update-recovery-note = 설정을 열 수 없을 때는 음량 아래 키를 누른 채 켜면 복구 화면에서도 되돌릴 수 있습니다.
+update-recovery-note =
+    설정을 열 수 없을 때는 { $key ->
+        [volume-up] 음량 위
+       *[volume-down] 음량 아래
+    } 키를 누른 채 켜면 복구 화면에서도 되돌릴 수 있습니다.
 update-rollback-confirm = 되돌리기
 
 # 다시 시작

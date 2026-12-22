@@ -20,6 +20,7 @@
 #   restart yes                  도는 프로그램이 업데이트로 바뀐 옛 파일을 쓰고 있다
 #   boot-kernel <판>             다음 부팅의 커널(이미 구운 새 커널이면 켜져 있는 것과 다르다)
 #   previous-kernel <판>         previous-kernel로 돌아갈 수 있는 커널
+#   recovery-key <키>            켤 때 누르고 있으면 복구 메뉴가 뜨는 키(board.conf). 적은 보드에서만 있다
 #   snapshot <이름> [keep|previous|none]   되돌릴 시점(옛것부터). 뒤는 그때 커널이 어떻게 되는지: 그대로, 이전 커널로 함께
 #                                바뀜, 맞는 커널이 없어 되돌릴 수 없음. 부트 이미지를 루트 밖에 두는 보드에서만 있다
 #
@@ -35,6 +36,7 @@ GUARD=${BUNTOS_UPDATE_GUARD:-/usr/libexec/buntos/apt-guard}
 GUARD_CONF=${BUNTOS_APT_GUARD_CONF:-/etc/buntos/apt-guard.conf}
 GUARD_CONF_D=${BUNTOS_APT_GUARD_CONF_D:-/etc/buntos/apt-guard.conf.d}
 BOOTIMG=${BUNTOS_UPDATE_BOOTIMG:-/usr/sbin/buntos-bootimg}
+BOARD_CONF=${BUNTOS_UPDATE_BOARD_CONF:-/usr/lib/buntos/board.conf}
 BOOT_DIR=${BUNTOS_BOOTIMG_DIR:-/var/lib/buntos/boot}
 MODULES=${BUNTOS_BOOTIMG_MODULES:-/usr/lib/modules}
 RUNNING=${BUNTOS_BOOTIMG_RELEASE:-$(uname -r)}
@@ -78,8 +80,8 @@ boot_time() {
 	awk '$1 == "btime" { print $2 }' "$PROC/stat"
 }
 
-# 다음 부팅의 커널. buntos-bootimg는 boot_b에 구운 것을 cur.info에 적는다. 이번에 켠 뒤에 적은 것이면 그것이고, 그 전에
-# 적은 것이면 지금 켜져 있는 커널이 boot_b의 것이다(복구 메뉴에서 맞바꿨으면 cur.info가 맞지 않는다)
+# 다음 부팅의 커널. 보드의 buntos-bootimg는 부트 파티션에 구운 것을 cur.info에 적는다. 이번에 켠 뒤에 적은 것이면 그것이고,
+# 그 전에 적은 것이면 지금 켜져 있는 커널이 부트 파티션의 것이다(복구 메뉴에서 맞바꿨으면 cur.info가 맞지 않는다)
 boot_kernel() {
 	local written
 	written=$(stat -c %Y "$BOOT_DIR/cur.info" 2>/dev/null) || written=0
@@ -116,7 +118,7 @@ restart_needed() {
 	return 1
 }
 
-# 스냅숏($1)으로 돌리면 커널이 어떻게 되나. buntos-bootimg fit-root의 규칙과 같다
+# 스냅숏($1)으로 돌리면 커널이 어떻게 되나. 보드의 buntos-bootimg fit-root와 같은 규칙이다(bsp/README.md)
 kernel_after() {
 	if [ -s "$1/usr/lib/modules/$boot/modules.dep" ]; then
 		echo keep
@@ -137,13 +139,15 @@ min_free_gb() (
 )
 
 cmd_status() {
-	local dev sub boot='' previous='' name
+	local dev sub boot='' previous='' key name
 	if [ -x "$BOOTIMG" ]; then
 		boot=$(boot_kernel)
 		previous=$(previous_kernel)
 		echo "boot-kernel $boot"
 		[ -z "$previous" ] || [ "$previous" = "$boot" ] || echo "previous-kernel $previous"
 	fi
+	key=$(info "$BOARD_CONF" recovery-key)
+	[ -z "$key" ] || echo "recovery-key $key"
 	restart_needed && echo "restart yes"
 	if ! root_parse || [ ! -x "$GUARD" ]; then
 		echo "snapshots no"

@@ -57,7 +57,12 @@ update-kernel-change = #{ $from } → #{ $to }
 # Asked only when there is a kernel or something is removed
 update-kernel-title = This also changes the kernel
 update-kernel-only-title = This changes the kernel
-update-kernel-description = If the device doesn’t start after restarting, turn off the power, turn it on while holding the volume down key, and choose “이전 커널로 켜기” (start with the previous kernel).
+# $key is the key that opens the recovery screen, as told by the device
+update-kernel-description =
+    If the device doesn’t start after restarting, turn off the power, turn it on while holding the { $key ->
+        [volume-up] volume up
+       *[volume-down] volume down
+    } key, and choose “이전 커널로 켜기” (start with the previous kernel).
 update-without-kernel = Update Without Kernel
 update-removals = { $count ->
     [one] Updating removes 1 item
@@ -98,7 +103,11 @@ update-kernel-only = Kernel Only
 update-rollback-note = Apps installed and system settings changed since then will be lost. Your files and accounts stay as they are.
 update-rollback-note-home = Apps installed and system settings changed since then will be lost. Your files and accounts also go back to that time.
 update-rollback-note-kernel = Apps and system settings stay as they are.
-update-recovery-note = If you can’t open Settings, turn on the power while holding the volume down key to roll back from the recovery screen.
+update-recovery-note =
+    If you can’t open Settings, turn on the power while holding the { $key ->
+        [volume-up] volume up
+       *[volume-down] volume down
+    } key to roll back from the recovery screen.
 update-rollback-confirm = Roll Back
 
 # Restart

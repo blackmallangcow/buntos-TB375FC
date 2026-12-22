@@ -72,6 +72,34 @@ pub struct System {
     pub boot_kernel: Option<KernelRelease>,
     /// 바꿀 수 있는 이전 커널
     pub previous_kernel: Option<KernelRelease>,
+    /// 켤 때 누르고 있으면 복구 화면이 뜨는 키. 보드가 알려 준 기기에서만 있다
+    pub recovery_key: Option<RecoveryKey>,
+}
+
+/// 복구 화면을 여는 키 (bsp/README.md의 board.conf)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryKey {
+    VolumeDown,
+    VolumeUp,
+}
+
+impl RecoveryKey {
+    /// 모르는 이름이면 None. 틀린 키를 알려 주느니 말하지 않는다
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "volume-down" => Some(Self::VolumeDown),
+            "volume-up" => Some(Self::VolumeUp),
+            _ => None,
+        }
+    }
+
+    /// 문구가 고르는 이름 (Fluent의 $key)
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::VolumeDown => "volume-down",
+            Self::VolumeUp => "volume-up",
+        }
+    }
 }
 
 impl System {
@@ -92,6 +120,7 @@ impl System {
                 (Some("previous-kernel"), Some(release)) => {
                     system.previous_kernel = KernelRelease::parse(release);
                 }
+                (Some("recovery-key"), Some(key)) => system.recovery_key = RecoveryKey::parse(key),
                 (Some("snapshot"), Some(name)) => system.points.push(Point {
                     name: name.to_owned(),
                     kernel: match words.next() {
@@ -395,9 +424,21 @@ mod tests {
         let system = System::parse("snapshots yes\nhome inside\nsnapshot apt-20261211-192144\n");
         assert_eq!(system.points[0].kernel, KernelAfter::Keep);
         assert_eq!(system.boot_kernel, None);
+        assert_eq!(system.recovery_key, None);
         let running = KernelRelease::parse("7.2.12-2-amd64");
         assert_eq!(system.pending_kernel(running.as_ref()), None);
         assert_eq!(System::parse("snapshots no\n"), System::default());
+    }
+
+    #[test]
+    fn the_board_says_which_key_opens_recovery() {
+        let key = |text| System::parse(text).recovery_key;
+        assert_eq!(
+            key("recovery-key volume-down\n"),
+            Some(RecoveryKey::VolumeDown)
+        );
+        assert_eq!(key("recovery-key volume-up\n"), Some(RecoveryKey::VolumeUp));
+        assert_eq!(key("recovery-key home\n"), None);
     }
 
     #[test]

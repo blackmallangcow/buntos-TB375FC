@@ -16,6 +16,7 @@ control=$here/../../settings/data/root/usr/libexec/buntos/update-control
 guard=$here/../../image/mkosi.extra/usr/libexec/buntos/apt-guard
 accounts=$here/../../image/mkosi.extra/usr/lib/buntos/accounts.sh
 bootimg=$here/../../bsp/lenovo-tb375fc/mkosi.extra/usr/sbin/buntos-bootimg
+board=$here/../../bsp/lenovo-tb375fc/mkosi.extra/usr/lib/buntos/board.conf
 [[ $(id -u) == 0 ]] || { echo "루트 권한이 필요하다(루프 장치와 mount)" >&2; exit 1; }
 for t in mkfs.btrfs btrfs losetup findmnt unshare python3 dash flock; do
 	command -v "$t" >/dev/null || { echo "$t이 없다" >&2; exit 1; }
@@ -65,6 +66,7 @@ control() {
 	out=$(env BUNTOS_APT_GUARD_ROOT="$r" BUNTOS_APT_GUARD_CONF="$w/etc/apt-guard.conf" BUNTOS_APT_GUARD_CONF_D="$w/etc/conf.d" \
 		BUNTOS_APT_GUARD_RUN="$w/run" BUNTOS_APT_GUARD_STATE="$w/state" BUNTOS_APT_GUARD_LOG="$w/log" \
 		BUNTOS_APT_GUARD_ACCOUNTS="$accounts" BUNTOS_UPDATE_GUARD="$guard" BUNTOS_UPDATE_BOOTIMG="$w/bin/buntos-bootimg" \
+		BUNTOS_UPDATE_BOARD_CONF="$board" \
 		BUNTOS_UPDATE_DPKG_LOCK="$w/lock" BUNTOS_UPDATE_PROC="$proc" BUNTOS_BOOTIMG_CMDLINE="$w/cmdline" \
 		BUNTOS_BOOTIMG_DIR="$r/var/lib/buntos/boot" BUNTOS_BOOTIMG_MODULES="$r/usr/lib/modules" BUNTOS_BOOTIMG_BOOT="$boot" \
 		BUNTOS_BOOTIMG_RELEASE="$running" bash "$control" "$@" 2>"$w/err") || rc=$?
@@ -149,6 +151,7 @@ control status
 check "스냅숏을 옛것부터 그때의 커널과 함께 낸다" \
 	'[[ $rc == 0 && -z $err ]] && has "snapshots yes" && [[ $(grep ^snapshot\  <<<"$out") == "snapshot $OLD previous"$'"'\n'"'"snapshot $NEW keep" ]]'
 check "다음 부팅의 커널과 이전 커널" 'has "boot-kernel $K386" && has "previous-kernel $K384"'
+check "보드가 적은 복구 메뉴의 키" 'has "recovery-key volume-down"'
 check "설정의 여유 공간과 루트 안의 /home" 'has "min-free-gb 2" && has "home inside"'
 check "다시 시동할 까닭도 되돌린 흔적도 없다" '! grep -q "^restart\|^rollback" <<<"$out"'
 check "맨 위 서브볼륨을 붙인 채 두지 않는다" '! grep -q " /mnt " /proc/mounts && ! grep -q "subvolid=5," /proc/mounts'
@@ -255,9 +258,10 @@ control status
 check "btrfs 서브볼륨이 아닌 루트에서는 스냅숏이 없다고만 한다" '[[ $rc == 0 ]] && has "snapshots no" && ! grep -q ^snapshot\  <<<"$out"'
 fresh $K386
 rm "$w/bin/buntos-bootimg"
+board=$w/none
 control status
-check "부트 이미지를 두지 않는 보드에서는 커널 이야기를 하지 않는다" \
-	'[[ $rc == 0 ]] && ! grep -q kernel <<<"$out" && has "snapshot $OLD" && has "snapshot $NEW"'
+check "부트 이미지도 board.conf도 없는 보드에서는 커널과 복구 메뉴 이야기를 하지 않는다" \
+	'[[ $rc == 0 && -z $err ]] && ! grep -q "kernel\|recovery" <<<"$out" && has "snapshot $OLD" && has "snapshot $NEW"'
 control previous-kernel 384
 check "그런 보드에서 커널을 바꾸라면 실패한다" '[[ $rc == 1 ]]'
 for args in "" "status x" "rollback $OLD x" "restore"; do
