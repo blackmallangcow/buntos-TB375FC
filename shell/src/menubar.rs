@@ -26,7 +26,7 @@ use crate::{
     input_source::{self, InputSources},
     interface_settings, layer_window, menu_names, network, notification_center,
     notifications::Notifications,
-    popups, power, recording, session, shell_settings, sound, status_items,
+    popups, power, recording, session, shell_settings, sound, status_items, stay_awake,
     toplevels::Toplevels,
 };
 
@@ -102,13 +102,14 @@ fn bar_window(
         // 앱이 넣는 항목은 시스템 항목 왼쪽에 둔다
         end.append(&status_items::build());
     }
+    end.append(&stay_awake::extra(tr, &services.stay_awake));
     end.append(&control_center::focus_extra(tr));
     end.append(&input_source::extra(tr, input_sources));
     end.append(&bluetooth::extra(tr, &services.bluetooth));
     end.append(&sound::extra(tr, &services.sound));
     end.append(&power::extra(tr, &services.power));
     end.append(&network::extra(tr, &services.network));
-    end.append(&control_center::extra(tr, services));
+    end.append(&control_center::extra(app, tr, services));
     end.append(&clock(tr, notifications));
     HoverSwitch::attach(&end);
 

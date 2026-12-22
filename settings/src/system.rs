@@ -3,7 +3,7 @@
 
 //! 시스템 정보 읽기와 시스템 서비스(systemd의 hostnamed, timedated) 요청
 
-use std::{io, path::PathBuf};
+use std::{io, os::unix::fs::MetadataExt, path::PathBuf, time::SystemTime};
 
 use gtk4::{gio, glib, prelude::*};
 
@@ -27,6 +27,7 @@ pub const TIMEDATE: SystemService = SystemService {
 };
 
 impl SystemService {
+    /// 관리자 권한이 필요하면 polkit이 셸의 인증 창으로 물어보게 한다. 이 표시가 없으면 묻지 않고 거절한다
     pub async fn call(
         &self,
         method: &str,
@@ -40,8 +41,9 @@ impl SystemService {
             method,
             Some(args),
             None,
-            gio::DBusCallFlags::NONE,
-            -1,
+            gio::DBusCallFlags::ALLOW_INTERACTIVE_AUTHORIZATION,
+            // 사람이 인증 창에 암호를 치는 동안 끊지 않는다 (기본은 25초)
+            i32::MAX,
         )
         .await
     }
@@ -65,6 +67,30 @@ impl SystemService {
             glib::Error::new(gio::IOErrorEnum::InvalidData, "unexpected D-Bus reply")
         })
     }
+}
+
+/// 관리자 인증 창에서 취소했거나 암호를 끝내 맞히지 못했는지. 본인이 아는 일이므로 오류로 알리지 않는다
+pub fn authentication_dismissed(err: &glib::Error) -> bool {
+    err.matches(gio::DBusError::AccessDenied)
+}
+
+/// systemd-timesyncd가 시간을 맞출 때마다 손대는 파일. 서비스가 멈추면 디렉터리째 없어진다
+const TIME_SYNCED: &str = "/run/systemd/timesync/synchronized";
+
+/// 시간 서버와 마지막으로 맞춘 기록. 서비스를 다시 띄우면 새 파일이라, 시계가 뒤로 가도 앞의 기록과 구별된다
+#[derive(PartialEq, Eq)]
+pub struct TimeSync {
+    inode: u64,
+    pub time: SystemTime,
+}
+
+/// 시간 서버와 맞춘 적이 없거나 서비스가 멈춰 있으면 None이다
+pub fn time_sync_stamp() -> Option<TimeSync> {
+    let file = std::fs::metadata(TIME_SYNCED).ok()?;
+    Some(TimeSync {
+        inode: file.ino(),
+        time: file.modified().ok()?,
+    })
 }
 
 /// os-release 형식(KEY=값, 값은 따옴표로 감쌀 수 있음)에서 값을 찾는다.

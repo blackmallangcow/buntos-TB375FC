@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 buntOS contributors
 SPDX-License-Identifier: GPL-3.0-or-later
 
 bunt-shell 설정. 시스템 설정의 "메뉴 막대", "데스크탑 및 Dock", "모든 앱", "키보드", "배터리", "알림", "사운드"
-페이지가 바꾸고 셸이 바로 따른다.
+페이지가 바꾸고 셸이 바로 따른다. 제어 센터의 항목(control-center-layout)은 셸의 제어 항목 편집이 바꾼다.
 배경화면은 공용 키(org.gnome.desktop.background picture-uri),
 방해 금지는 org.gnome.desktop.notifications show-banners를 쓴다.
 -->
@@ -37,6 +37,11 @@ bunt-shell 설정. 시스템 설정의 "메뉴 막대", "데스크탑 및 Dock",
     <key name="show-status-items" type="b">
       <default>true</default>
       <summary>앱이 넣는 메뉴 막대 항목(StatusNotifierItem) 보기</summary>
+    </key>
+    <key name="control-center-layout" type="as">
+      <default>['wifi:medium', 'focus:medium', 'bluetooth:medium', 'stay-awake:medium', 'dark-mode:small', 'low-power:small', 'screenshot:small', 'lock-screen:small', 'display:wide', 'sound:wide']</default>
+      <summary>제어 센터에 놓은 항목과 크기</summary>
+      <description>"이름:크기"를 보이는 차례로 적는다. 이름은 셸의 제어 항목 목록(shell/src/controls.rs)에 있고, 크기는 small, medium, large, wide(디스플레이와 사운드의 막대)다. 이 컴퓨터에 장치가 없는 항목은 적혀 있어도 보이지 않는다</description>
     </key>
     <key name="menu-bar-autohide" type="s">
       <choices>

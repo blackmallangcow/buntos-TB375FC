@@ -153,13 +153,32 @@ cc-wired = Ethernet
 cc-unavailable = Unavailable
 cc-focus = Do Not Disturb
 cc-dark-mode = Dark Mode
+cc-auto-brightness = Automatic Brightness
 cc-low-power = Low Power Mode
 cc-stay-awake = Stay Awake
-cc-stay-awake-on = On · Never turns off or sleeps by itself. The power button only turns off the screen; work keeps running
-cc-stay-awake-off = Off · Screen off and sleep follow the Battery settings
 cc-display = Display
 cc-brightness = Brightness
-cc-edit = Menu Bar Settings…
+cc-screenshot = Screenshot
+cc-screen-recording = Screen Recording
+cc-calculator = Calculator
+# The menu of a control: its sizes, remove
+cc-size-small = Small
+cc-size-medium = Medium
+cc-size-large = Large
+cc-remove = Remove
+# The Edit Controls screen. The Display, Sound, Do Not Disturb, Screenshot and Lock Screen groups share the names of the controls
+cc-edit = Edit Controls
+cc-all = All Controls
+cc-group-connections = Connections
+cc-group-battery = Battery
+cc-group-apps = Apps
+cc-search = Search
+cc-search-label = Search controls
+cc-no-results = No Matching Controls
+cc-done = Done
+# Names of the + and − buttons, read by screen readers and agents
+cc-add-item = Add { $name }
+cc-remove-item = Remove { $name }
 
 ## Administrator authentication (polkit agent). The title is the requesting app's name, or auth-title
 auth-title = Authentication Required

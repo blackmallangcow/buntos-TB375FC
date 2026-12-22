@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-FileCopyrightText: 2026 buntOS contributors -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- 깨어 있기: 비스듬한 알약 (반은 채우고 반은 테두리) -->
+<!-- 깨어 있기 켬: 김이 나는 가득 찬 잔 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-  <g transform="rotate(-45 8 8)">
-    <path fill="#000" d="M8 4.5H5.25a3.5 3.5 0 0 0 0 7H8Z"/>
-    <path fill="#000" d="M8 4.5h2.75a3.5 3.5 0 0 1 0 7H8v-1.5h2.75a2 2 0 0 0 0-4H8Z"/>
-  </g>
+  <path fill="#000" fill-rule="evenodd" d="M2.5 6.5H11V10.8A3.2 3.2 0 0 1 7.8 14H5.7A3.2 3.2 0 0 1 2.5 10.8ZM11 7.2H12.2A2.3 2.3 0 0 1 12.2 11.8H10.8V10.6H12.2A1.1 1.1 0 0 0 12.2 8.4H11Z"/>
+  <path fill="#000" d="M4.6 5.2C3.5 3.9 5.4 3.1 4.5 1.9L5.5 1.2C7 3 4.9 3.7 5.7 4.6ZM7.6 5.2C6.5 3.9 8.4 3.1 7.5 1.9L8.5 1.2C10 3 7.9 3.7 8.7 4.6Z"/>
 </svg>
