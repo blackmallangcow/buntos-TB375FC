@@ -34,6 +34,9 @@ buntos-desktop /usr/share/backgrounds/buntos/*.png
 buntos-desktop /usr/share/sounds/buntos/index.theme
 buntos-desktop /usr/share/sounds/buntos/stereo/*.wav
 buntos-desktop /usr/share/icons/hicolor/scalable/apps/*.svg
+# fcitx5의 부품: 화면 키보드가 떠 있는 동안 후보를 키보드 윗줄로 보낸다(ime)
+buntos-desktop /usr/lib/*-linux-gnu/fcitx5/libbuntosk.so
+buntos-desktop /usr/share/fcitx5/addon/buntosk.conf
 - /etc/greetd/config.toml
 
 # AI 에이전트: 데몬, CLI, 사용자 유닛, 접근 정책 도우미와 그 polkit 동작
