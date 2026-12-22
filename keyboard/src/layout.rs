@@ -85,6 +85,10 @@ pub enum Action {
     Turn(Page),
     /// 단축 줄의 명령
     Command(Command),
+    /// 천지인 키의 획 (cheonjiin.rs)
+    Cheonjiin(crate::cheonjiin::Stroke),
+    /// 떠 있는 천지인 자판과 전체 키보드를 오간다
+    Float,
     /// 단축 줄의 콘솔 키 (Esc, Tab, 방향키)
     Key(Special),
     /// 다음 글자 하나에 Ctrl을 건다
@@ -139,6 +143,8 @@ pub enum Name {
     Down,
     Up,
     Right,
+    Cheonjiin,
+    FullKeyboard,
 }
 
 impl Name {
@@ -164,6 +170,8 @@ impl Name {
             Name::Down => "keyboard-down",
             Name::Up => "keyboard-up",
             Name::Right => "keyboard-right",
+            Name::Cheonjiin => "keyboard-cheonjiin",
+            Name::FullKeyboard => "keyboard-full",
         }
     }
 }
@@ -439,8 +447,9 @@ fn shift_key(shift: Shift) -> Slot {
 /// 단축 줄: 왼쪽 끝에 오려두기, 복사하기, 붙여넣기, `console`이면 오른쪽 끝에 콘솔 앱의 키(esc, tab, ctrl, 방향키).
 /// 콘솔 키는 xkb 자판에서만 둔다: 조합하는 입력기에서는 오른쪽을 후보 자리로 비운다(fcitx.rs의 console_keys_of).
 /// 내놓지 않는 단추와 나머지 자리는 빈 칸이다. 빈 칸은 눌러도 아무 일이 없다(키 줄과 다르다. view.rs). `ctrl`이면
-/// ctrl 키가 켜져 밝다
-pub fn bar(commands: Commands, console: bool, ctrl: bool) -> Vec<Slot> {
+/// ctrl 키가 켜져 밝다. `cheonjiin`이 있으면(한글일 때) 붙여넣기 옆에 떠 있는 천지인 자판을 켜고 끄는 「천지인」
+/// 단추를 두고, 켜져 있으면(`Some(true)`) 밝다
+pub fn bar(commands: Commands, console: bool, ctrl: bool, cheonjiin: Option<bool>) -> Vec<Slot> {
     let button = |offered, command, icon, name| {
         if offered {
             function(Action::Command(command), Face::Icon(icon), name, BAR_BUTTON)
@@ -468,14 +477,106 @@ pub fn bar(commands: Commands, console: bool, ctrl: bool) -> Vec<Slot> {
     } else {
         Vec::new()
     };
+    let toggle = cheonjiin.map(|on| {
+        let mut toggle = function(
+            Action::Float,
+            Face::Text("천지인".into(), None),
+            Name::Cheonjiin,
+            2 * BAR_BUTTON,
+        );
+        if let Slot::Key(key) = &mut toggle {
+            key.on = on;
+        }
+        toggle
+    });
+    let used = (3 + console.len() as u8) * BAR_BUTTON + toggle.as_ref().map_or(0, Slot::width);
     let mut slots = vec![
         button(commands.cut, Command::Cut, Icon::Cut, Name::Cut),
         button(commands.copy, Command::Copy, Icon::Copy, Name::Copy),
         button(commands.paste, Command::Paste, Icon::Paste, Name::Paste),
-        Slot::Gap(COLUMNS - (3 + console.len() as u8) * BAR_BUTTON),
     ];
+    slots.extend(toggle);
+    slots.push(Slot::Gap(COLUMNS - used));
     slots.extend(console);
     slots
+}
+
+/// 떠 있는 천지인 자판의 네 줄. 줄마다 12+12+12+10칸. 셋째 줄 끝은 입력 소스가 둘 이상이면 지구본(한/영), 아니면
+/// 전체 키보드로 돌아가는 키다. 숫자 쪽(.?123)과 라틴 글자는 전체 키보드로 보이고, 그 단축 줄의 「천지인」으로 끈다.
+/// `dots`는 들고 있는 홀로 선 ㆍ의 수다(1이면 ㆍ 키가 밝고, 2면 ‥으로 보인다)
+pub fn cheonjiin_rows(dots: u8, globe: bool) -> [Vec<Slot>; 4] {
+    use crate::cheonjiin::{CONSONANTS, Stroke};
+    let stroke = |stroke, label: &str, on| {
+        Slot::Key(Key {
+            action: Action::Cheonjiin(stroke),
+            face: Face::Text(label.into(), None),
+            name: None,
+            function: false,
+            on,
+            width: 12,
+        })
+    };
+    let consonant = |index: u8| {
+        stroke(
+            Stroke::Consonant(index),
+            CONSONANTS[usize::from(index)].0,
+            false,
+        )
+    };
+    let narrow = |slot: Slot| match slot {
+        Slot::Key(mut key) => {
+            key.width = 10;
+            Slot::Key(key)
+        }
+        gap => gap,
+    };
+    let dot = match dots {
+        0 => stroke(Stroke::Dot, "ㆍ", false),
+        1 => stroke(Stroke::Dot, "ㆍ", true),
+        _ => stroke(Stroke::Dot, "‥", true),
+    };
+    [
+        vec![
+            stroke(Stroke::I, "ㅣ", false),
+            dot,
+            stroke(Stroke::Eu, "ㅡ", false),
+            narrow(delete()),
+        ],
+        vec![consonant(0), consonant(1), consonant(2), narrow(enter())],
+        vec![
+            consonant(3),
+            consonant(4),
+            consonant(5),
+            if globe {
+                function(
+                    Action::NextSource,
+                    Face::Icon(Icon::Globe),
+                    Name::NextKeyboard,
+                    10,
+                )
+            } else {
+                function(
+                    Action::Float,
+                    Face::Text("⌨".into(), None),
+                    Name::FullKeyboard,
+                    10,
+                )
+            },
+        ],
+        vec![
+            turn(Page::Numbers, ".?123", Name::Numbers, 12),
+            consonant(6),
+            Slot::Key(Key {
+                action: Action::Space,
+                face: Face::Blank,
+                name: Some(Name::Space),
+                function: false,
+                on: false,
+                width: 12,
+            }),
+            function(Action::Hide, Face::Icon(Icon::Hide), Name::Hide, 10),
+        ],
+    ]
 }
 
 /// 그 쪽의 네 줄. `globe`는 입력 소스를 바꾸는 지구본 키를 둘지(입력 소스가 둘 이상일 때)
@@ -609,7 +710,7 @@ mod tests {
     fn bar_buttons(commands: Commands) -> Vec<(u8, Action)> {
         let mut column = 0;
         let mut buttons = Vec::new();
-        for slot in bar(commands, true, false) {
+        for slot in bar(commands, true, false, None) {
             if let Slot::Key(key) = &slot
                 && matches!(key.action, Action::Command(_))
             {
@@ -645,15 +746,17 @@ mod tests {
         );
         for commands in [all, password, terminal] {
             for console in [true, false] {
-                let width: u32 = bar(commands, console, false)
-                    .iter()
-                    .map(|slot| u32::from(slot.width()))
-                    .sum();
-                assert_eq!(width, u32::from(COLUMNS));
+                for cheonjiin in [None, Some(false), Some(true)] {
+                    let width: u32 = bar(commands, console, false, cheonjiin)
+                        .iter()
+                        .map(|slot| u32::from(slot.width()))
+                        .sum();
+                    assert_eq!(width, u32::from(COLUMNS));
+                }
             }
         }
         // 그림(명령)이나 글자(콘솔 키)와 접근성 이름이 있다
-        for slot in bar(all, true, false) {
+        for slot in bar(all, true, false, None) {
             if let Slot::Key(key) = slot {
                 assert!(key.name.is_some(), "{key:?}");
                 if matches!(key.action, Action::Command(_)) {
@@ -669,7 +772,7 @@ mod tests {
     fn the_console_keys_sit_at_the_right_end_of_the_bar() {
         let mut column = 0;
         let mut console = Vec::new();
-        for slot in bar(Commands::default(), true, false) {
+        for slot in bar(Commands::default(), true, false, None) {
             column += slot.width();
             if let Slot::Key(key) = &slot
                 && !matches!(key.action, Action::Command(_))
@@ -692,14 +795,14 @@ mod tests {
         );
         // 켜진 ctrl은 밝다
         let ctrl_on = |ctrl| {
-            bar(Commands::default(), true, ctrl)
+            bar(Commands::default(), true, ctrl, None)
                 .iter()
                 .any(|slot| matches!(slot, Slot::Key(key) if key.action == Action::Ctrl && key.on))
         };
         assert!(ctrl_on(true));
         assert!(!ctrl_on(false));
         // 조합하는 입력기에서는 오른쪽이 빈다: 명령 단추 셋 뒤는 모두 빈 칸
-        let keys: Vec<Action> = bar(Commands::default(), false, false)
+        let keys: Vec<Action> = bar(Commands::default(), false, false, None)
             .iter()
             .filter_map(|slot| match slot {
                 Slot::Key(key) => Some(key.action),
@@ -833,5 +936,45 @@ mod tests {
         let [_, _, third, _] = rows(Script::Latin, Page::Letters, Shift::Locked, false);
         assert!(matches!(&third[0], Slot::Key(key)
             if key.name == Some(Name::CapsLock) && key.face == Face::Icon(Icon::CapsLock) && key.on));
+    }
+
+    #[test]
+    fn the_cheonjiin_rows_fill_every_column() {
+        for (dots, globe) in [(0, false), (1, true), (2, false)] {
+            for row in cheonjiin_rows(dots, globe) {
+                let width: u32 = row.iter().map(|slot| u32::from(slot.width())).sum();
+                assert_eq!(width, u32::from(COLUMNS));
+            }
+        }
+        // 셋째 줄 끝: 입력 소스가 둘 이상이면 지구본(한/영), 아니면 전체 키보드로 돌아가는 키
+        let end = |globe| match cheonjiin_rows(0, globe)[2].last() {
+            Some(Slot::Key(key)) => key.action,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(end(true), Action::NextSource);
+        assert_eq!(end(false), Action::Float);
+    }
+
+    #[test]
+    fn the_cheonjiin_button_sits_next_to_paste_only_for_hangul() {
+        let toggle = |cheonjiin| {
+            let mut column = 0;
+            let mut found = None;
+            let slots = bar(Commands::default(), false, false, cheonjiin);
+            let width: u32 = slots.iter().map(|slot| u32::from(slot.width())).sum();
+            assert_eq!(width, u32::from(COLUMNS));
+            for slot in slots {
+                if let Slot::Key(key) = &slot
+                    && key.action == Action::Float
+                {
+                    found = Some((column, key.on));
+                }
+                column += slot.width();
+            }
+            found
+        };
+        assert_eq!(toggle(None), None);
+        assert_eq!(toggle(Some(false)), Some((3 * BAR_BUTTON, false)));
+        assert_eq!(toggle(Some(true)), Some((3 * BAR_BUTTON, true)));
     }
 }

@@ -128,7 +128,9 @@ impl CompositorKeyboard {
 
 impl KeySink for CompositorKeyboard {
     fn send(&self, output: Output) {
-        self.0.osk.press(output.key_name());
+        for output in output.expand() {
+            self.0.osk.press(output.key_name());
+        }
         self.flush();
     }
 }

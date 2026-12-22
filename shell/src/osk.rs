@@ -47,6 +47,15 @@ const READ_POINTER: Duration = Duration::from_secs(1);
 const HIDE_DELAY: Duration = Duration::from_millis(250);
 /// 키보드 위로 비킨 창과 키보드 사이의 틈
 const DIALOG_GAP: i32 = 16;
+/// 떠 있는 천지인 자판과 화면 모서리 사이
+const FLOAT_MARGIN: i32 = 24;
+
+/// 있으면 한글일 때 떠 있는 천지인 자판을 쓴다. 사람이 단축 줄의 「천지인」으로 켜고 끈다. 처음에는 없다(전체 키보드)
+fn cheonjiin_path() -> std::path::PathBuf {
+    gtk::glib::user_config_dir()
+        .join("buntos")
+        .join("osk-cheonjiin")
+}
 
 struct Inner {
     window: gtk::ApplicationWindow,
@@ -133,6 +142,35 @@ impl Osk {
                 sources.select(&next);
             }
         });
+        // 천지인 자판: 고른 것을 기억하고, 떠 있으면 창을 오른쪽 아래 모서리에 둔다
+        self.0.keyboard.connect_cheonjiin(|on| {
+            let path = cheonjiin_path();
+            let result = if on {
+                std::fs::create_dir_all(path.parent().unwrap_or(&path))
+                    .and_then(|()| std::fs::write(&path, b""))
+            } else {
+                std::fs::remove_file(&path).or_else(|err| {
+                    if err.kind() == std::io::ErrorKind::NotFound {
+                        Ok(())
+                    } else {
+                        Err(err)
+                    }
+                })
+            };
+            if let Err(err) = result {
+                eprintln!("bunt-shell: could not remember the Cheonjiin keypad: {err}");
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
+        self.0.keyboard.connect_float(move |floating| {
+            if let Some(inner) = weak.upgrade() {
+                inner.window.set_anchor(Edge::Left, !floating);
+                let margin = if floating { FLOAT_MARGIN } else { 0 };
+                inner.window.set_margin(Edge::Right, margin);
+                inner.window.set_margin(Edge::Bottom, margin);
+            }
+        });
+        self.0.keyboard.set_cheonjiin(cheonjiin_path().exists());
         let weak = Rc::downgrade(&self.0);
         self.0.keyboard.connect_return(move || {
             if let Some(inner) = weak.upgrade() {
@@ -209,8 +247,15 @@ impl Osk {
     fn read_text_input(&self) {
         for event in self.0.compositor.take_text_input() {
             match event {
-                TextInputEvent::Changed(active) => self.decide(|rules| rules.text_input(active)),
-                TextInputEvent::Tapped => self.decide(Rules::tapped),
+                // 글 칸이 바뀌었을 수 있다: 들고 있던 천지인 획을 잊는다
+                TextInputEvent::Changed(active) => {
+                    self.0.keyboard.forget_strokes();
+                    self.decide(|rules| rules.text_input(active));
+                }
+                TextInputEvent::Tapped => {
+                    self.0.keyboard.forget_strokes();
+                    self.decide(Rules::tapped);
+                }
                 TextInputEvent::Commands(commands) => self.0.keyboard.set_commands(commands),
             }
         }

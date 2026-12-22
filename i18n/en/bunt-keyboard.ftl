@@ -24,3 +24,5 @@ keyboard-left = Left Arrow
 keyboard-down = Down Arrow
 keyboard-up = Up Arrow
 keyboard-right = Right Arrow
+keyboard-cheonjiin = Cheonjiin Keypad
+keyboard-full = Full Keyboard
