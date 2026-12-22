@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+SPDX-FileCopyrightText: 2026 buntOS contributors
+SPDX-License-Identifier: GPL-3.0-or-later
+
+시스템 설정의 소프트웨어 업데이트가 pkexec로 update-control을 실행할 때 쓰인다. pkexec는 프로그램과 첫 인자(argv1)로
+동작을 고른다. 셋에 들지 않는 인자는 pkexec의 기본 동작(관리자 인증)으로 간다.
+읽기만 하는 status는 묻지 않는다. 시스템을 되돌리는 둘은 할 때마다 관리자 암호를 묻는다(auth_admin). auth_admin_keep으로
+두면 인증한 뒤 몇 분 동안 같은 세션의 다른 프로그램이 암호 없이 시스템을 되돌릴 수 있다.
+-->
+<policyconfig>
+  <vendor>buntOS</vendor>
+  <vendor_url>https://github.com/blackmallangcow/buntos-TB375FC</vendor_url>
+  <icon_name>system-software-update-symbolic</icon_name>
+
+  <action id="org.buntos.update.status">
+    <description>See which system states can be restored</description>
+    <description xml:lang="ko">되돌릴 수 있는 시스템 상태 보기</description>
+    <description xml:lang="zh_CN">查看可以恢复的系统状态</description>
+    <message>System Settings wants to see which system states can be restored.</message>
+    <message xml:lang="ko">시스템 설정이 되돌릴 수 있는 시스템 상태를 보려고 합니다.</message>
+    <message xml:lang="zh_CN">“系统设置”想要查看可以恢复的系统状态。</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/buntos/update-control</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">status</annotate>
+  </action>
+
+  <action id="org.buntos.update.rollback">
+    <description>Restore the system to an earlier state</description>
+    <description xml:lang="ko">시스템을 예전 상태로 되돌리기</description>
+    <description xml:lang="zh_CN">将系统恢复到以前的状态</description>
+    <message>System Settings wants to restore the system to an earlier state.</message>
+    <message xml:lang="ko">시스템 설정이 시스템을 예전 상태로 되돌리려고 합니다.</message>
+    <message xml:lang="zh_CN">“系统设置”想要将系统恢复到以前的状态。</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/buntos/update-control</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">rollback</annotate>
+  </action>
+
+  <action id="org.buntos.update.previous-kernel">
+    <description>Start the system with the previous kernel</description>
+    <description xml:lang="ko">이전 커널로 시동하기</description>
+    <description xml:lang="zh_CN">使用以前的内核启动</description>
+    <message>System Settings wants to switch to the previous kernel.</message>
+    <message xml:lang="ko">시스템 설정이 이전 커널로 바꾸려고 합니다.</message>
+    <message xml:lang="zh_CN">“系统设置”想要切换到以前的内核。</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/buntos/update-control</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">previous-kernel</annotate>
+  </action>
+</policyconfig>

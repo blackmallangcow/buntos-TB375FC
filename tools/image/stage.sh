@@ -146,8 +146,8 @@ ime=$("$repo/ime/build.sh" | tail -n 1)
 add_built "$ime" "/usr/lib/$host-linux-gnu/fcitx5/libbuntosk.so" 0644
 install -D -m 0644 "$repo/ime/buntosk.conf" "$stage/usr/share/fcitx5/addon/buntosk.conf"
 # 크레이트의 data/root는 이미지 루트에 그대로 놓는다(안의 경로가 이미지 안의 경로다):
-# 로그인 화면의 greetd·D-Bus 설정, 접근 정책의 polkit 동작, 얼굴 확인 서비스의 유닛 등
-for crate in greeter access face/faced; do
+# 로그인 화면의 greetd·D-Bus 설정, 업데이트 도우미와 접근 정책의 polkit 동작, 얼굴 확인 서비스의 유닛 등
+for crate in greeter settings access face/faced; do
 	if [[ -d "$repo/$crate/data/root" ]]; then
 		cp -a "$repo/$crate/data/root/." "$stage/"
 	fi
