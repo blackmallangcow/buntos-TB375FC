@@ -1122,10 +1122,32 @@ window.bunt-control-editor {
   background: none;
 }
 
-/* 놓은 항목 사이의 빈 자리 */
-.cc-slot {
+/* 놓은 항목 사이의 빈 자리와, 크기를 바꾸는 동안 항목이 놓일 자리. 줄에 이것만 있어도 한 칸 높이다 */
+.cc-slot,
+.resizing {
+  min-width: 64px;
+  min-height: 64px;
   border-radius: 32px;
   background: var(--control-fill);
+}
+
+.resizing button.cc-remove,
+.resizing .cc-corner {
+  opacity: 0;
+}
+
+/* 크기를 바꾸는 동안 포인터를 따라 늘고 주는 그림. 항목(.cc-control)을 이 둥근 네모로 자르므로 가장자리 선과 그림자를
+ * 여기에 두른다. 다른 항목 위를 지나므로 비치지 않게 한다 */
+.cc-stretch {
+  border-radius: 32px;
+  background: var(--control-chip);
+  box-shadow: var(--shadow-card);
+  outline: 1px solid var(--control-edge);
+  outline-offset: -1px;
+}
+
+.cc-stretch .cc-control {
+  box-shadow: none;
 }
 
 .lifted {
@@ -1162,6 +1184,21 @@ button.cc-remove {
 button.cc-remove:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -6px;
+}
+
+/* 크기 조절 손잡이. 28px 그림의 오른쪽과 아래 2px가 항목 밖이고, 누를 영역은 거기서 8px 더 나간 36px다. 항목 안쪽으로는
+ * 넓히지 않는다: 소형은 가운데를 끌어 옮긴다 */
+.cc-corner {
+  margin: 0 -10px -10px 0;
+  padding: 0 8px 8px 0;
+  color: var(--control-fg);
+  -gtk-icon-size: 28px;
+  -gtk-icon-shadow: var(--on-wallpaper-shadow-strong);
+}
+
+/* 자리가 없어 다른 크기로 바꾸지 못한다 */
+.cc-corner.full {
+  opacity: 0.4;
 }
 
 .cc-gallery {
@@ -1927,6 +1964,12 @@ window.touch button.cc-done {
 window.touch button.cc-remove {
   margin: -14px;
   padding: 12px;
+}
+
+/* 크기 조절 손잡이: 28px 그림에서 바깥쪽으로 16px씩 넓혀 44px */
+window.touch .cc-corner {
+  margin: 0 -18px -18px 0;
+  padding: 0 16px 16px 0;
 }
 
 /* 알림 카드의 더 보기·닫기: 그림(18px에 테마 단추의 1px 투명 테두리까지 배경을 칠한 20px)은 그대로, 12px의

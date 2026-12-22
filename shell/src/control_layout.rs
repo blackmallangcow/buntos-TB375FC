@@ -8,6 +8,8 @@
 /// 한 줄의 칸 수와 가장 많은 줄 수 (macOS 26과 같다)
 pub const COLUMNS: usize = 4;
 pub const ROWS: usize = 8;
+/// 모서리를 끈 만큼에 곱한다: 한 칸의 3분의 1을 끌면 다음 크기가 된다
+const RESIZE_GAIN: f64 = 1.5;
 
 /// 항목의 크기
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,22 @@ impl Size {
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|size| size.name() == name)
     }
+}
+
+/// `from`의 오른쪽 아래 모서리를 그만큼(칸으로 센다) 끌었을 때 `sizes` 가운데 가장 가까운 크기
+pub fn dragged(from: Size, sizes: &[Size], columns: f64, rows: f64) -> Size {
+    let (width, height) = from.span();
+    let width = width as f64 + columns * RESIZE_GAIN;
+    let height = height as f64 + rows * RESIZE_GAIN;
+    let distance = |size: &Size| {
+        let span = size.span();
+        (span.0 as f64 - width).hypot(span.1 as f64 - height)
+    };
+    sizes
+        .iter()
+        .copied()
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        .unwrap_or(from)
 }
 
 /// 놓은 항목 하나
@@ -214,6 +232,27 @@ mod tests {
         layout.remove("wifi");
         layout.remove("missing");
         assert_eq!(layout.to_values(), ["focus:large", "stay-awake:small"]);
+    }
+
+    #[test]
+    fn a_dragged_corner_picks_the_nearest_size() {
+        let all = [Small, Medium, Large];
+        // 끌지 않았거나 조금만 끌면 그대로다
+        for size in all {
+            assert_eq!(dragged(size, &all, 0.0, 0.0), size);
+            assert_eq!(dragged(size, &all, 0.2, -0.2), size);
+        }
+        assert_eq!(dragged(Small, &all, 0.4, 0.0), Medium);
+        assert_eq!(dragged(Small, &all, 1.0, 1.0), Large);
+        assert_eq!(dragged(Medium, &all, 0.0, 0.4), Large);
+        assert_eq!(dragged(Medium, &all, -0.4, 0.0), Small);
+        assert_eq!(dragged(Large, &all, 0.0, -0.4), Medium);
+        assert_eq!(dragged(Large, &all, -1.0, -1.0), Small);
+        // 세로 두 칸짜리는 없다. 아래로만 끌면 대형이 된다
+        assert_eq!(dragged(Small, &all, 0.0, 1.0), Large);
+        // 고를 수 없는 크기로는 가지 않는다
+        assert_eq!(dragged(Small, &[Small, Medium], 1.0, 1.0), Medium);
+        assert_eq!(dragged(Small, &[Small], 3.0, 3.0), Small);
     }
 
     #[test]
