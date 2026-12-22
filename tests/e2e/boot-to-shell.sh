@@ -613,6 +613,8 @@ if [[ "$agent_refs" != NONE ]]; then
 	# 화면 키보드의 후보 줄을 본다). 끝나면 입력 소스를 이미지의 기본으로 되돌린다
 	guest sources pinyin
 	check "입력 소스에 병음을 더한다" "$answer" 3
+	guest menu-pinyin
+	check "방금 더한 병음이 메뉴 막대의 입력 소스 메뉴에 있고, 고르면 바뀐다" "$answer" pinyin
 	guest clear pinyin
 	[[ "$answer" == ready ]] || fail "e2e 4번: 병음을 준비하지 못했다 ($answer)"
 	guest state
@@ -981,6 +983,8 @@ if [[ "$agent_refs" != NONE ]]; then
 	first_candidate=touch:299,$bar_y
 	expand_key=touch:1234,$bar_y
 	first_in_panel=touch:110,548
+	# 지구본은 아랫줄의 처음 4칸이다(입력 소스가 둘 이상일 때)
+	globe_key=touch:59,762
 	# 글자 하나의 손가락 동작 (글자 쪽의 QWERTY. 글자 키는 4칸이고, 둘째 줄은 2칸, 셋째 줄은 5칸 들였다)
 	osk_letter() {
 		local row letters start y head
@@ -1064,7 +1068,10 @@ if [[ "$agent_refs" != NONE ]]; then
 	# 병음: 손가락으로 치면 후보가 단축 줄의 빈 자리에 뜨고, 누른 후보가 들어간다. 단추 셋은 그대로다. 앞의 글을 모두 고르고 쳐서
 	# 바꾼다. 클립보드의 글은 아래의 잠금 화면과 터미널이 쓴다
 	guest sources pinyin
-	check "입력 소스를 병음으로 바꾼다" "$answer" pinyin
+	check "입력 소스에 병음을 더하고 영문으로 둔다" "$answer" keyboard-us
+	keys "$globe_key" sleep:1 "$globe_key" sleep:1
+	guest source
+	check "지구본 키로 두벌식을 지나 방금 더한 병음에 간다" "$answer" pinyin
 	check "치기 전에는 후보 줄이 비어 있다" "$(candidate_row)" empty
 	guest select-all
 	osk_type nihao
@@ -1085,6 +1092,9 @@ if [[ "$agent_refs" != NONE ]]; then
 	check "판은 후보를 넣으면 접혀 글자판으로 다시 친다" "$answer" "[你好你好你好]"
 	guest sources default
 	check "입력 소스를 영문으로 되돌린다" "$answer" keyboard-us
+	keys "$globe_key" sleep:1 "$globe_key" sleep:1
+	guest source
+	check "병음을 빼면 지구본 키가 두벌식 다음에 영문으로 간다" "$answer" keyboard-us
 
 	# 잠금 화면의 키보드에는 단축 줄이 없다. 단축 줄의 붙여넣기 자리를 눌러도 클립보드의 글이 암호 칸에 들어가지 않아, 그대로 친
 	# 암호로 풀린다
