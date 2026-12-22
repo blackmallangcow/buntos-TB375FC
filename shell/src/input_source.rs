@@ -290,7 +290,13 @@ pub fn extra(tr: &Rc<Translations>, sources: &InputSources) -> gtk::MenuButton {
             );
         }
         menu.separator();
-        menu.text(&tr.get("input-source-shortcut"));
+        // 한/영 키는 한국어 입력 소스가 있을 때만 적는다: 중국어나 영어만 쓰는 사람의 키보드에는 그 키가 없다
+        let hangul = sources.sources().iter().any(|source| source.id == "hangul");
+        menu.text(&tr.get(if hangul {
+            "input-source-shortcut"
+        } else {
+            "input-source-shortcut-plain"
+        }));
         menu.action(&tr.get("input-source-settings"), || {
             open_settings(Some("keyboard"))
         });

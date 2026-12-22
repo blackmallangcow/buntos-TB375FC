@@ -19,10 +19,12 @@ const CONTROLLER: &str = "org.fcitx.Fcitx.Controller1";
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const CALL_TIMEOUT: i32 = 1000;
 
-/// 입력기 이름의 글자 배열: 한글 입력기면 두벌식, 그 밖은 QWERTY
+/// 입력기 이름의 글자 배열: 한글 입력기면 두벌식, 병음(fcitx5-chinese-addons의 전체 병음과 쌍병)이면 병음, 그 밖은
+/// QWERTY. 병음도 QWERTY로 치고 구두점 키의 얼굴과 쪽 바꾸기 키의 이름만 다르다(layout.rs)
 pub fn script_of(input_method: &str) -> Script {
     match input_method {
         "hangul" => Script::Hangul,
+        "pinyin" | "shuangpin" => Script::Pinyin,
         _ => Script::Latin,
     }
 }
@@ -48,6 +50,9 @@ pub fn next_in_group(group: &[String], current: &str) -> Option<String> {
     group.get((index + 1) % group.len()).cloned()
 }
 
+/// 입력 소스가 바뀔 때 부르는 것: (지금 입력기 이름, 입력 소스가 둘 이상인지)
+type Changed = Box<dyn Fn(&str, bool)>;
+
 #[derive(Clone)]
 pub struct Fcitx(Rc<Inner>);
 
@@ -55,13 +60,13 @@ struct Inner {
     proxy: RefCell<Option<gio::DBusProxy>>,
     current: RefCell<String>,
     group: RefCell<Vec<String>>,
-    /// (글자 배열, 지구본 키를 둘지)
-    changed: Box<dyn Fn(Script, bool)>,
+    /// (지금 입력기 이름, 입력 소스가 둘 이상인지). 키보드가 Keyboard::set_input_source로 배열과 이름을 정한다
+    changed: Changed,
 }
 
 impl Fcitx {
-    /// fcitx5를 따라가기 시작한다. 바뀔 때마다 (글자 배열, 입력 소스가 둘 이상인지)를 알린다
-    pub fn start(changed: impl Fn(Script, bool) + 'static) -> Self {
+    /// fcitx5를 따라가기 시작한다. 바뀔 때마다 (지금 입력기 이름, 입력 소스가 둘 이상인지)를 알린다
+    pub fn start(changed: impl Fn(&str, bool) + 'static) -> Self {
         let fcitx = Self(Rc::new(Inner {
             proxy: RefCell::default(),
             current: RefCell::default(),
@@ -129,8 +134,8 @@ impl Fcitx {
     }
 
     fn notify(&self) {
-        let script = script_of(&self.0.current.borrow());
-        (self.0.changed)(script, self.0.group.borrow().len() > 1);
+        let current = self.0.current.borrow().clone();
+        (self.0.changed)(&current, self.0.group.borrow().len() > 1);
     }
 
     /// 지금 입력기를 읽는다. 그룹에 없는 입력기면 그룹을 다시 읽는다
@@ -198,7 +203,10 @@ mod tests {
     #[test]
     fn hangul_uses_dubeolsik_and_everything_else_qwerty() {
         assert_eq!(script_of("hangul"), Script::Hangul);
+        assert_eq!(script_of("pinyin"), Script::Pinyin);
+        assert_eq!(script_of("shuangpin"), Script::Pinyin);
         assert_eq!(script_of("keyboard-us"), Script::Latin);
+        assert_eq!(script_of("keyboard-cn"), Script::Latin);
         assert_eq!(script_of(""), Script::Latin);
     }
 

@@ -80,8 +80,17 @@ mod tests {
                 Name::Paste,
                 Name::MoreCandidates,
                 Name::FewerCandidates,
+                Name::Hanja,
             ] {
                 let id = name.message_id();
+                assert_ne!(tr.get(id), id, "{language} has no {id}");
+            }
+            // 스페이스 막대의 입력 소스 이름 (view.rs의 source_name)
+            for id in [
+                "keyboard-source-abc",
+                "keyboard-source-hangul",
+                "keyboard-source-pinyin",
+            ] {
                 assert_ne!(tr.get(id), id, "{language} has no {id}");
             }
         }

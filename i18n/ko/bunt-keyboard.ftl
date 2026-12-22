@@ -24,5 +24,10 @@ keyboard-left = 왼쪽 화살표
 keyboard-down = 아래쪽 화살표
 keyboard-up = 위쪽 화살표
 keyboard-right = 오른쪽 화살표
+keyboard-hanja = 한자
 keyboard-more-candidates = 후보 더 보기
 keyboard-fewer-candidates = 후보 접기
+# 스페이스 막대에 옅게 보이는 지금 입력 소스 이름 (입력 소스가 둘 이상일 때). 메뉴 막대의 입력 메뉴와 같은 이름
+keyboard-source-abc = ABC
+keyboard-source-hangul = 두벌식
+keyboard-source-pinyin = 병음

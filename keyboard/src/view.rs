@@ -28,6 +28,7 @@ use crate::{
     KeySink,
     board::{Board, Output},
     candidates::{CandidateView, Candidates},
+    fcitx::{candidate_language, console_keys_of, script_of},
     layout::{self, Action, COLUMNS, Commands, Face, Icon, Key, Script, Slot, Strip},
 };
 
@@ -141,6 +142,9 @@ struct Inner {
     globe: Cell<bool>,
     /// 단축 줄에 콘솔 키를 둔다 (xkb 자판일 때, fcitx.rs의 console_keys_of)
     console: Cell<bool>,
+    /// 스페이스 막대에 옅게 보이는 지금 입력 소스 이름 (입력 소스가 둘 이상일 때, iPadOS). 병음과 ABC는 둘 다 QWERTY라
+    /// 이것이 없으면 겉으로 같다
+    space_label: RefCell<Option<String>>,
     row: Cell<i32>,
     on_next_source: RefCell<Option<Rc<dyn Fn()>>>,
     on_hide: RefCell<Option<Rc<dyn Fn()>>>,
@@ -241,6 +245,7 @@ impl Keyboard {
             touches: RefCell::default(),
             globe: Cell::new(false),
             console: Cell::new(true),
+            space_label: RefCell::default(),
             row: Cell::new(MIN_ROW),
             on_next_source: RefCell::default(),
             on_hide: RefCell::default(),
@@ -313,11 +318,6 @@ impl Keyboard {
         }
     }
 
-    /// 후보의 글자 모양을 고르는 언어. 지금 입력기를 따른다 (fcitx.rs의 candidate_language)
-    pub fn set_candidate_language(&self, language: Option<&str>) {
-        self.0.candidates.set_language(language);
-    }
-
     /// 후보를 골랐다: (후보들의 번호, 차례)
     pub fn connect_candidate(&self, f: impl Fn(u32, u32) + 'static) {
         self.0.candidates.connect_select(f);
@@ -331,6 +331,50 @@ impl Keyboard {
             }
             self.0.rebuild();
         }
+    }
+
+    /// 지금 입력 소스(fcitx5의 입력기 이름)를 따른다: 글자 배열(fcitx.rs의 script_of), 단축 줄의 콘솔 키
+    /// (console_keys_of), 후보의 글자 모양(candidate_language), 입력 소스가 둘 이상(`several`)이면 지구본 키와 스페이스 막대의 이름. 이름은 잘 아는 입력
+    /// 소스면 이 키보드의 문구(keyboard-source-*), 아니면 `name`(fcitx5가 주는 이름)이다. 바뀐 것이 있을 때 한 번 다시 만든다
+    pub fn set_input_source(&self, input_method: &str, name: Option<&str>, several: bool) {
+        let label = several
+            .then(|| {
+                self.source_name(input_method)
+                    .or_else(|| name.map(str::to_owned))
+            })
+            .flatten()
+            .filter(|label| !label.is_empty());
+        let mut changed = self
+            .0
+            .board
+            .borrow_mut()
+            .set_script(script_of(input_method));
+        let console = console_keys_of(input_method);
+        if self.0.console.replace(console) != console {
+            if !console {
+                self.0.board.borrow_mut().drop_ctrl();
+            }
+            changed = true;
+        }
+        changed |= self.0.globe.replace(several) != several;
+        changed |= self.0.space_label.replace(label.clone()) != label;
+        self.0
+            .candidates
+            .set_language(candidate_language(input_method));
+        if changed {
+            self.0.rebuild();
+        }
+    }
+
+    /// 잘 아는 입력 소스의 이름 (메뉴 막대의 입력 메뉴와 같은 이름). 모르면 None
+    fn source_name(&self, input_method: &str) -> Option<String> {
+        let id = match input_method {
+            "keyboard-us" => "keyboard-source-abc",
+            "hangul" => "keyboard-source-hangul",
+            "pinyin" => "keyboard-source-pinyin",
+            _ => return None,
+        };
+        Some(self.0.tr.get(id))
     }
 
     /// 입력 소스를 바꾸는 지구본 키를 둘지 (입력 소스가 둘 이상일 때)
@@ -865,7 +909,10 @@ impl Inner {
         }
         let mut column = 0u8;
         let ctrl = self.board.borrow().ctrl();
-        for slot in layout::bar(self.commands.get(), self.console.get(), ctrl, self.strip()) {
+        // 한글이면 붙여넣기 옆에 한자 키를 둔다
+        let hanja = self.board.borrow().script() == Script::Hangul;
+        let (commands, console) = (self.commands.get(), self.console.get());
+        for slot in layout::bar(commands, hanja, console, ctrl, self.strip()) {
             let widget: gtk::Widget = match &slot {
                 Slot::Key(key) => {
                     let widget = self.key_widget(key, true);
@@ -934,7 +981,22 @@ impl Inner {
                 );
             }
             Face::Icon(icon) => face.append(&icon_widget(*icon)),
-            Face::Blank => {}
+            Face::Blank => {
+                // 스페이스 막대의 입력 소스 이름. 접근성 이름은 그대로 "스페이스"다
+                if key.action == Action::Space
+                    && let Some(label) = self.space_label.borrow().as_deref()
+                {
+                    face.append(
+                        &gtk::Label::builder()
+                            .label(label)
+                            .vexpand(true)
+                            .valign(gtk::Align::Center)
+                            .css_classes(["osk-space-label"])
+                            .accessible_role(gtk::AccessibleRole::Presentation)
+                            .build(),
+                    );
+                }
+            }
         }
         let slot = gtk::Box::builder()
             .accessible_role(gtk::AccessibleRole::Button)
@@ -1242,9 +1304,13 @@ mod tests {
         tap: &dyn Fn((usize, u8)),
     ) {
         let inner = &keyboard.0;
+        // 후보가 놓일 때까지 기다린다. 기계가 바쁘면 200ms에 다 놓이지 않는다
         let settle = || {
-            let until = Instant::now() + Duration::from_millis(200);
-            while Instant::now() < until {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(200)
+                || (inner.candidates.row_bounds(0, &inner.grid).width() <= 0.0
+                    && start.elapsed() < Duration::from_secs(5))
+            {
                 context.iteration(false);
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -1271,10 +1337,20 @@ mod tests {
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         offer(1, &many, Some(0));
         settle();
-        // 붙여넣기 오른쪽에서 시작하고, 펼치는 단추는 오른쪽 끝이다. 다른 단추는 그대로다
-        let column = inner.grid.width() as f32 / f32::from(COLUMNS);
+        // 한글이면 한자 키 오른쪽에서 시작한다. 칸의 너비는 정수라 남는 픽셀은 왼쪽 칸들이 하나씩 더 갖는다
+        let at_column = |x: f32, column: f32| {
+            (x - column * inner.grid.width() as f32 / f32::from(COLUMNS)).abs() < 4.0
+        };
+        let hanja = Action::Key(layout::Special::Hanja);
+        assert_eq!(bar(hanja), Some((BAR_ROW, 9)));
         let first = inner.candidates.row_bounds(0, &inner.grid);
-        assert!((first.x() - 9.0 * column).abs() < 2.0, "{first:?}");
+        assert!(at_column(first.x(), 12.0), "{first:?}");
+        // 그 밖에는 붙여넣기 오른쪽에서 시작하고, 펼치는 단추는 오른쪽 끝이다. 다른 단추는 그대로다
+        keyboard.set_script(Script::Pinyin);
+        settle();
+        assert_eq!(bar(hanja), None);
+        let first = inner.candidates.row_bounds(0, &inner.grid);
+        assert!(at_column(first.x(), 9.0), "{first:?}");
         assert!(first.width() >= 44.0 && first.height() >= 44.0, "{first:?}");
         assert_eq!(bar(Action::Command(Command::Paste)), Some((BAR_ROW, 6)));
         assert_eq!(bar(Action::Expand), Some((BAR_ROW, 43)));
@@ -1295,7 +1371,10 @@ mod tests {
         offer(2, &["你好", "你", "尼"], Some(0));
         settle();
         assert_eq!(inner.candidates.row_texts(), ["你好", "你", "尼"]);
-        assert!((inner.candidates.row_bounds(0, &inner.grid).x() - 9.0 * column).abs() < 2.0);
+        assert!(at_column(
+            inner.candidates.row_bounds(0, &inner.grid).x(),
+            9.0
+        ));
         // 펼치면 글자판 자리에 모두 놓이고 글자판은 눌리지 않는다. 다시 누르면 접는다
         offer(3, &many, Some(0));
         tap((BAR_ROW, 43));

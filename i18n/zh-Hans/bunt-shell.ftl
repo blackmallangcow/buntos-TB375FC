@@ -142,6 +142,8 @@ input-source-abc = ABC
 input-source-hangul = 韩语两套式
 input-source-pinyin = 拼音
 input-source-shortcut = 按 Ctrl+空格键或韩/英键切换
+# 没有韩语输入法（两套式）时：不写韩/英键
+input-source-shortcut-plain = 按 Ctrl+空格键切换
 input-source-settings = 键盘设置…
 
 ## 控制中心

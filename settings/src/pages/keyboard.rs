@@ -82,6 +82,26 @@ struct Group {
     items: Vec<(String, String)>,
 }
 
+/// 입력 소스 바꾸기 행의 컴포지터 단축키
+#[derive(Clone, Default)]
+enum SwitchShortcut {
+    /// 단축키 API가 없는 컴포지터: 정해진 키(Ctrl+Space, 한/영)를 쓴다
+    #[default]
+    Unknown,
+    /// 켜진 단축키 (보이는 이름)
+    On(String),
+    /// 꺼졌거나 비었다
+    Off,
+}
+
+/// 입력 소스 바꾸기 행의 재료. 한/영 키를 적을지는 입력 소스 목록을 보고 정한다(render_switch_keys)
+#[derive(Clone, Default)]
+struct SwitchKeys {
+    shortcut: SwitchShortcut,
+    /// Caps Lock 키로 바꾸도록 켜져 있다
+    caps_lock: bool,
+}
+
 struct KeyboardPage {
     context: Rc<Context>,
     fcitx: RefCell<Option<Remote>>,
@@ -96,6 +116,8 @@ struct KeyboardPage {
     debounce: Debounce,
     /// "입력 소스 바꾸기" 행의 값 (지금 단축키)
     switch_keys: Option<gtk::Label>,
+    /// 그 값의 재료 (컴포지터에서 읽은 것)
+    switch: RefCell<SwitchKeys>,
     /// 컴포지터의 ShortcutsChanged 신호
     shortcuts_changed: RefCell<Option<gio::SignalSubscription>>,
 }
@@ -206,6 +228,7 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         group: RefCell::default(),
         debounce: Debounce::default(),
         switch_keys,
+        switch: RefCell::default(),
         shortcuts_changed: RefCell::new(None),
     });
 
@@ -282,9 +305,6 @@ impl KeyboardPage {
     /// 입력 소스 바꾸기 행: 컴포지터의 지금 단축키와 한/영 키. Caps Lock 키로 바꾸도록 켜져 있으면 맨 앞에
     /// Caps Lock을 적는다. 단축키 API가 없는 컴포지터는 정해진 키(Ctrl+Space, 한/영)를 쓰므로 원래 글을 둔다
     async fn refresh_switch_keys(&self, compositor: &Remote) {
-        let Some(label) = &self.switch_keys else {
-            return;
-        };
         let tr = &self.context.tr;
         let list = shortcuts::fetch(compositor).await.ok();
         let caps_lock = list.as_ref().is_some_and(|list| {
@@ -295,23 +315,50 @@ impl KeyboardPage {
             list.into_iter()
                 .find(|shortcut| shortcut.id == shortcuts::SWITCH_SOURCE)
         });
-        let text = match switch {
-            Some(switch) if switch.enabled && !switch.accelerator.is_empty() => {
+        let shortcut = match switch {
+            Some(switch) if switch.enabled && !switch.accelerator.is_empty() => SwitchShortcut::On(
+                accelerator::display(&switch.accelerator, &shortcuts::key_names(tr)),
+            ),
+            Some(_) => SwitchShortcut::Off,
+            None => SwitchShortcut::Unknown,
+        };
+        self.switch.replace(SwitchKeys {
+            shortcut,
+            caps_lock,
+        });
+        self.render_switch_keys();
+    }
+
+    /// 입력 소스 바꾸기 행을 쓴다. 한/영 키는 한국어 입력 소스(두벌식)가 있을 때만 적는다: 중국어나 영어만 쓰는 사람의
+    /// 키보드에는 그 키가 없다. 입력 소스를 아직 읽지 못했으면 전처럼 적는다
+    fn render_switch_keys(&self) {
+        let Some(label) = &self.switch_keys else {
+            return;
+        };
+        let tr = &self.context.tr;
+        let hangul = {
+            let group = self.group.borrow();
+            group.items.is_empty() || group.items.iter().any(|(name, _)| name == "hangul")
+        };
+        let switch = self.switch.borrow();
+        let text = match (&switch.shortcut, hangul) {
+            (SwitchShortcut::On(shortcut), true) => {
                 let mut args = FluentArgs::new();
-                args.set(
-                    "shortcut",
-                    accelerator::display(&switch.accelerator, &shortcuts::key_names(tr)),
-                );
+                args.set("shortcut", shortcut.clone());
                 tr.get_with("keyboard-switch-keys-with", &args)
             }
-            Some(_) => tr.get("keyboard-switch-keys-hangul"),
-            None => tr.get("keyboard-switch-keys"),
+            (SwitchShortcut::On(shortcut), false) => shortcut.clone(),
+            (SwitchShortcut::Off, true) => tr.get("keyboard-switch-keys-hangul"),
+            (SwitchShortcut::Off, false) if switch.caps_lock => String::new(),
+            (SwitchShortcut::Off, false) => tr.get("keyboard-off"),
+            (SwitchShortcut::Unknown, true) => tr.get("keyboard-switch-keys"),
+            (SwitchShortcut::Unknown, false) => tr.get("keyboard-switch-keys-default"),
         };
         // 키의 이름은 어느 언어에서나 Caps Lock이다 (macOS도 옮기지 않는다)
-        let text = if caps_lock {
-            format!("Caps Lock, {text}")
-        } else {
-            text
+        let text = match (switch.caps_lock, text.is_empty()) {
+            (true, true) => "Caps Lock".to_owned(),
+            (true, false) => format!("Caps Lock, {text}"),
+            (false, _) => text,
         };
         label.set_text(&text);
     }
@@ -488,6 +535,8 @@ impl KeyboardPage {
             accessories.append(&remove);
             self.sources.append(&row);
         }
+        // 한/영 키를 적을지가 입력 소스 목록을 따른다
+        self.render_switch_keys();
     }
 
     fn save_group(self: &Rc<Self>, group: Group) {

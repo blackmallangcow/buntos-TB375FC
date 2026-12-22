@@ -132,13 +132,15 @@ pub enum OskKey {
     Down,
     Up,
     Right,
+    /// 한자 키(Hangul_Hanja). 한글 입력 소스일 때 단축 줄에 있다. 한글 입력기가 받아 한자 후보를 연다
+    Hanja,
     /// Ctrl과 함께 누르는 라틴 소문자 (a-z). 터미널의 Ctrl+C·Ctrl+D 같은 것이다. 그 밖의 Ctrl 조합(세션을 끝내는 것
     /// 같은)은 받지 않는다
     Ctrl(char),
 }
 
 /// 셸이 보낸 키 이름: 인쇄할 수 있는 ASCII 글자 하나(공백 포함)나 "BackSpace", "Return", 단축 줄의 콘솔 키 "Escape",
-/// "Tab", "Left", "Down", "Up", "Right", 그리고 "Ctrl+a"~"Ctrl+z". 다른 키(Alt, Super, Ctrl과 다른 글자, 가상 터미널
+/// "Tab", "Left", "Down", "Up", "Right", 한자 키 "Hangul_Hanja", 그리고 "Ctrl+a"~"Ctrl+z". 다른 키(Alt, Super, Ctrl과 다른 글자, 가상 터미널
 /// 전환 등)는 받지 않는다: 화면 키보드에 없는 키이고, 이 길로 세션을 끝내는 키(Ctrl+Alt+Backspace) 같은 것을 누르지
 /// 못하게 한다. Ctrl+라틴 소문자는 실제 키보드의 Ctrl 조합과 같은 키를 앱에 보낼 뿐이고 컴포지터 단축키는 보지 않는다
 pub fn parse_key(text: &str) -> Result<OskKey, String> {
@@ -151,6 +153,7 @@ pub fn parse_key(text: &str) -> Result<OskKey, String> {
         "Down" => Ok(OskKey::Down),
         "Up" => Ok(OskKey::Up),
         "Right" => Ok(OskKey::Right),
+        "Hangul_Hanja" => Ok(OskKey::Hanja),
         _ if text.starts_with("Ctrl+") => {
             let mut chars = text["Ctrl+".len()..].chars();
             match (chars.next(), chars.next()) {
@@ -268,7 +271,7 @@ impl OskKey {
             OskKey::Return => '\r',
             OskKey::Escape => '\u{1b}',
             OskKey::Tab => '\t',
-            OskKey::Left | OskKey::Down | OskKey::Up | OskKey::Right => '\u{0}',
+            OskKey::Left | OskKey::Down | OskKey::Up | OskKey::Right | OskKey::Hanja => '\u{0}',
             OskKey::Ctrl(letter) => letter,
         }
     }
@@ -538,6 +541,7 @@ fn resolve(keymap: &xkb::Keymap, layout: u32, key: OskKey) -> Result<Press, char
         OskKey::Down => Keysym::Down,
         OskKey::Up => Keysym::Up,
         OskKey::Right => Keysym::Right,
+        OskKey::Hanja => Keysym::Hangul_Hanja,
         OskKey::Ctrl(letter) => xkb::utf32_to_keysym(u32::from(letter)),
     };
     if let Some(code) = find_key(keymap, layout, keysym, 0) {
@@ -1002,6 +1006,7 @@ mod tests {
 
     /// evdev 키 코드 (linux/input-event-codes.h)
     const KEY_ESC: u32 = 1;
+    const KEY_HANJA: u32 = 123;
     const KEY_1: u32 = 2;
     const KEY_2: u32 = 3;
     const KEY_0: u32 = 11;
@@ -1062,6 +1067,7 @@ mod tests {
         }
         // 단축 줄의 콘솔 키와 Ctrl+라틴 소문자
         assert_eq!(parse_key("Escape"), Ok(OskKey::Escape));
+        assert_eq!(parse_key("Hangul_Hanja"), Ok(OskKey::Hanja));
         assert_eq!(parse_key("Tab"), Ok(OskKey::Tab));
         assert_eq!(parse_key("Left"), Ok(OskKey::Left));
         assert_eq!(parse_key("Ctrl+c"), Ok(OskKey::Ctrl('c')));
@@ -1152,6 +1158,8 @@ mod tests {
             (OskKey::Down, KEY_DOWN),
             (OskKey::Up, KEY_UP),
             (OskKey::Right, KEY_RIGHT),
+            // xkeyboard-config의 pc 기호(us 배열이 들인다)가 <HJCV>(KEY_HANJA)에 둔다
+            (OskKey::Hanja, KEY_HANJA),
         ] {
             assert_eq!(plan(&keymap, 0, key), Ok((code(evdev), None)), "{key:?}");
         }

@@ -29,9 +29,7 @@ use std::{
 };
 
 use bunt_keyboard::{
-    Candidates, CompositorKeyboard, InputMode, Keyboard, Room, TextInputEvent,
-    fcitx::{candidate_language, console_keys_of, script_of},
-    mode,
+    Candidates, CompositorKeyboard, InputMode, Keyboard, Room, TextInputEvent, mode,
     rules::{Decision, Rules},
 };
 use gtk4::{self as gtk, gdk, glib, prelude::*};
@@ -113,23 +111,22 @@ impl Osk {
         &self.0.window
     }
 
-    /// 배열과 단축 줄의 콘솔 키는 지금 입력 소스를, 지구본 키는 입력 소스가 둘 이상인지를 따른다
+    /// 배열과 단축 줄의 콘솔 키는 지금 입력 소스를, 지구본 키와 스페이스 막대의 이름은 입력 소스가 둘 이상인지를 따른다
     fn follow_sources(&self) {
         let weak = Rc::downgrade(&self.0);
         self.0.sources.subscribe(move |sources| {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
-            if let Some(current) = sources.current() {
-                inner.keyboard.set_script(script_of(&current.id));
-                inner
-                    .keyboard
-                    .set_console_keys(console_keys_of(&current.id));
-                inner
-                    .keyboard
-                    .set_candidate_language(candidate_language(&current.id));
+            let several = sources.sources().len() > 1;
+            match sources.current() {
+                Some(current) => {
+                    inner
+                        .keyboard
+                        .set_input_source(&current.id, Some(&current.name), several)
+                }
+                None => inner.keyboard.set_globe(several),
             }
-            inner.keyboard.set_globe(sources.sources().len() > 1);
         });
     }
 
