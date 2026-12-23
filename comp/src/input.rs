@@ -331,6 +331,8 @@ impl BuntState {
                 }
             }
             Step::Lock => self.toggle_caps_lock(),
+            // 입력기를 쓰지 않으면 바꿀 입력 소스가 없다
+            Step::Switch if !self.input_method_process.is_expected() => self.toggle_caps_lock(),
             // 입력 소스가 하나뿐이면 D-Bus 스레드가 Caps Lock을 켜고 끄라고 되돌려 보낸다 (dbus.rs)
             Step::Switch => self.dbus.send(Command::CapsLockTapped),
         }

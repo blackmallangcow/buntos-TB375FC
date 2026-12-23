@@ -10,6 +10,7 @@
 //! 버스 일은 따로 도는 스레드가 맡는다. 읽기는 컴포지터가 미리
 //! 적어 둔 사본(Snapshot)으로 답하고, 바꾸기는 값을 확인한 뒤 이벤트 루프로 넘긴다.
 //! 입력 소스 전환처럼 컴포지터가 다른 프로그램을 부르는 일도 이 스레드가 한다.
+//! 세션 버스가 죽었다 다시 뜨면 다시 붙어 이름과 객체를 되살린다(stay_on_bus).
 
 use std::{
     collections::HashMap,
@@ -68,6 +69,10 @@ const AGENT_REPLY: Duration = Duration::from_secs(2);
 const CAPTURE_REPLY: Duration = Duration::from_secs(5);
 /// 에이전트가 한 번에 돌릴 수 있는 휠 눈금 수
 const MAX_NOTCHES: f64 = 50.0;
+/// 세션 버스에 다시 붙어 보는 간격의 처음 값. 실패할 때마다 두 배로 늘린다
+const REJOIN_FIRST: Duration = Duration::from_millis(200);
+/// 그 간격의 가장 긴 값. 버스가 아예 없는 세션에서 자주 깨지 않게 한다
+const REJOIN_MAX: Duration = Duration::from_secs(30);
 /// ShowAgentTarget 사각형의 좌표와 크기가 넘지 못하는 값 (논리 픽셀). 창 자리에 더해도 넘치지 않게 한다
 const MAX_TARGET: i32 = 1 << 20;
 
@@ -663,8 +668,9 @@ pub enum Command {
     PointerDevicesChanged,
     /// 입력 소스를 바꾼다 (한/영 전환)
     ToggleInputMethod,
-    /// Caps Lock 키를 짧게 눌렀다 (caps_lock.rs). 바꿀 입력 소스가 있으면 바꾸고, 없으면 컴포지터에
-    /// Caps Lock을 켜고 끄라고 되돌려 보낸다
+    /// Caps Lock 키를 짧게 눌렀다 (caps_lock.rs). 바꿀 입력 소스가 있으면 바꾸고, 하나뿐이면 컴포지터에
+    /// Caps Lock을 켜고 끄라고 되돌려 보낸다. 입력기에 묻지 못하면 아무것도 하지 않는다. 입력기를 쓰지 않는
+    /// 세션에서는 컴포지터가 이것을 보내지 않고 바로 Caps Lock을 켜고 끈다(input.rs)
     CapsLockTapped,
     /// ShortcutsChanged 신호를 보낸다
     ShortcutsChanged,
@@ -701,8 +707,8 @@ impl Service {
         let (commands, receiver) = mpsc::channel();
         let api = Api {
             snapshot: snapshot.clone(),
-            requests: Mutex::new(requests),
-            area_serial: AtomicU64::new(0),
+            requests: Arc::new(Mutex::new(requests)),
+            area_serial: Arc::default(),
         };
         if let Err(err) = std::thread::Builder::new()
             .name("bunt-comp-dbus".into())
@@ -723,7 +729,7 @@ impl Service {
     }
 
     pub fn send(&self, command: Command) {
-        // 스레드가 없으면(버스 연결 실패) 버린다
+        // 스레드를 띄우지 못했으면 버린다
         let _ = self.commands.send(command);
     }
 
@@ -733,35 +739,101 @@ impl Service {
     }
 }
 
+/// 지금 붙어 있는 세션 버스 연결. 끊긴 동안에는 없다
+type Bus = Arc<Mutex<Option<blocking::Connection>>>;
+
+/// 세션 버스에 붙어 객체를 두고 이름을 얻는다
+fn join_bus(api: &Api, bus: &Bus) -> zbus::Result<blocking::Connection> {
+    let connection = blocking::connection::Builder::session()?
+        .serve_at(OBJECT_PATH, api.clone())?
+        .build()?;
+    // 신호를 보내는 쪽에 연결을 먼저 넘기고 이름을 얻는다. 셸은 이름이 보이면 값을 읽는데, 그 바로 뒤에 바뀐 것을
+    // 알리는 신호가 빠지면 옛 값으로 남는다
+    *bus.lock().unwrap() = Some(connection.clone());
+    connection.request_name_with_flags(BUS_NAME, Default::default())?;
+    Ok(connection)
+}
+
+/// 세션 버스에 붙어 있게 한다: 연결이 끊기기를 기다렸다가 다시 붙는다. `joined`는 처음 붙은 결과다.
+///
+/// 메모리가 모자라 커널이 dbus-daemon을 끝내면 systemd가 곧 다시 띄우고, 셸과 fcitx5는 스스로 끝나 컴포지터가 새로
+/// 띄운다. 컴포지터만 끊긴 연결을 쥐고 있어 다시 로그인할 때까지 입력 소스 전환과 셸·시스템 설정의 요청이 모두
+/// 실패했다(TB375FC, 2026-12-23)
+fn stay_on_bus(api: &Api, bus: &Bus, mut joined: zbus::Result<blocking::Connection>) {
+    let mut wait = REJOIN_FIRST;
+    // 붙지 못하는 동안 까닭은 한 번만 적는다
+    let mut reported = false;
+    loop {
+        match joined {
+            Ok(connection) => {
+                connection.closed();
+                tracing::warn!("lost the session bus; joining it again");
+                wait = REJOIN_FIRST;
+                reported = false;
+            }
+            Err(err) => {
+                if !reported {
+                    tracing::warn!("failed to provide {BUS_NAME} on the session bus: {err}");
+                    reported = true;
+                }
+            }
+        }
+        *bus.lock().unwrap() = None;
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(REJOIN_MAX);
+        joined = join_bus(api, bus);
+        if joined.is_ok() {
+            tracing::info!("provides {BUS_NAME} on the session bus");
+        }
+    }
+}
+
 fn run(api: Api, commands: mpsc::Receiver<Command>) {
     let requests = api.requests.lock().unwrap().clone();
-    let connection = blocking::connection::Builder::session()
-        .and_then(|builder| builder.name(BUS_NAME))
-        .and_then(|builder| builder.serve_at(OBJECT_PATH, api))
-        .and_then(|builder| builder.build());
-    let connection = match connection {
-        Ok(connection) => connection,
-        Err(err) => {
-            tracing::warn!("failed to provide {BUS_NAME} on the session bus: {err}");
-            for _ in commands {}
-            return;
-        }
-    };
+    let bus = Bus::default();
+    // 처음 붙을 때까지는 명령을 쌓아 둔다
+    let joined = join_bus(&api, &bus);
+    let watched = bus.clone();
+    if let Err(err) = std::thread::Builder::new()
+        .name("bunt-comp-bus".into())
+        .spawn(move || stay_on_bus(&api, &watched, joined))
+    {
+        tracing::warn!("failed to watch the session bus: {err}");
+    }
     for command in commands {
+        // 끊긴 동안의 명령은 버린다. 신호를 듣던 프로그램도 같은 버스에서 떨어졌고 다시 붙으면 지금 값을 읽는다.
+        // 그동안 누른 단축키와 입력 소스 전환을 나중에 몰아서 하지도 않는다
+        let Some(connection) = bus.lock().unwrap().clone() else {
+            tracing::debug!("not on the session bus; dropped {command:?}");
+            continue;
+        };
         match command {
             Command::OutputsChanged => emit(&connection, "OutputsChanged", &()),
             Command::ClamshellChanged => emit(&connection, "ClamshellChanged", &()),
             Command::StayAwakeChanged(on) => emit(&connection, "StayAwakeChanged", &(on,)),
             Command::PointerDevicesChanged => emit(&connection, "PointerDevicesChanged", &()),
-            Command::ToggleInputMethod => toggle_input_method(&connection),
-            Command::CapsLockTapped => {
-                if input_methods(&connection).1.len() >= 2 {
-                    toggle_input_method(&connection);
-                } else {
+            Command::ToggleInputMethod => {
+                if let Err(err) = input_methods(&connection)
+                    .and_then(|sources| next_input_method(&connection, sources))
+                {
+                    tracing::warn!("failed to switch the input method: {err}");
+                }
+            }
+            Command::CapsLockTapped => match input_methods(&connection) {
+                Ok(sources) if sources.items.len() >= 2 => {
+                    if let Err(err) = next_input_method(&connection, sources) {
+                        tracing::warn!("failed to switch the input method: {err}");
+                    }
+                }
+                Ok(_) => {
                     // 컴포지터가 끝나는 중이면 받을 곳이 없다
                     let _ = requests.send(Request::ToggleCapsLock);
                 }
-            }
+                // 입력 소스가 하나뿐인 것과 다르다. Caps Lock을 켜면 전환하려던 사람은 대문자를 치게 된다
+                Err(err) => tracing::warn!(
+                    "cannot read the input sources; the Caps Lock key does nothing: {err}"
+                ),
+            },
             Command::ShortcutsChanged => emit(&connection, "ShortcutsChanged", &()),
             Command::ShortcutActivated(id) => emit(&connection, "ShortcutActivated", &(id,)),
             Command::Notify { title, body } => notify(&connection, &title, &body),
@@ -832,40 +904,37 @@ fn emit<B: serde::Serialize + DynamicType>(
     }
 }
 
-/// 입력 소스를 바꾼다. 입력기가 아직 입력 칸을 만난 적이 없으면 fcitx5의 Toggle이 아무 일도
+/// 입력기(fcitx5)의 지금 그룹
+struct InputMethods {
+    /// 지금 입력 소스
+    current: Option<String>,
+    items: Vec<String>,
+}
+
+/// 다음 입력 소스로 바꾼다. 입력기가 아직 입력 칸을 만난 적이 없으면 fcitx5의 Toggle이 아무 일도
 /// 하지 않으므로, 현재 그룹의 다음 입력기를 직접 고른다
-fn toggle_input_method(connection: &blocking::Connection) {
-    let (current, items) = input_methods(connection);
+fn next_input_method(connection: &blocking::Connection, sources: InputMethods) -> zbus::Result<()> {
+    let InputMethods { current, items } = sources;
     let next = current
         .as_ref()
         .and_then(|current| items.iter().position(|item| item == current))
         .map(|index| items[(index + 1) % items.len()].clone())
         .or_else(|| items.get(1).cloned());
-    let result = match next {
-        Some(next) => fcitx::<_, ()>(connection, "SetCurrentIM", &(next,)),
-        None => fcitx::<_, ()>(connection, "Toggle", &()),
-    };
-    if let Err(err) = result {
-        tracing::warn!("failed to switch the input method: {err}");
+    match next {
+        Some(next) => fcitx(connection, "SetCurrentIM", &(next,)),
+        None => fcitx(connection, "Toggle", &()),
     }
 }
 
-/// 지금 입력 소스와 지금 그룹의 입력 소스들. 입력기(fcitx5)가 없으면 둘 다 비어 있다
-fn input_methods(connection: &blocking::Connection) -> (Option<String>, Vec<String>) {
-    let current: Option<String> = fcitx(connection, "CurrentInputMethod", &()).ok();
-    let group: Option<String> = fcitx(connection, "CurrentInputMethodGroup", &()).ok();
-    let items: Vec<String> = group
-        .and_then(|group| {
-            fcitx::<_, (String, Vec<(String, String)>)>(
-                connection,
-                "InputMethodGroupInfo",
-                &(group,),
-            )
-            .ok()
-        })
-        .map(|(_layout, items)| items.into_iter().map(|(name, _)| name).collect())
-        .unwrap_or_default();
-    (current, items)
+/// 입력기에 지금 그룹의 입력 소스를 묻는다. 입력기가 없거나(다시 뜨는 중) 버스가 끊겨 묻지 못하면 오류다
+fn input_methods(connection: &blocking::Connection) -> zbus::Result<InputMethods> {
+    let group: String = fcitx(connection, "CurrentInputMethodGroup", &())?;
+    let (_layout, items): (String, Vec<(String, String)>) =
+        fcitx(connection, "InputMethodGroupInfo", &(group,))?;
+    Ok(InputMethods {
+        current: fcitx(connection, "CurrentInputMethod", &()).ok(),
+        items: items.into_iter().map(|(name, _)| name).collect(),
+    })
 }
 
 /// fcitx5의 메서드를 부른다. fcitx5가 없으면 D-Bus가 띄우지 않게 한다(NoAutoStart). fcitx5 꾸러미의 D-Bus 활성화
@@ -883,11 +952,13 @@ where
         .ok_or(zbus::Error::InvalidReply)
 }
 
+/// 버스에 다시 붙을 때마다 복제해 객체로 둔다. 복제해도 같은 상태를 가리킨다
+#[derive(Clone)]
 struct Api {
     snapshot: Arc<Mutex<Snapshot>>,
-    requests: Mutex<LoopSender<Request>>,
+    requests: Arc<Mutex<LoopSender<Request>>>,
     /// 마지막으로 받은 SelectScreenshotArea의 번호 (셸의 단조 시계)
-    area_serial: AtomicU64,
+    area_serial: Arc<AtomicU64>,
 }
 
 impl Api {
@@ -2950,5 +3021,232 @@ mod tests {
         assert!(
             matches!(next(), Request::OutputRotation { name, degrees } if name == "DP-2" && degrees == 0)
         );
+    }
+
+    /// 이 시험만 다른 프로세스에서 다시 돌린다. 그 안의 세션 버스 주소는 시험의 빈 디렉터리 안 소켓이고 버스는 시험이
+    /// 띄운다([`Daemon`]). 그 안이면 소켓의 경로를, 밖이면 다 돌린 뒤 None을 준다. dbus-daemon이 없으면 건너뛴다
+    fn inside_own_bus(test: &str) -> Option<std::path::PathBuf> {
+        const INSIDE: &str = "BUNT_COMP_TEST_BUS_SOCKET";
+        if let Some(socket) = std::env::var_os(INSIDE) {
+            return Some(socket.into());
+        }
+        if !std::path::Path::new(DBUS_DAEMON).exists() {
+            eprintln!("no {DBUS_DAEMON}; skipping");
+            return None;
+        }
+        let dir = std::env::temp_dir().join(format!("{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("bus");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("dbus::tests::{test}"), "--nocapture"])
+            .env(INSIDE, &socket)
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", socket.display()),
+            )
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        None
+    }
+
+    const DBUS_DAEMON: &str = "/usr/bin/dbus-daemon";
+    const BUS_WAIT: Duration = Duration::from_secs(10);
+
+    /// 시험이 띄운 세션 버스. 놓으면 메모리가 모자랄 때의 커널처럼 SIGKILL로 끝낸다
+    struct Daemon(std::process::Child);
+
+    impl Daemon {
+        fn start(socket: &std::path::Path) -> Self {
+            // 죽은 버스가 남긴 소켓이면 치운다
+            let _ = std::fs::remove_file(socket);
+            let child = std::process::Command::new(DBUS_DAEMON)
+                .args(["--session", "--nofork", "--nopidfile"])
+                .arg(format!("--address=unix:path={}", socket.display()))
+                .spawn()
+                .unwrap();
+            until("the bus socket", || socket.exists().then_some(()));
+            Self(child)
+        }
+    }
+
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            self.0.kill().unwrap();
+            self.0.wait().unwrap();
+        }
+    }
+
+    /// 값이 나올 때까지 되풀이해 본다
+    fn until<T>(what: &str, mut read: impl FnMut() -> Option<T>) -> T {
+        let deadline = std::time::Instant::now() + BUS_WAIT;
+        loop {
+            if let Some(value) = read() {
+                return value;
+            }
+            assert!(std::time::Instant::now() < deadline, "no {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn ask_input_mode(connection: &blocking::Connection) -> Option<String> {
+        connection
+            .call_method(
+                Some(BUS_NAME),
+                OBJECT_PATH,
+                Some(INTERFACE),
+                "GetInputMode",
+                &(),
+            )
+            .ok()?
+            .body()
+            .deserialize()
+            .ok()
+    }
+
+    /// 입력기 노릇을 하는 객체: 입력 소스들과 지금 것
+    struct Fcitx {
+        items: Vec<&'static str>,
+        current: Arc<Mutex<String>>,
+    }
+
+    #[interface(name = "org.fcitx.Fcitx.Controller1")]
+    impl Fcitx {
+        fn current_input_method_group(&self) -> &str {
+            "Default"
+        }
+
+        fn input_method_group_info(&self, _group: &str) -> (String, Vec<(String, String)>) {
+            let items = self.items.iter();
+            (
+                "us".into(),
+                items
+                    .map(|item| (item.to_string(), String::new()))
+                    .collect(),
+            )
+        }
+
+        fn current_input_method(&self) -> String {
+            self.current.lock().unwrap().clone()
+        }
+
+        #[zbus(name = "SetCurrentIM")]
+        fn set_current_im(&self, name: String) {
+            *self.current.lock().unwrap() = name;
+        }
+    }
+
+    impl Fcitx {
+        /// 버스에 띄운다. 연결을 놓으면 이름이 사라진다
+        fn serve(items: &[&'static str]) -> (blocking::Connection, Arc<Mutex<String>>) {
+            let current = Arc::new(Mutex::new(items[0].to_string()));
+            let fcitx = Self {
+                items: items.to_vec(),
+                current: current.clone(),
+            };
+            let connection = blocking::connection::Builder::session()
+                .unwrap()
+                .serve_at(FCITX_PATH, fcitx)
+                .unwrap()
+                .name(FCITX_NAME)
+                .unwrap()
+                .build()
+                .unwrap();
+            (connection, current)
+        }
+    }
+
+    /// 세션 버스가 죽었다 다시 뜨면 이름과 객체가 돌아오고, 신호와 입력 소스 전환도 새 버스로 간다. 끊긴 동안의
+    /// 명령은 나중에 몰아서 하지 않는다
+    #[test]
+    fn a_restarted_session_bus_gets_the_compositor_back() {
+        use smithay::reexports::calloop::channel;
+
+        use crate::input_mode::InputMode;
+
+        let Some(socket) = inside_own_bus("a_restarted_session_bus_gets_the_compositor_back")
+        else {
+            return;
+        };
+        let daemon = Daemon::start(&socket);
+        let (requests, channel) = channel::channel();
+        let service = Service::start(requests);
+        let before = blocking::Connection::session().unwrap();
+        assert_eq!(until("GetInputMode", || ask_input_mode(&before)), "pointer");
+
+        drop(daemon);
+        before.closed();
+        service.update(|snapshot| snapshot.input_mode = InputMode::Touch);
+        service.send(Command::InputModeChanged(InputMode::Touch));
+        service.send(Command::ToggleInputMethod);
+        service.send(Command::CapsLockTapped);
+        // 버스가 바로 돌아오지 않아도 된다
+        std::thread::sleep(REJOIN_FIRST * 2);
+
+        // 입력기가 컴포지터보다 먼저 붙어 있어도 끊긴 동안 누른 키로 바뀌지 않는다
+        let _daemon = Daemon::start(&socket);
+        let (_fcitx, current) = Fcitx::serve(&["keyboard-us", "hangul"]);
+        let after = blocking::Connection::session().unwrap();
+        assert_eq!(until("GetInputMode", || ask_input_mode(&after)), "touch");
+        assert_eq!(*current.lock().unwrap(), "keyboard-us");
+        assert!(channel.try_recv().is_err());
+
+        service.send(Command::ToggleInputMethod);
+        until("the next input source", || {
+            (*current.lock().unwrap() == "hangul").then_some(())
+        });
+        let proxy = blocking::Proxy::new(&after, BUS_NAME, OBJECT_PATH, INTERFACE).unwrap();
+        let mut signals = proxy.receive_signal("InputModeChanged").unwrap();
+        service.send(Command::InputModeChanged(InputMode::Pointer));
+        let signal = signals.next().unwrap();
+        assert_eq!(
+            signal.body().deserialize::<(String,)>().unwrap().0,
+            "pointer"
+        );
+    }
+
+    /// 짧게 누른 Caps Lock: 입력 소스가 둘이면 바꾸고, 하나뿐이면 Caps Lock을 켜고 끄게 하고, 입력기에 묻지 못하면
+    /// 아무것도 하지 않는다
+    #[test]
+    fn caps_lock_is_not_toggled_when_the_input_sources_cannot_be_read() {
+        use smithay::reexports::calloop::channel;
+
+        let Some(socket) =
+            inside_own_bus("caps_lock_is_not_toggled_when_the_input_sources_cannot_be_read")
+        else {
+            return;
+        };
+        let _daemon = Daemon::start(&socket);
+        let (requests, channel) = channel::channel();
+        let service = Service::start(requests);
+
+        // 입력기가 없다. 뒤에 보낸 신호가 왔으면 앞의 누름은 다 처리했다
+        let connection = blocking::Connection::session().unwrap();
+        let proxy = blocking::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE).unwrap();
+        let mut signals = proxy.receive_signal("ShortcutsChanged").unwrap();
+        service.send(Command::CapsLockTapped);
+        service.send(Command::ShortcutsChanged);
+        signals.next().unwrap();
+        assert!(channel.try_recv().is_err());
+
+        let (fcitx, current) = Fcitx::serve(&["keyboard-us", "hangul"]);
+        service.send(Command::CapsLockTapped);
+        until("the next input source", || {
+            (*current.lock().unwrap() == "hangul").then_some(())
+        });
+        assert!(channel.try_recv().is_err());
+        fcitx.close().unwrap();
+
+        let (_fcitx, current) = Fcitx::serve(&["keyboard-us"]);
+        service.send(Command::CapsLockTapped);
+        let request = until("ToggleCapsLock", || channel.try_recv().ok());
+        assert!(matches!(request, Request::ToggleCapsLock));
+        assert_eq!(*current.lock().unwrap(), "keyboard-us");
     }
 }
