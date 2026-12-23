@@ -103,6 +103,9 @@ const SCREENSHOTS_KEPT: usize = 20;
 /// 세션을 열 때 접근성을 켜며 버스의 답을 기다리는 시간. 로그인 중의 VM에서는 접근성 버스가 뜨는 데
 /// 5초 넘게 걸렸다. 컴포지터는 기다리지 않는다
 const PREPARE_WAIT: Duration = Duration::from_secs(30);
+/// 세션 버스에 다시 붙은 뒤 컴포지터도 돌아오기를 기다리는 시간. 컴포지터는 버스가 죽고 0.2초 뒤부터 간격을
+/// 늘리며 다시 붙는다 (comp/src/dbus.rs의 stay_on_bus)
+const REJOIN_WAIT: Duration = Duration::from_secs(3);
 
 /// 동작의 대상: 앱(접근성 버스 이름), 창, 요소와 그 부모. press는 요소 없이 창에만 보낼 수 있다
 struct Target {
@@ -142,6 +145,8 @@ struct Rendered {
 #[derive(Default)]
 struct Agent {
     a11y: Option<A11y>,
+    /// 마지막으로 붙은 접근성 버스 (A11y::bus_id). 세션의 ref는 이 버스의 이름으로 앱을 가리킨다
+    a11y_bus: Option<String>,
     /// 세션 버스. 요청마다 컴포지터에 화면이 잠겼는지 묻는다
     session: Option<zbus::Connection>,
     sessions: Sessions,
@@ -710,17 +715,31 @@ impl Agent {
     /// 화면이 잠겼는지 컴포지터에 묻는다 (atspi::screen_locked). 세션 버스에 붙지 못하면 잠긴 것으로 본다:
     /// 앱의 트리는 접근성 버스로 읽으므로 세션 버스 없이도 읽힐 수 있다
     async fn screen_locked(&mut self) -> bool {
-        if self.session.is_none() {
-            self.session = zbus::Connection::session()
-                .await
-                .inspect_err(|err| tracing::warn!("no session bus: {err}"))
-                .ok();
-        }
-        match &self.session {
-            Some(session) => atspi::screen_locked(session).await,
+        match self.session_bus().await {
+            Ok(session) => atspi::screen_locked(&session).await,
             // 잠겼는지 모르면 거절한다
-            None => true,
+            Err(err) => {
+                tracing::warn!("no session bus: {err}");
+                true
+            }
         }
+    }
+
+    /// 세션 버스. 처음 쓸 때 붙고, 끊겼으면 다시 붙는다: 메모리가 모자라 커널이 dbus-daemon을 끝내면 systemd가 곧
+    /// 다시 띄운다. 끊긴 연결을 계속 쓰던 때는 데몬이 끝날 때까지 화면이 잠긴 것으로 보고 모두 거절했다
+    async fn session_bus(&mut self) -> zbus::Result<zbus::Connection> {
+        if let Some(session) = &self.session
+            && !session.is_closed()
+        {
+            return Ok(session.clone());
+        }
+        let session = zbus::Connection::session().await?;
+        if self.session.replace(session.clone()).is_some() {
+            tracing::warn!("lost the session bus; joined it again");
+            // 컴포지터보다 먼저 붙었으면 잠그지 않은 화면을 잠겼다고 알리게 된다
+            atspi::wait_for_compositor(&session, REJOIN_WAIT).await;
+        }
+        Ok(session)
     }
 
     async fn run_method(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
@@ -929,14 +948,24 @@ impl Agent {
         })
     }
 
-    /// 접근성 버스. 처음 쓸 때 붙고, 호출이 실패하면 다음 요청에서 다시 붙는다
+    /// 접근성 버스. 처음 쓸 때 붙고, 연결이 끊겼으면 다시 붙는다. 호출이 실패해도 다음 요청에서 다시 붙는다
     async fn a11y(&mut self) -> Result<A11y, Failure> {
-        if let Some(a11y) = &self.a11y {
+        if let Some(a11y) = &self.a11y
+            && !a11y.is_closed()
+        {
             return Ok(a11y.clone());
         }
         let a11y = A11y::connect()
             .await
             .map_err(|err| agent_error(format!("cannot reach the accessibility bus: {err}")))?;
+        let bus = a11y.bus_id();
+        if self
+            .a11y_bus
+            .replace(bus.clone())
+            .is_some_and(|old| old != bus)
+        {
+            self.sessions.forget_bus();
+        }
         self.a11y = Some(a11y.clone());
         Ok(a11y)
     }
