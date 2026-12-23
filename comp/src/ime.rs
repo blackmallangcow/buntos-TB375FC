@@ -60,6 +60,14 @@ const MAX_RESTARTS: u32 = 5;
 pub struct InputMethodProcess {
     started: Option<Instant>,
     restarts: u32,
+    /// 입력기가 돌고 있거나 곧 다시 뜬다. 설정에 없거나, 띄우지 못했거나, 거듭 끝나 그만 띄우면 거짓이다
+    expected: bool,
+}
+
+impl InputMethodProcess {
+    pub fn is_expected(&self) -> bool {
+        self.expected
+    }
 }
 
 /// 입력기가 앱에 보이고 있는 조합 중인 글자. input-method-v2의 set_preedit_string은 다음 commit에
@@ -120,7 +128,9 @@ impl BuntState {
             input_method: true,
             ..ClientState::default()
         };
-        let Some(mut child) = self.spawn_trusted(&command, client) else {
+        let child = self.spawn_trusted(&command, client);
+        self.input_method_process.expected = child.is_some();
+        let Some(mut child) = child else {
             return;
         };
         self.input_method_process.started = Some(Instant::now());
@@ -170,6 +180,7 @@ impl BuntState {
         process.restarts += 1;
         if process.restarts > MAX_RESTARTS {
             tracing::warn!("the input method keeps exiting; not restarting it again");
+            process.expected = false;
             return;
         }
         tracing::warn!("the input method exited; restarting it");
