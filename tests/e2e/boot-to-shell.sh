@@ -60,14 +60,29 @@ console() {
 # 못 찾은 것이 된다. 그래서 끝까지 읽어 센다
 wait_for() {
 	until (($(console | grep -a -c -E "$1") > 0)); do
-		if ! kill -0 "$vm_pid" 2>/dev/null || ((SECONDS >= deadline)); then
+		if ! kill -0 "$vm_pid" 2>/dev/null || ((SECONDS >= deadline)) || rebooted; then
 			return 1
 		fi
 		sleep 0.2
 	done
 }
+# 게스트가 시험 중에 다시 시동했는지. 넣은 명령이 사라져 답이 오지 않으므로 더 기다리지 않는다(2026-12-23: 제한 시간까지
+# 27분을 기다렸고, 콘솔 끝에는 새로 시동한 기록만 남아 까닭을 볼 수 없었다). 콘솔의 자동 로그인은 시동마다 한 번이다
+rebooted() {
+	(($(console | grep -a -c "automatic login") > 1))
+}
 fail() {
 	echo "실패($board): $1" >&2
+	if rebooted; then
+		echo "--- 게스트가 시험 중에 다시 시동했다. 그 앞의 마지막 답부터 콘솔 60줄" >&2
+		console | awk '/automatic login/ && ++logins > 1 { over = 1 }
+			over { next }
+			/^(E2E|PUSH)/ { n = 0 }
+			{ line[n++] = $0 }
+			END { for (i = 0; i < n && i < 60; i++) print line[i] }' >&2
+		echo "--- 다시 시동하기 전의 저널 마지막 40줄" >&2
+		tail -40 "$work/journal.log" >&2 || true
+	fi
 	echo "--- 콘솔 마지막 40줄" >&2
 	console | tail -40 >&2
 	# E2E_LOG_DIR: 실패한 때의 화면을 남긴다 (QEMU가 파일을 쓴다)
