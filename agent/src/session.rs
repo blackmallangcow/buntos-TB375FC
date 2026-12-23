@@ -7,6 +7,7 @@
 //! 사람과 AI가 한 컴퓨터를 함께 쓰므로 세션은 AI가 마지막으로 다룬 창(`Aim`)도 기억한다. ref 없는 키·글·휠은
 //! 그 창이 아직 키보드 포커스를 가졌을 때만 보내고, 범위 없는 스냅샷은 사람의 포커스가 아니라 그 창을 읽는다.
 //! ref는 그 앱의 프로세스(pid)에도 묶는다: 앱이 끝나거나 다시 뜨면 옛 ref가 새 앱의 요소를 가리키지 않는다.
+//! 접근성 버스가 다시 뜨면 이름을 처음부터 다시 나눠 주므로 옛 ref를 모두 버린다(`forget_bus`).
 
 use std::collections::HashMap;
 
@@ -32,8 +33,10 @@ pub struct Aim {
 pub struct Session {
     /// (접근성 버스 이름, 객체 경로) → ref 번호
     numbers: HashMap<(String, String), usize>,
-    /// ref 번호 - 1 → (버스, 경로)
+    /// ref 번호 - 1 - `forgotten` → (버스, 경로)
     targets: Vec<(String, String)>,
+    /// 버린 ref의 수. 번호는 이어서 매긴다: 옛 ref가 다른 요소를 가리키면 AI가 엉뚱한 것을 누른다
+    forgotten: usize,
     /// 범위 열쇠 → 지난번 트리
     last: HashMap<String, String>,
     /// 접근성 버스 이름 → ref를 줄 때 그 이름을 가졌던 프로세스
@@ -50,8 +53,9 @@ impl Session {
             Some(number) => *number,
             None => {
                 self.targets.push(key.clone());
-                self.numbers.insert(key, self.targets.len());
-                self.targets.len()
+                let number = self.forgotten + self.targets.len();
+                self.numbers.insert(key, number);
+                number
             }
         };
         format!("e{number}")
@@ -60,7 +64,8 @@ impl Session {
     /// ref가 가리키는 (버스, 경로)
     pub fn target(&self, reference: &str) -> Option<(&str, &str)> {
         let number: usize = reference.strip_prefix('e')?.parse().ok()?;
-        let (bus, path) = self.targets.get(number.checked_sub(1)?)?;
+        let index = number.checked_sub(self.forgotten + 1)?;
+        let (bus, path) = self.targets.get(index)?;
         Some((bus, path))
     }
 
@@ -88,6 +93,18 @@ impl Session {
     pub fn set_aim(&mut self, aim: Aim) {
         self.aim = Some(aim);
     }
+
+    /// 접근성 버스의 이름으로 적어 둔 것을 버린다. AI가 다룬 창은 pid와 제목으로도 알므로 남긴다
+    fn forget_bus(&mut self) {
+        self.forgotten += self.targets.len();
+        self.targets.clear();
+        self.numbers.clear();
+        self.last.clear();
+        self.pids.clear();
+        if let Some(aim) = &mut self.aim {
+            aim.window = None;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -98,6 +115,11 @@ pub struct Sessions {
 impl Sessions {
     pub fn get(&mut self, name: &str) -> &mut Session {
         self.sessions.entry(name.to_string()).or_default()
+    }
+
+    /// 접근성 버스가 새로 떴다: 옛 버스의 이름은 이제 다른 앱의 것이다
+    pub fn forget_bus(&mut self) {
+        self.sessions.values_mut().for_each(Session::forget_bus);
     }
 }
 
@@ -134,6 +156,39 @@ mod tests {
         session.bind(":1.3", 900);
         assert_eq!(session.pid_of(":1.3"), Some(812));
         assert_eq!(session.pid_of(":1.4"), None);
+    }
+
+    /// 새 접근성 버스는 이름을 처음부터 다시 나눠 준다: 옛 ref는 쓰지 못하고, 같은 이름을 받은 다른 앱의 요소는 새
+    /// 번호와 새 프로세스로 적는다
+    #[test]
+    fn refs_of_a_dead_accessibility_bus_are_not_reused() {
+        let mut sessions = Sessions::default();
+        let session = sessions.get("default");
+        assert_eq!(session.ref_for(":1.3", "/a"), "e1");
+        assert_eq!(session.ref_for(":1.3", "/b"), "e2");
+        session.bind(":1.3", 812);
+        session.remember("window :1.3 /a".into(), "old");
+        session.set_aim(Aim {
+            pid: 812,
+            title: "Untitled".into(),
+            window: Some((":1.3".into(), "/a".into())),
+            ..Aim::default()
+        });
+        sessions.forget_bus();
+
+        let session = sessions.get("default");
+        assert_eq!(session.target("e1"), None);
+        assert_eq!(session.target("e2"), None);
+        assert_eq!(session.pid_of(":1.3"), None);
+        assert_eq!(session.remember("window :1.3 /a".into(), "new"), None);
+        let aim = session.aim().unwrap();
+        assert_eq!((aim.pid, aim.window.as_ref()), (812, None));
+        assert_eq!(session.ref_for(":1.3", "/a"), "e3");
+        assert_eq!(session.target("e3"), Some((":1.3", "/a")));
+        session.bind(":1.3", 900);
+        assert_eq!(session.pid_of(":1.3"), Some(900));
+        sessions.forget_bus();
+        assert_eq!(sessions.get("default").ref_for(":1.3", "/a"), "e4");
     }
 
     #[test]
