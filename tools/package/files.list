@@ -25,6 +25,9 @@ buntos-desktop /etc/buntos/greeter.toml
 buntos-desktop /usr/lib/systemd/system/buntd-setup.service
 buntos-desktop /usr/lib/systemd/system/buntos-account.service
 buntos-desktop /usr/lib/systemd/system/greetd.service.d/buntos.conf
+# 메모리가 모자랄 때 세션 버스 같은 사용자 서비스가 앱보다 먼저 끝나지 않게 한다
+buntos-desktop /usr/lib/systemd/system/user@.service.d/10-buntos-oom.conf
+buntos-desktop /usr/lib/systemd/user.conf.d/10-buntos-oom.conf
 buntos-desktop /usr/lib/tmpfiles.d/bunt-greeter.conf
 buntos-desktop /usr/share/dbus-1/system-services/org.buntos.Setup1.service
 buntos-desktop /usr/share/dbus-1/system.d/org.buntos.Setup1.conf
