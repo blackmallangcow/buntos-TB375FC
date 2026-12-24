@@ -48,7 +48,7 @@ fn speed(max_packet: u16, companion: bool) -> Vec<u8> {
 fn os_desc(index: u16, body: &[u8]) -> Vec<u8> {
     let mut d = vec![0];
     d.extend((11 + body.len() as u32).to_le_bytes());
-    d.extend(1u16.to_le_bytes());
+    d.extend(0x0100u16.to_le_bytes());
     d.extend(index.to_le_bytes());
     d.extend(1u16.to_le_bytes());
     d.extend(body);

@@ -28,8 +28,8 @@ pub struct Request {
 
 impl Request {
     pub fn parse(version: &str, size: &str, sha256: &str) -> Result<Self, String> {
-        // 판 이름은 images/<판>의 폴더 이름이 된다
-        let ok = |c: char| c.is_ascii_alphanumeric() || "._+~-".contains(c);
+        // 판 이름은 images/<판>의 폴더 이름이 된다(recovery-action의 factory_name_ok와 같은 글자)
+        let ok = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
         if !version.starts_with(|c: char| c.is_ascii_alphanumeric())
             || version.len() > 40
             || !version.chars().all(ok)
@@ -311,6 +311,10 @@ impl Host for Link {
         match done {
             Ok(()) => {
                 l.offset = end;
+                // 다 받은 파일은 셸이 풀고 지운다. 쥐고 있으면 그 자리가 비지 않는다
+                if l.request.as_ref().is_some_and(|r| r.size == end) {
+                    l.image = None;
+                }
                 Ok(())
             }
             Err(e) => {
@@ -341,7 +345,7 @@ mod tests {
     #[test]
     fn request_rejects_anything_that_is_not_a_plain_name() {
         let ok = |v: &str| Request::parse(v, "1048576", SHA).is_ok();
-        for v in ["1.0.6", "1.0.6+r1002", "2027.1~rc1", "a"] {
+        for v in ["1.0.6", "1.0.6+r1002", "2027.1+rc1", "a"] {
             assert!(ok(v), "{v}");
         }
         for v in [

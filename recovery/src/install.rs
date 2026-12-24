@@ -120,7 +120,7 @@ pub struct Facts {
     pub root: u64,
     /// 안드로이드로 돌아갈 수 있나
     pub android: bool,
-    /// receive와 finish일 때: 받는 이미지와 그 파일, 받아 둔 크기
+    /// receive와 finish일 때: 받는 이미지. receive면 그 파일과 받아 둔 크기도
     pub request: Option<Request>,
     pub image: Option<PathBuf>,
     pub offset: u64,
@@ -144,6 +144,8 @@ impl Facts {
         };
         let request = match stage {
             Stage::New => None,
+            // 거의 끝난 디스크에는 청의 기록이 이미 지워졌을 수 있다
+            Stage::Finish if get("sha256").is_none() => None,
             _ => Some(Request::parse(
                 get("version").unwrap_or(""),
                 get("size").unwrap_or(""),

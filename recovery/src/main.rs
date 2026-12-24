@@ -24,6 +24,7 @@ mod gpt;
 mod input;
 mod install;
 mod link;
+mod lp;
 mod png;
 mod runner;
 mod share;
@@ -53,6 +54,9 @@ usage: buntos-recovery menu --entry auto|manual|bootloader|factory [--action PAT
        buntos-recovery install [--action PATH]
        buntos-recovery gpt status|apply DISK --from NAME --new NAME --gib N [--sector BYTES]
        buntos-recovery gpt save DISK FRONT BACK [--sector BYTES]
+       buntos-recovery volume DEVICE
+       buntos-recovery logical map SUPER PARTITION NAME
+       buntos-recovery logical unmap NAME
        buntos-recovery feed FILE PROGRESS [--sha256 HEX]
        buntos-recovery preview SCREEN OUT.png [WxH] [--facts FILE]";
 
@@ -111,6 +115,13 @@ fn main() -> ExitCode {
         ["share", dir, rest @ ..] => share(dir, rest),
         ["install", rest @ ..] => install(rest),
         ["gpt", what, disk, rest @ ..] => gpt_tool(what, disk, rest),
+        ["volume", dev] => disk::volume(Path::new(dev))
+            .map(|v| println!("kind={}\nlabel={}", v.kind, v.label))
+            .map_err(|e| format!("{dev}: {e}")),
+        ["logical", "map", disk, part, name] => {
+            lp::map(Path::new(disk), part, name).map(|p| println!("{}", p.display()))
+        }
+        ["logical", "unmap", name] => lp::unmap(name),
         ["feed", file, progress, rest @ ..] => feed(file, progress, rest),
         ["preview", screen, out, rest @ ..] => {
             let (size, opts) = match rest {
@@ -580,7 +591,8 @@ fn gpt_tool(what: &str, disk: &str, rest: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// 파일을 표준 출력으로 흘리며 진행을 적는다. --sha256이면 흘리는 대신 해시만 맞춰 본다
+/// 파일을 표준 출력으로 흘리며 진행을 적는다. --sha256이면 흘리면서 해시도 맞춰 본다. 읽는 쪽이 먼저 끝나도 해시는 끝까지
+/// 세어, 받은 파일이 틀린 것인지 푸는 쪽이 멈춘 것인지 가른다
 fn feed(file: &str, progress: &str, rest: &[&str]) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
@@ -590,6 +602,7 @@ fn feed(file: &str, progress: &str, rest: &[&str]) -> Result<(), String> {
     let total = f.metadata().map_err(|e| format!("{file}: {e}"))?.len();
     let mut out = std::io::stdout().lock();
     let mut hash = Sha256::new();
+    let mut stopped = None;
     let mut buf = vec![0; 1 << 20];
     let mut done = 0u64;
     loop {
@@ -597,9 +610,13 @@ fn feed(file: &str, progress: &str, rest: &[&str]) -> Result<(), String> {
         if n == 0 {
             break;
         }
+        if stopped.is_none() {
+            stopped = out.write_all(&buf[..n]).err();
+        }
         match want {
             Some(_) => hash.update(&buf[..n]),
-            None => out.write_all(&buf[..n]).map_err(|e| format!("feed: {e}"))?,
+            None if stopped.is_some() => break,
+            None => {}
         }
         done += n as u64;
         if done.is_multiple_of(16 << 20) || done == total {
@@ -612,7 +629,9 @@ fn feed(file: &str, progress: &str, rest: &[&str]) -> Result<(), String> {
     }
     match want {
         Some(w) if link::hex(&hash.finalize()) != w => Err("image checksum mismatch".into()),
-        _ => out.flush().map_err(|e| format!("feed: {e}")),
+        _ => stopped
+            .map_or_else(|| out.flush(), Err)
+            .map_err(|e| format!("feed: {e}")),
     }
 }
 

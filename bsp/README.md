@@ -33,10 +33,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 | `kernel-header` | 부트로더가 읽는 안드로이드 부트 이미지의 머리 판(`header_version`) | `buntos-bootimg`, `buntos-flash` |
 | `android-partition` | 남겨 둔 안드로이드의 부트 이미지가 있는 파티션. 도구는 여기에 쓰지 않고, 복구 메뉴의 "안드로이드로 돌아가기"가 이 슬롯으로 켠다. 안드로이드를 남기지 않는 기기는 적지 않는다 | `buntos-bootimg`, 복구 메뉴, `buntos-flash` |
 | `flash-partitions` | PC에서 fastboot로 쓸 수 있는 파티션과 그 크기(MiB), `<파티션>:<크기>`. 여기 없는 파티션은 쓰지 않고, 기기의 크기가 다르면 모르는 배치로 보고 멈춘다 | `buntos-flash` |
-| `root-partition` | 루트(btrfs)를 두는 파티션 | 설치 모드(아직 없다) |
-| `root-from` | `root-partition`을 새로 만들려고 줄이는 파티션. 적지 않으면 새로 만들지 않고 `root-partition`을 통째로 쓴다 | 설치 모드(아직 없다) |
-| `root-gib` | `root-from`에서 떼어 낼 크기(GiB) | 설치 모드(아직 없다) |
-| `firmware-sources` | 펌웨어와 보정값을 읽어 올 안드로이드 파티션, `<원천>:<파티션>:<파일 시스템>`. 원천은 `firmware/manifest.tsv`의 경로 앞마디다. GPT에 없는 이름은 `super` 안의 논리 파티션이다 | 설치 모드(아직 없다) |
+| `root-partition` | 루트(btrfs)를 두는 파티션 | 설치 모드(`recovery/install-action`) |
+| `root-from` | `root-partition`을 새로 만들려고 줄이는 파티션. 적지 않으면 새로 만들지 않고 `root-partition`을 통째로 쓴다 | 설치 모드(`recovery/install-action`) |
+| `root-gib` | `root-from`에서 떼어 낼 크기(GiB) | 설치 모드(`recovery/install-action`) |
+| `erase-partitions` | `root-from`을 줄일 때 앞을 비워 안드로이드가 새로 만들게 할 파티션. `userdata`, `metadata`, `cache`만 적을 수 있다 | 설치 모드(`recovery/install-action`) |
+| `firmware-sources` | 펌웨어와 보정값을 읽어 올 안드로이드 파티션, `<원천>:<파티션>:<파일 시스템>`. 원천은 `firmware/manifest.tsv`의 경로 앞마디다. GPT에 없는 이름은 `super` 안의 논리 파티션이다 | 설치 모드(`recovery/install-action`) |
 
 `tests/unit/board-conf-test.sh`가 모든 보드의 파일에서 모르는 이름, 틀린 꼴, 서로 맞지 않는 값을 찾는다.
 

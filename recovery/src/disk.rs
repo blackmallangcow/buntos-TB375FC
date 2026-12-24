@@ -305,6 +305,40 @@ pub fn trim(mount: &Path) -> io::Result<u64> {
     Ok(range.len)
 }
 
+/// 장치에 든 btrfs의 슈퍼블록(첫 벌, 64KiB 자리)에서 본 것
+#[derive(Debug, PartialEq, Eq)]
+pub struct Volume {
+    /// `btrfs`, `blank`(비었거나 mkfs가 도중에 멈췄다), `other`
+    pub kind: &'static str,
+    pub label: String,
+}
+
+/// 설치 모드가 "아직 설치하지 않은 디스크"와 "설치하던 디스크"를 가를 때 쓴다. 붙이지 않고 읽기만 한다
+pub fn volume(dev: &Path) -> io::Result<Volume> {
+    const SUPER: u64 = 64 << 10;
+    const MAGIC: usize = 0x40;
+    const LABEL: usize = 0x12b;
+    let mut b = [0u8; 4096];
+    File::open(dev)?.read_exact_at(&mut b, SUPER)?;
+    let kind = match &b[MAGIC..MAGIC + 8] {
+        b"_BHRfS_M" => "btrfs",
+        // mkfs.btrfs는 다 만들 때까지 이 표시를 적어 둔다
+        b"!BHRfS_M" | [0, 0, 0, 0, 0, 0, 0, 0] => "blank",
+        _ => "other",
+    };
+    let label = match kind {
+        "btrfs" => b[LABEL..LABEL + 256]
+            .split(|&c| c == 0)
+            .next()
+            .unwrap_or_default(),
+        _ => &[],
+    };
+    Ok(Volume {
+        kind,
+        label: crate::facts::clean(&String::from_utf8_lossy(label), 64),
+    })
+}
+
 // --- misc ---------------------------------------------------------------------------------------------------------
 
 /// misc 안 bootloader_control의 자리(AOSP bootloader_message_ab의 slot_suffix 칸)
@@ -485,6 +519,30 @@ mod tests {
         let crc = crc32(&b[..28]);
         b[28..32].copy_from_slice(&crc.to_le_bytes());
         b
+    }
+
+    #[test]
+    fn reads_the_btrfs_label() {
+        let p = std::env::temp_dir().join(format!("buntos-volume-{}", std::process::id()));
+        let see = |magic: &[u8], label: &[u8]| {
+            let mut b = vec![0u8; 68 << 10];
+            b[0x10040..0x10040 + magic.len()].copy_from_slice(magic);
+            b[0x1012b..0x1012b + label.len()].copy_from_slice(label);
+            std::fs::write(&p, b).unwrap();
+            let v = volume(&p).unwrap();
+            (v.kind, v.label)
+        };
+        assert_eq!(
+            see(b"_BHRfS_M", b"buntos-install"),
+            ("btrfs", "buntos-install".into())
+        );
+        assert_eq!(see(b"_BHRfS_M", b""), ("btrfs", String::new()));
+        assert_eq!(see(b"!BHRfS_M", b"buntos"), ("blank", String::new()));
+        assert_eq!(see(b"", b""), ("blank", String::new()));
+        assert_eq!(see(b"F2FS", b"x"), ("other", String::new()));
+        std::fs::write(&p, b"short").unwrap();
+        assert!(volume(&p).is_err());
+        std::fs::remove_file(&p).unwrap();
     }
 
     #[test]

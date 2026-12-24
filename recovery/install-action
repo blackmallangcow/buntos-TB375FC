@@ -1,0 +1,462 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 설치 모드(buntos-recovery install)의 디스크 일. initramfs의 busybox sh에서 돈다. 화면, 키, USB는 buntos-recovery가 쥐고, 이
+# 스크립트는 디스크만 만진다. 모든 보드가 같은 파일을 쓰고, 기기마다 다른 것은 보드 설명(bsp/README.md)에서 읽는다.
+#
+# 약속은 recovery-action과 같다(recovery/src/runner.rs).
+# - 디스크를 바꾸는 순간 changed=1을 먼저 낸다
+# - 실패는 0이 아닌 종료이고, 표준 에러의 마지막 줄이 화면과 컴퓨터에 나오는 까닭이다(영어)
+# 어디까지 됐는지는 디스크에만 적는다. 어느 일이 어디서 끊겨도 다시 켜면 probe가 디스크를 보고 이어 갈 자리를 정한다.
+#
+# 사용법: install-action <일>
+#   wanted <root= 값>  이 디스크가 설치 모드로 갈 것인가(0이면 간다). init이 루트로 넘어가기 전에 부른다
+#   probe     화면이 쓸 사실(key=value)을 낸다. stage=new면 아무것도 바꾸지 않고, 펌웨어를 꺼낼 수 있는지까지 미리 본다
+#   prepare   새 루트 파티션을 만들고(root-from이 있으면 줄여서) btrfs로 채운다. 이미 만들었으면 받을 이미지만 바꾼다.
+#             환경 INSTALL_VERSION, INSTALL_SIZE, INSTALL_SHA256
+#   unpack    받은 이미지의 해시를 보며 images/<판>으로 푼다
+#   firmware  안드로이드 쪽 파티션의 펌웨어와 보정값을 firmware/에 둔다
+#   finish    공장 초기화와 같은 길(recovery-action factory)로 루트를 만들고 설치를 마친다
+#   android   안드로이드로 켠다(recovery-action android)
+#
+# 디스크에 남기는 것(btrfs 맨 위). 이름표가 buntos-install인 동안은 설치하던 디스크이고, 다 되면 buntos로 바꾼다.
+#   install/request   받을 이미지(version=, size=, sha256=)
+#   install/image     받은 만큼. 크기가 곧 받은 자리다
+#   images/<판>, firmware/   공장 초기화가 쓰는 배치 그대로(bsp/lenovo-tb375fc/README.md의 "공장 초기화")
+# 시험(install-action-test.sh)은 BUNTOS_INSTALL_* 값으로 자리를 바꾼다.
+# shellcheck disable=SC3043 # busybox sh는 local을 안다
+set -u
+
+export PATH="${BUNTOS_INSTALL_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
+RUN=${BUNTOS_INSTALL_RUN:-/run/buntos}
+LIB=${BUNTOS_INSTALL_LIB:-/usr/lib/buntos}
+TOOL=${BUNTOS_INSTALL_BIN:-buntos-recovery}
+RECOVERY_ACTION=${BUNTOS_INSTALL_RECOVERY_ACTION:-/usr/libexec/buntos/recovery-action}
+KMSG=${BUNTOS_INSTALL_KMSG:-/dev/kmsg}
+MISC=${BUNTOS_INSTALL_MISC:-}
+DIR=$RUN/install
+TOP=$DIR/top
+PROGRESS=${INSTALL_PROGRESS:-$DIR/progress}
+LABEL=buntos-install
+LABEL_DONE=buntos
+
+say() {
+	echo "install: $*" >>"$RUN/boot.log" 2>/dev/null
+	echo "<5>install: $*" >"$KMSG" 2>/dev/null
+}
+
+die() {
+	say "$*"
+	echo "$*" >&2
+	exit 1
+}
+
+# 이름=값 파일의 값. $1 파일, $2 이름
+info() {
+	sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
+}
+
+board() {
+	info "$LIB/board.conf" "$1"
+}
+
+# GPT 이름으로 블록 장치를 찾는다(init의 part와 같다)
+part() {
+	local u
+	u=$(grep -lxF "PARTNAME=$1" /sys/class/block/*/uevent 2>/dev/null | head -n 1)
+	[ -n "$u" ] && echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
+}
+
+# 파티션이 든 디스크
+disk_of() {
+	local d
+	d=$(readlink -f "/sys/class/block/${1##*/}/..") && [ -d "$d" ] && echo "/dev/${d##*/}"
+}
+
+bytes_of() {
+	echo $(($(cat "/sys/class/block/${1##*/}/size") * 512))
+}
+
+mounted() {
+	grep -q " $1 " /proc/mounts
+}
+
+root_part=$(board root-partition)
+root_from=$(board root-from)
+root_gib=$(board root-gib)
+
+# 장치의 btrfs 이름표. btrfs가 아니면 1
+label_of() {
+	"$TOOL" volume "$1" >"$DIR/volume" 2>/dev/null && [ "$(info "$DIR/volume" kind)" = btrfs ] || return 1
+	info "$DIR/volume" label
+}
+
+# 설치하던 우리 파티션인가. 맞으면 root에 장치를 담는다
+root=''
+ours() {
+	root=$(part "$root_part") || return 1
+	[ "$(label_of "$root")" = "$LABEL" ]
+}
+
+top_mount() {
+	mounted "$TOP" && return 0
+	mkdir -p "$TOP"
+	mount -t btrfs -o rw,subvolid=5 "$root" "$TOP" || die "cannot mount $root"
+}
+
+# 설치하던 디스크를 붙인다. 아니면 멈춘다
+open_ours() {
+	ours || die "no installation in progress on this disk"
+	top_mount
+}
+
+is_subvol() {
+	[ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %i "$1" 2>/dev/null)" = 256 ]
+}
+
+purge() {
+	[ -e "$1" ] || [ -L "$1" ] || return 0
+	"$TOOL" purge "$1" >&2 || die "cannot delete ${1#"$TOP"/}"
+}
+
+# --- 켤 때 ---------------------------------------------------------------------------------------------------------
+
+# 앞쪽 파티션 표를 쓰다 전원이 나갔으면 커널은 파티션을 하나도 보지 못한다(뒤쪽 표는 스스로 찾지 않는다). 표가 그 꼴일 때만
+# 뒤쪽 표로 앞쪽을 되살린다
+mend_table() {
+	local s d
+	for s in /sys/class/block/*; do
+		d=${s##*/}
+		[ ! -e "$s/partition" ] && [ "$(cat "$s/size")" != 0 ] || continue
+		set -- "$s/$d"*
+		[ ! -e "$1" ] || continue
+		"$TOOL" gpt status "/dev/$d" --from "$root_from" --new "$root_part" --gib "$root_gib" 2>/dev/null |
+			grep -qx state=lost || continue
+		say "the first partition table of $d is broken, rewriting it from the second"
+		"$TOOL" gpt apply "/dev/$d" --from "$root_from" --new "$root_part" --gib "$root_gib" >/dev/null 2>>"$RUN/boot.log"
+	done
+}
+
+do_wanted() {
+	local kind
+	[ -n "$root_part" ] && [ "$1" = "PARTLABEL=$root_part" ] || exit 1
+	if [ -n "$root_from" ] && ! part "$root_part" >/dev/null && ! part "$root_from" >/dev/null; then
+		mend_table
+	fi
+	if ! root=$(part "$root_part"); then
+		[ -n "$root_from" ] && part "$root_from" >/dev/null || exit 1
+		say "there is no $root_part partition yet"
+		exit 0
+	fi
+	"$TOOL" volume "$root" >"$DIR/volume" 2>/dev/null || exit 1
+	kind=$(info "$DIR/volume" kind)
+	if [ "$kind" = btrfs ]; then
+		[ "$(info "$DIR/volume" label)" = "$LABEL" ] || exit 1
+		say "an installation on $root is not finished"
+	else
+		# root-from이 있으면 이 파티션은 우리가 만든 것이다. 비어 있지 않은데 btrfs가 아니면 망가진 것이므로 덮지 않고 복구로 보낸다
+		[ "$kind" = blank ] || [ -z "$root_from" ] || exit 1
+		say "$root holds no system ($kind)"
+	fi
+	exit 0
+}
+
+# --- 계획 ----------------------------------------------------------------------------------------------------------
+
+# 새 루트를 어디에 만드나. disk, state(fresh|half|ready|whole), new_first(바이트), root_bytes, android_now, android_after를 채운다
+plan() {
+	local from
+	android_after=0
+	if [ -z "$root_from" ]; then
+		root=$(part "$root_part") || die "no $root_part partition"
+		disk=$(disk_of "$root") || die "no disk for $root"
+		state=whole new_first=0
+		root_bytes=$(bytes_of "$root")
+		android_now=$root_bytes
+		return 0
+	fi
+	from=$(part "$root_from") || die "no $root_from partition"
+	disk=$(disk_of "$from") || die "no disk for $from"
+	"$TOOL" gpt status "$disk" --from "$root_from" --new "$root_part" --gib "$root_gib" >"$DIR/plan" 2>"$DIR/err" ||
+		die "$(tail -n 1 "$DIR/err" | sed 's/^buntos-recovery: //')"
+	state=$(info "$DIR/plan" state)
+	new_first=$(info "$DIR/plan" new_first)
+	root_bytes=$(info "$DIR/plan" new_bytes)
+	android_now=$(info "$DIR/plan" from_bytes)
+	android_after=$(info "$DIR/plan" from_bytes_after)
+	if [ -z "$android_now" ]; then
+		android_now=$(bytes_of "$from")
+		android_after=$android_now
+	fi
+}
+
+# --- 펌웨어 --------------------------------------------------------------------------------------------------------
+
+# 붙인 원천을 떼고 논리 파티션 장치를 없앤다. 디스크를 쥔 것이 남으면 파티션 표를 다시 읽지 못한다
+drop_sources() {
+	local d
+	for d in "$DIR"/src/*; do
+		[ -d "$d" ] || continue
+		! mounted "$d" || umount "$d" || return 1
+		rmdir "$d"
+	done
+	for d in $(cat "$DIR/mapped" 2>/dev/null); do
+		"$TOOL" logical unmap "$d" >&2 || return 1
+	done
+	rm -f "$DIR/mapped"
+}
+
+# 원천 하나를 읽기 전용으로 붙인다. $1 이름, $2 파티션, $3 파일 시스템
+open_source() {
+	local dev super opts=ro
+	if ! dev=$(part "$2"); then
+		super=$(part super) || die "no $2 partition"
+		echo "buntos-$2" >>"$DIR/mapped"
+		dev=$("$TOOL" logical map "$super" "$2" "buntos-$2" 2>"$DIR/err") ||
+			die "$(tail -n 1 "$DIR/err" | sed 's/^buntos-recovery: //')"
+	fi
+	# 저널을 되살리지 않는다. 안드로이드의 파티션에는 아무것도 쓰지 않는다
+	[ "$3" != ext4 ] || opts=ro,noload
+	mkdir -p "$DIR/src/$1"
+	mount -t "$3" -o "$opts" "$dev" "$DIR/src/$1" 2>"$DIR/err" || die "cannot read $2 ($3): $(tail -n 1 "$DIR/err")"
+}
+
+# firmware.list(원천의 경로, 목적지)대로 $1/files에 꺼내고 $1/SHA256SUMS를 적는다
+take_firmware() {
+	local s name rest src dest n=0
+	drop_sources || die "cannot release the Android partitions"
+	rm -rf "$1"
+	mkdir -p "$1/files" "$DIR/src"
+	for s in $(board firmware-sources); do
+		name=${s%%:*} rest=${s#*:}
+		open_source "$name" "${rest%%:*}" "${rest#*:}"
+	done
+	while IFS='	' read -r src dest; do
+		[ -s "$DIR/src/$src" ] || die "no $src on this tablet"
+		mkdir -p "$1/files/${dest%/*}"
+		cat "$DIR/src/$src" >"$1/files/$dest" && chmod 644 "$1/files/$dest" || die "cannot copy $src"
+		n=$((n + 1))
+	done <"$LIB/firmware.list"
+	drop_sources || die "cannot release the Android partitions"
+	(cd "$1/files" && find . -type f | sed 's|^\./||' | sort | tr '\n' '\0' | xargs -0 sha256sum) >"$1/SHA256SUMS" ||
+		die "cannot list the firmware"
+	[ "$(grep -c . "$1/SHA256SUMS")" = "$n" ] || die "the firmware list is incomplete"
+}
+
+firmware_ok() {
+	[ -d "$1/files" ] && [ -s "$1/SHA256SUMS" ] && (cd "$1/files" && sha256sum -c ../SHA256SUMS >/dev/null 2>&1)
+}
+
+# --- 이미지 --------------------------------------------------------------------------------------------------------
+
+# 이름 한 마디(recovery-action의 factory_name_ok와 같다)
+name_ok() {
+	case $1 in
+	'' | . | .. | *[!A-Za-z0-9._+-]*) return 1 ;;
+	esac
+	[ "${#1}" -le 100 ]
+}
+
+# 서브볼륨 $1이 이 보드에 설치할 수 있는 판 $2인가. 아니면 why에 까닭을 담는다
+image_ok() {
+	local k p i=$1/usr/lib/buntos
+	name_ok "$2" && is_subvol "$1" || { why="not an image"; return 1; }
+	[ "$("$TOOL" subvol-ro "$1" 2>/dev/null)" = ro=1 ] || { why="not read-only"; return 1; }
+	[ "$(info "$i/image.info" version)" = "$2" ] ||
+		{ why="this is version $(info "$i/image.info" version), not $2"; return 1; }
+	k=$(info "$i/image.info" kernel)
+	case $k in
+	*-"$(cat "$LIB/board")"-*) ;;
+	*) why="this image is for another device (kernel ${k:-unknown})"; return 1 ;;
+	esac
+	name_ok "$k" && [ -s "$1/usr/lib/modules/$k/modules.dep" ] || { why="no modules for kernel $k"; return 1; }
+	for p in dev release; do
+		[ -s "$i/boot/$k/boot-$p.img" ] || { why="no boot-$p.img"; return 1; }
+	done
+}
+
+# 푼 판의 이름. 청이 있으면 그 판만 본다
+unpacked() {
+	local i want
+	want=$(info "$TOP/install/request" version)
+	for i in "$TOP"/images/*; do
+		[ -z "$want" ] || [ "${i##*/}" = "$want" ] || continue
+		image_ok "$i" "${i##*/}" && echo "${i##*/}" && return 0
+	done
+	return 1
+}
+
+# --- 일 ------------------------------------------------------------------------------------------------------------
+
+do_probe() {
+	local v size have
+	echo "model=$(info "$RUN/recovery.env" model)"
+	echo "board=$(cat "$LIB/board")"
+	if [ -n "$(board android-partition)" ] && [ -e "${MISC:-$(part misc)}" ]; then echo android=1; fi
+	if ours; then
+		top_mount
+		echo "disk=$(disk_of "$root")"
+		v=$(info "$TOP/install/request" version) size=$(info "$TOP/install/request" size)
+		if [ -n "$v" ]; then
+			printf 'version=%s\nsize=%s\nsha256=%s\n' "$v" "$size" "$(info "$TOP/install/request" sha256)"
+		fi
+		have=$(stat -c %s "$TOP/install/image" 2>/dev/null) || have=0
+		if [ -f "$TOP/factory.pending" ] || [ -f "$TOP/factory.kernel" ] || unpacked >/dev/null ||
+			{ [ -n "$v" ] && [ "$have" = "$size" ]; }; then
+			echo stage=finish
+			return 0
+		elif [ -n "$v" ]; then
+			printf 'stage=receive\nimage=%s\noffset=%s\n' "$TOP/install/image" "$have"
+			return 0
+		fi
+		# 파일 시스템을 만든 직후에 꺼졌다. 받을 것을 모르니 처음처럼 묻는다
+		umount "$TOP" || die "cannot unmount $root"
+	fi
+	plan
+	take_firmware "$DIR/firmware"
+	cat <<-END
+		stage=new
+		disk=$disk
+		android_now=$android_now
+		android_after=$android_after
+		root=$root_bytes
+	END
+}
+
+write_request() {
+	mkdir -p "$TOP/install" && purge "$TOP/install/image" &&
+		printf 'version=%s\nsize=%s\nsha256=%s\n' "$1" "$2" "$3" >"$TOP/install/request.new" && sync &&
+		mv -f "$TOP/install/request.new" "$TOP/install/request" && sync ||
+		die "cannot write the request"
+}
+
+# $1 장치의 $2 바이트 자리부터 1MiB를 0으로
+zero() {
+	dd if=/dev/zero of="$1" bs=1048576 seek=$(($2 / 1048576)) count=1 conv=notrunc,fsync 2>"$DIR/err" ||
+		die "cannot write $1: $(tail -n 1 "$DIR/err")"
+}
+
+do_prepare() {
+	local p dev i=0 v=${INSTALL_VERSION:-} size=${INSTALL_SIZE:-} sha=${INSTALL_SHA256:-}
+	name_ok "$v" && [ -n "$size" ] && [ "${#sha}" = 64 ] || die "no image to install"
+	if ours; then
+		top_mount
+		echo changed=1
+		write_request "$v" "$size" "$sha"
+		say "receiving $v instead"
+		return 0
+	fi
+	plan
+	drop_sources || die "cannot release the Android partitions"
+	echo changed=1
+	say "making $root_part on $disk ($state, $root_bytes bytes at $new_first)"
+	case $state in
+	fresh | half)
+		# 새 파티션이 될 자리에 옛 btrfs가 남아 있으면, 표만 바뀌고 꺼졌을 때 그것으로 켜려 든다. 먼저 지운다
+		zero "$disk" "$new_first"
+		# 줄어든 파티션의 파일 시스템은 쓸 수 없다. 앞을 비워 두면 안드로이드가 다음에 켤 때 새로 만든다
+		for p in $(board erase-partitions); do
+			dev=$(part "$p") || die "no $p partition"
+			zero "$dev" 0
+		done
+		"$TOOL" gpt apply "$disk" --from "$root_from" --new "$root_part" --gib "$root_gib" >/dev/null 2>"$DIR/err" ||
+			die "$(tail -n 1 "$DIR/err" | sed 's/^buntos-recovery: //')"
+		;;
+	esac
+	until root=$(part "$root_part") && [ -b "$root" ]; do
+		i=$((i + 1))
+		[ "$i" -le 10 ] || die "the new $root_part partition did not appear"
+		sleep 1
+	done
+	mkfs.btrfs -q -f -L "$LABEL" "$root" >"$DIR/err" 2>&1 || die "mkfs.btrfs: $(tail -n 1 "$DIR/err")"
+	sync
+	top_mount
+	write_request "$v" "$size" "$sha"
+	say "ready to receive $v ($size bytes)"
+}
+
+do_unpack() {
+	local v size inc=$TOP/images/.incoming img=$TOP/install/image i rc why=''
+	open_ours
+	echo changed=1
+	if v=$(unpacked); then
+		say "images/$v is already there"
+		purge "$inc"
+		return 0
+	fi
+	[ ! -f "$TOP/factory.pending" ] || die "images/ has no usable image for the unfinished setup"
+	v=$(info "$TOP/install/request" version) size=$(info "$TOP/install/request" size)
+	[ -n "$v" ] && [ "$(stat -c %s "$img" 2>/dev/null)" = "$size" ] || die "the image is not complete"
+	[ ! -e "$TOP/images" ] || for i in "$TOP"/images/* "$inc"; do purge "$i"; done
+	mkdir -p "$inc" || die "cannot make images/.incoming"
+	# 받는 것은 해시를 맞춰 보기 전까지 .incoming 안에만 있다(buntos-factory receive와 같다)
+	{
+		"$TOOL" feed "$img" "$PROGRESS" --sha256 "$(info "$TOP/install/request" sha256)" 2>"$DIR/feed.err"
+		echo $? >"$DIR/feed.rc"
+	} | {
+		zstd -dcq 2>"$DIR/zstd.err"
+		echo $? >"$DIR/zstd.rc"
+	} | btrfs receive --chroot "$inc" >"$DIR/receive.err" 2>&1
+	rc=$?
+	if grep -q "checksum mismatch" "$DIR/feed.err"; then
+		purge "$inc"
+		purge "$img"
+		sync
+		die "the received image is damaged; it will be received again"
+	fi
+	[ "$rc" = 0 ] || die "btrfs receive: $(tail -n 1 "$DIR/receive.err")"
+	[ "$(cat "$DIR/zstd.rc")" = 0 ] || die "zstd: $(tail -n 1 "$DIR/zstd.err")"
+	[ "$(cat "$DIR/feed.rc")" = 0 ] || die "$(tail -n 1 "$DIR/feed.err" | sed 's/^buntos-recovery: //')"
+	image_ok "$inc/$v" "$v" || die "images/$v: ${why:-no such image in the file}"
+	# 받은 읽기 전용 서브볼륨은 다른 디렉터리로 옮길 수 없다. 읽기 전용 스냅숏을 뜨면 이름이 한 번에 생긴다
+	"$TOOL" snapshot "$inc/$v" "$TOP/images" "$v" >&2 || die "cannot name images/$v"
+	purge "$inc"
+	purge "$img"
+	sync
+	say "images/$v is ready"
+}
+
+do_firmware() {
+	open_ours
+	echo changed=1
+	if firmware_ok "$TOP/firmware"; then
+		say "firmware/ is already there"
+		return 0
+	fi
+	firmware_ok "$DIR/firmware" || take_firmware "$DIR/firmware"
+	purge "$TOP/firmware"
+	purge "$TOP/firmware.new"
+	cp -r "$DIR/firmware" "$TOP/firmware.new" && sync && firmware_ok "$TOP/firmware.new" || die "cannot save the firmware"
+	mv "$TOP/firmware.new" "$TOP/firmware" && sync || die "cannot name firmware/"
+	rm -rf "$DIR/firmware"
+	say "firmware/: $(grep -c . "$TOP/firmware/SHA256SUMS") files"
+}
+
+# recovery-action에 맡긴다. 그 출력의 changed=, next=는 그대로 화면에 간다
+recovery_action() {
+	printf 'root_dev=%s\nmodel=%s\n' "$root" "$(info "$RUN/recovery.env" model)" >"$DIR/recovery.env"
+	BUNTOS_RECOVERY_ENV=$DIR/recovery.env "$RECOVERY_ACTION" "$1"
+}
+
+do_finish() {
+	open_ours
+	echo changed=1
+	recovery_action factory || exit 1
+	# 여기까지 왔으면 다음 켜기는 새 루트다. 이름표를 바꾸는 것이 설치의 끝이다
+	btrfs filesystem label "$TOP" "$LABEL_DONE" 2>"$DIR/err" || die "cannot set the label: $(tail -n 1 "$DIR/err")"
+	sync
+	say "done"
+}
+
+mkdir -p "$DIR"
+case ${1:-} in
+wanted) do_wanted "${2:-}" ;;
+probe) do_probe ;;
+prepare) do_prepare ;;
+unpack) do_unpack ;;
+firmware) do_firmware ;;
+finish) do_finish ;;
+android) recovery_action android ;;
+*) die "unknown action: ${1:-}" ;;
+esac

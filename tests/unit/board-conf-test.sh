@@ -40,6 +40,7 @@ problems() {
 		kernel-header) [[ $value =~ ^[0-4]$ ]] ;;
 		flash-partitions) [[ $value =~ ^$part:$num(\ $part:$num)*$ ]] ;;
 		root-gib) [[ $value =~ ^$num$ ]] ;;
+		erase-partitions) [[ $value =~ ^$part(\ $part)*$ ]] ;;
 		firmware-sources) [[ $value =~ ^[a-z]+:$part:(erofs|ext4|vfat)(\ [a-z]+:$part:(erofs|ext4|vfat))*$ ]] ;;
 		*) echo "모르는 이름이다: $name" ;;
 		esac || echo "$name의 값이 틀린 꼴이다: $value"
@@ -71,6 +72,14 @@ problems() {
 		[[ -n ${v[root-partition]:-} && -n ${v[root-from]:-} && -n ${v[root-gib]:-} ]] ||
 			echo "root-from과 root-gib는 root-partition과 함께 셋을 모두 적는다"
 		[[ ${v[root-from]:-} != "${v[root-partition]:-}" ]] || echo "root-from과 root-partition이 같다"
+	fi
+	if [[ -n ${v[erase-partitions]:-} ]]; then
+		[[ -n ${v[root-from]:-} && " ${v[erase-partitions]} " == *" ${v[root-from]} "* ]] ||
+			echo "erase-partitions에는 줄이는 파티션(root-from)이 있어야 한다"
+		for item in ${v[erase-partitions]}; do
+			# 안드로이드를 새로 만들 수 있는 것만 지운다. 보정값이나 부트로더는 되살릴 길이 없다
+			[[ $item =~ ^(userdata|metadata|cache)$ ]] || echo "erase-partitions에 적을 수 없는 파티션이다: $item"
+		done
 	fi
 }
 
@@ -137,6 +146,10 @@ expect "안드로이드 슬롯에 쓰기" "적을 수 없는 파티션이다: bo
 expect "부트로더에 쓰기" "적을 수 없는 파티션이다: lk_b" "${k[@]}" "flash-partitions=boot_b:64 lk_b:16"
 expect "크기가 없는 root-from" "셋을 모두" root-partition=buntos root-from=userdata
 expect "자기에게서 떼어 내기" "root-from과 root-partition이 같다" root-partition=userdata root-from=userdata root-gib=80
+split=(root-partition=buntos root-from=userdata root-gib=80)
+expect "줄이는 파티션을 지우지 않는다" "root-from)이 있어야" "${split[@]}" erase-partitions=metadata
+expect "줄이지 않으면서 지운다" "root-from)이 있어야" root-partition=userdata erase-partitions=userdata
+expect "보정값을 지운다" "적을 수 없는 파티션이다: nvdata" "${split[@]}" "erase-partitions=userdata nvdata"
 expect "모르는 파일 시스템" "firmware-sources의 값이 틀린 꼴" firmware-sources=vendor:vendor_a:f2fs
 
 echo "통과 $pass, 실패 $fail"
