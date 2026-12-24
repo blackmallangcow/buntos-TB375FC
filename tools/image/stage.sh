@@ -152,7 +152,10 @@ for crate in greeter settings access face/faced; do
 		cp -a "$repo/$crate/data/root/." "$stage/"
 	fi
 done
-# apt 보호(apt-guard)의 공통 설정과 보드마다 다른 사실. 이미지에만 두면 이미 깐 기기에는 새 판이 가지 않는다
+# 이미지에 덮는 공통 파일(apt 보호, 기본 설정, 유닛, PAM). mkosi가 꾸러미를 깐 뒤에 같은 것을 덮지만, 꾸러미에도 넣어야
+# 이미 깐 기기에 새 판이 간다. 보드의 mkosi.extra는 tools/package/build.sh --board가 그 보드의 꾸러미로 만든다
+cp -a "$repo/image/mkosi.extra/." "$stage/"
+# apt 보호(apt-guard)의 공통 설정과 보드마다 다른 사실
 install -D -m 0644 "$repo/image/apt-guard.conf" "$stage/etc/buntos/apt-guard.conf"
 install -d "$stage/usr/lib/buntos/boards"
 install -m 0644 "$repo"/bsp/*/board/*.conf "$stage/usr/lib/buntos/boards/"

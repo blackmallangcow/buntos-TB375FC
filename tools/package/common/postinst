@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 새 설정 파일이 들어갔으니 preinst가 비켜 둔 옛 판을 지운다. 이 기기에 처음 온 유닛은 프리셋대로 켠다. 전부터 있던 유닛은
+# 사용자가 껐을 수 있어 건드리지 않는다. 띄우지는 않는다: 부팅 차례에 기대는 유닛이 많아 다음 부팅부터 돈다
+if [ "$1" = configure ]; then
+	for name in @CONFFILES@; do
+		rm -f "${DPKG_ROOT:-}$name.dpkg-bak"
+	done
+	new=${DPKG_ROOT:-}/var/lib/buntos/new-units.@PACKAGE@
+	if [ -s "$new" ] && command -v systemctl >/dev/null; then
+		while IFS=/ read -r kind unit; do
+			if [ "$kind" = user ]; then
+				systemctl ${DPKG_ROOT:+--root="$DPKG_ROOT"} --global preset "$unit" || true
+			else
+				systemctl ${DPKG_ROOT:+--root="$DPKG_ROOT"} preset "$unit" || true
+			fi
+		done <"$new"
+	fi
+	rm -f "$new"
+	if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+		systemctl daemon-reload || true
+	fi
+fi

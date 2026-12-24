@@ -2,19 +2,24 @@
 # SPDX-FileCopyrightText: 2026 buntOS contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# buntos-desktop postrm: 지운 유닛을 systemd가 잊게 한다. 깔다 멈추면 preinst가 비켜 둔 apt-guard 설정을 되돌린다
+# buntos-desktop postrm. 비켜 둔 설정 파일 되돌리기와 유닛 잊기는 공통 토막(tools/package/common)이 한다
 set -e
 
-conf=${DPKG_ROOT:-}/etc/buntos/apt-guard.conf
+#@common@
+
+# 기본 앱 목록의 돌리기를 푼다. 처음 깔다 멈췄으면 이미지에만 있던 파일이 되살아났으니 preinst가 넘겨받은 로컬 돌리기로
+# 되돌린다. 판을 올리다 멈춘 때는 그대로 둔다: 돌리기의 주인만 바뀌었고 Debian 것을 옆으로 받는 일은 같다
+apps=/usr/share/applications/mimeapps.list
 case "$1" in
-abort-install | abort-upgrade)
-	if [ -e "$conf.dpkg-bak" ] && [ ! -e "$conf" ]; then
-		mv "$conf.dpkg-bak" "$conf"
+remove | abort-install | disappear)
+	if [ "$(dpkg-divert --listpackage "$apps")" = buntos-desktop ]; then
+		if [ "$1" = abort-install ] && [ -e "${DPKG_ROOT:-}$apps" ]; then
+			dpkg-divert --quiet --package buntos-desktop --no-rename --divert "$apps.dpkg-dist" --remove "$apps"
+			dpkg-divert --quiet --local --no-rename --divert "$apps.dpkg-dist" --add "$apps"
+		else
+			dpkg-divert --quiet --package buntos-desktop --rename --divert "$apps.dpkg-dist" --remove "$apps"
+		fi
 	fi
 	;;
 esac
-
-if [ "$1" = remove ] && [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
-	systemctl daemon-reload || true
-fi
 exit 0

@@ -7,6 +7,11 @@
 # 묶는다. 이미지는 이 꾸러미를 깔고(tools/image/build.sh), 4단계 (나)의 apt 저장소도 이것을 낸다.
 # - 나누기: 모은 파일은 files.list의 정확히 한 줄에 맞아야 하고, 줄마다 맞는 파일이 하나는 있어야 한다. 아니면 멈춘다
 #   (빠지거나 두 꾸러미에 든 파일, 낡은 줄을 막는다). 꾸러미 자리가 -인 파일은 --image-only 트리로 옮긴다
+# - 보드 꾸러미(--board bsp/<보드>): 그 보드의 이미지에 덮는 파일(mkosi.extra)을 통째로 buntos-<보드 이름>-board로 묶는다.
+#   보드 이름은 board/<이름>.conf에서 읽고(커널 꾸러미와 기기가 쓰는 이름과 같다), control·copyright는 package/에 있다
+# - 꾸러미 스크립트: <꾸러미>/의 preinst·postinst·postrm에서 "#@common@" 줄은 common/의 같은 이름 토막으로 바뀐다. 이미지에만
+#   있던 설정 파일을 넘겨받고(<꾸러미>/takeover) 새로 생긴 유닛을 켠다. 둘 가운데 하나라도 필요한 꾸러미에 스크립트가 없으면
+#   토막만으로 만들고, 스크립트에 그 줄이 없으면 멈춘다
 # - 의존성: ELF마다 <의존성 트리>/<경로>.shlibs(stage.sh가 그 바이너리를 빌드한 환경에서 잰 dpkg-shlibdeps 값)를 합친다.
 #   같은 꾸러미는 가장 높은 판 조건 하나로 줄인다. control의 Depends도 더하고, @VERSION@은 이번 판이다(꾸러미끼리는
 #   같은 판으로 기대어 함께 올라간다)
@@ -19,12 +24,12 @@
 # - 같은 입력이면 같은 .deb: 파일 시각은 SOURCE_DATE_EPOCH(없으면 HEAD의 커밋 시각), 권한은 실행 비트가 있으면 0755,
 #   아니면 0644, 소유자는 root, xz는 한 스레드로 누른다. /etc 아래 파일은 설정 파일(conffiles)이다
 # 사용법: tools/package/build.sh --stage <트리> --shlibs <의존성 트리> --out <디렉터리> --arch <arm64|amd64>
-#                                 [--image-only <디렉터리>]
+#                                 [--image-only <디렉터리>] [--board <bsp/보드>]
 #   --out은 먼저 비운다. 만든 .deb의 경로를 한 줄씩 낸다
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-stage='' shlibs='' out='' arch='' image_only=''
+stage='' shlibs='' out='' arch='' image_only='' board=''
 
 die() {
 	echo "tools/package/build.sh: $*" >&2
@@ -33,13 +38,13 @@ die() {
 
 while [[ $# -gt 0 ]]; do
 	case $1 in
-	--stage | --shlibs | --out | --arch | --image-only)
+	--stage | --shlibs | --out | --arch | --image-only | --board)
 		[[ $# -ge 2 ]] || die "$1 뒤에 값이 없다"
 		v=${1#--}
 		printf -v "${v//-/_}" '%s' "$2"
 		shift 2
 		;;
-	*) die "사용법: build.sh --stage <트리> --shlibs <의존성 트리> --out <디렉터리> --arch <arm64|amd64> [--image-only <디렉터리>]" ;;
+	*) die "사용법: build.sh --stage <트리> --shlibs <의존성 트리> --out <디렉터리> --arch <arm64|amd64> [--image-only <디렉터리>] [--board <bsp/보드>]" ;;
 	esac
 done
 [[ -d $stage ]] || die "--stage가 디렉터리가 아니다: '$stage'"
@@ -88,6 +93,19 @@ done <"$here/files.list"
 packages=()
 mapfile -t packages < <(printf '%s\n' "${rules_pkg[@]}" | grep -vx -- - | sort -u)
 
+# 보드 꾸러미의 이름
+board_pkg=''
+if [[ -n $board ]]; then
+	for f in package/control package/copyright mkosi.extra; do
+		[[ -e $board/$f ]] || die "--board에 $f이 없다: '$board'"
+	done
+	confs=("$board"/board/*.conf)
+	[[ ${#confs[@]} -eq 1 && -f ${confs[0]} ]] || die "$board/board에 <보드 이름>.conf가 하나 있어야 한다"
+	board_pkg=buntos-$(basename "${confs[0]}" .conf)-board
+	[[ $board_pkg =~ ^buntos-[a-z][a-z0-9]*-board$ ]] || die "보드 이름이 이상하다: ${confs[0]}"
+	packages+=("$board_pkg")
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -120,6 +138,14 @@ done < <(cd "$stage" && find . \( -type f -o -type l \) -printf '%P\0' | LC_ALL=
 for i in "${!rules_glob[@]}"; do
 	[[ -n ${used[$i]:-} ]] || die "files.list의 '${rules_pkg[i]} ${rules_glob[i]}'에 맞는 파일이 없다(낡은 줄이거나 stage.sh가 빠뜨렸다)"
 done
+
+if [[ -n $board_pkg ]]; then
+	mkdir -p "$work/$board_pkg/root"
+	cp -a "$board/mkosi.extra/." "$work/$board_pkg/root/"
+	while IFS= read -r -d '' rel; do
+		[[ ! -e $stage/$rel && ! -L $stage/$rel ]] || die "/$rel 이 보드 꾸러미와 공통 꾸러미에 함께 있다"
+	done < <(cd "$work/$board_pkg/root" && find . \( -type f -o -type l \) -printf '%P\0')
+fi
 
 # Depends 값 여럿을 합친다. "이름 (>= 판)"과 "이름"은 이름마다 가장 높은 판 하나로 줄이고, 다른 꼴(|, =, <<)은 그대로 둔다
 merge_depends() {
@@ -154,12 +180,58 @@ is_elf() {
 	[[ -f $1 && ! -L $1 && $(head -c 4 "$1" | od -An -tx1 | tr -d ' \n') == 7f454c46 ]]
 }
 
+# 꾸러미 스크립트를 쓴다: write_scripts <메타 폴더> <꾸러미> <꾸러미 트리(DEBIAN이 든)>. 머리말의 공통 토막을 끼운다
+write_scripts() {
+	local meta=$1 pkg=$2 tree=$3 sum name rest s body
+	local takeover='' conffiles='' units=''
+	if [[ -f $meta/takeover ]]; then
+		while read -r sum name rest; do
+			[[ -z $sum || $sum == \#* ]] && continue
+			[[ $sum =~ ^[0-9a-f]{64}$ && $name =~ ^/etc/[A-Za-z0-9._/-]+$ && -z $rest ]] ||
+				die "$pkg의 takeover 줄이 '<sha256> </etc/경로>' 꼴이 아니다: $sum $name $rest"
+			[[ -f $tree$name ]] || die "$pkg의 takeover에 있는 $name 이 꾸러미에 없다"
+			takeover+="$sum $name"$'\n'
+			[[ " $conffiles " == *" $name "* ]] || conffiles+="${conffiles:+ }$name"
+		done <"$meta/takeover"
+	fi
+	# 켤 수 있는 유닛([Install]이 있는 것). 이름은 usr/lib/systemd 아래 경로(system/<유닛>, user/<유닛>)
+	while IFS= read -r name; do
+		[[ $name =~ ^(system|user)/[A-Za-z0-9@._-]+$ ]] || die "유닛 이름이 이상하다: $name"
+		units+="${units:+ }$name"
+	done < <(cd "$tree" && find usr/lib/systemd/system usr/lib/systemd/user -maxdepth 1 -type f \
+		-exec grep -lx '\[Install\]' {} + 2>/dev/null | sed 's|^usr/lib/systemd/||' | LC_ALL=C sort)
+	for s in preinst postinst prerm postrm; do
+		body=''
+		if [[ -f $meta/$s ]]; then
+			body=$(<"$meta/$s")
+		elif [[ -n $takeover$units && -f $here/common/$s ]]; then
+			body=$'#!/bin/sh\nset -e\n\n#@common@\nexit 0'
+		fi
+		[[ -n $body ]] || continue
+		if [[ -f $here/common/$s ]]; then
+			if [[ $body != *$'\n#@common@\n'* ]]; then
+				[[ -z $takeover$units ]] || die "$pkg의 $s에 #@common@ 줄이 없다"
+			else
+				# 머리의 라이선스 줄은 빼고 끼운다
+				rest=$(sed '1,/^#$/d' "$here/common/$s")
+				rest=${rest//@PACKAGE@/"$pkg"} rest=${rest//@CONFFILES@/"$conffiles"} rest=${rest//@UNITS@/"$units"}
+				rest=${rest//@TAKEOVER@/"${takeover%$'\n'}"}
+				body=${body/'#@common@'/"$rest"}
+			fi
+		fi
+		printf '%s\n' "$body" >"$tree/DEBIAN/$s"
+		chmod 0755 "$tree/DEBIAN/$s"
+		sh -n "$tree/DEBIAN/$s" || die "$pkg의 $s가 sh 문법에 맞지 않는다"
+	done
+}
+
 rm -rf "$out"
 mkdir -p "$out"
 for pkg in "${packages[@]}"; do
 	root=$work/$pkg/root
 	[[ -d $root ]] || die "$pkg에 든 파일이 없다"
 	meta=$here/$pkg
+	[[ $pkg != "$board_pkg" ]] || meta=$board/package
 	# 라이브러리 의존성
 	deps=$(sed -n 's/^Depends: //p' "$meta/control" | sed "s/@VERSION@/$version/g")
 	licenses=()
@@ -191,11 +263,7 @@ for pkg in "${packages[@]}"; do
 		if [[ -x $f ]]; then chmod 0755 "$f"; else chmod 0644 "$f"; fi
 	done < <(find "$pkgdir" -path "$pkgdir/DEBIAN" -prune -o -type f -print0)
 	chmod 0755 "$pkgdir/DEBIAN"
-	for s in preinst postinst prerm postrm; do
-		if [[ -f $meta/$s ]]; then
-			install -m 0755 "$meta/$s" "$pkgdir/DEBIAN/$s"
-		fi
-	done
+	write_scripts "$meta" "$pkg" "$pkgdir"
 	if [[ -d $pkgdir/etc ]]; then
 		(cd "$pkgdir" && find etc -type f | LC_ALL=C sort | sed 's|^|/|') >"$pkgdir/DEBIAN/conffiles"
 		[[ -s $pkgdir/DEBIAN/conffiles ]] || rm -f "$pkgdir/DEBIAN/conffiles"

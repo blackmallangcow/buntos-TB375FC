@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 이 꾸러미가 넘겨받는 설정 파일. 꾸러미에 들기 전에 이미지에만 있던 것이라 이미 깐 기기에는 dpkg가 모르는 옛 판이 남아 있다.
+# 줄마다 "<이미지에 들어간 적이 있는 판의 sha256> <경로>"이고, 그대로인 파일만 새 판으로 바뀐다(tools/package/common/preinst).
+# 꾸러미에 든 뒤로 바뀐 판은 dpkg가 알아서 올리므로 더 적지 않는다
+64d21ea355e94f0deaf5dec99ae268803680204476bc50873fbc67f1d520b90f /etc/buntos/apt-guard.conf
+70c3d72e7360f92ddb5d290b1fa06268d40f1c75ee8f53123a1fe71548921d6d /etc/buntos/apt-guard.conf
+56d5838778fd4ea509cf57f10e4bcfef57833658dfeaa63fedda82f4ebc7502c /etc/buntos/apt-guard.conf
+4364c125155de427d248dcb5f2a8bd74baead5dd9e85ad7aed07934cb8c1c525 /etc/buntos/apt-guard.conf
+7616e4af8a147aaa9b5f47cac95133c450dd907fddfa9374d2385f2d9a88c8da /etc/buntos/apt-guard.conf
+ca991d5cf77ad00e4be7a687926282e1dc0d82103d97ba5e4702dcccd49c446c /etc/buntos/apt-guard.conf
+a31c033285e6fd7a17e180aa706af76a195d36555be33e9750156e5f0b085ba1 /etc/apt/apt.conf.d/70-buntos-guard
+7d77378584322e26bdae62fad529b7fcba47f0881e15f55c54d0a0b439f12fba /etc/pam.d/bunt-lock
+2141be7cfc0e1d8f2e8417aa34bbccb33b96c6a6874ee13ac5b335c8b38c303b /etc/pam.d/polkit-1
+f27bd7104298f337a3bde83fe609dd0bb280f4d97067df6ac62637592a48788b /etc/xdg/fcitx5/conf/classicui.conf
+138b10beca7bc1490ac6ef233769dd8f6130bf87b53d2c2e5f85897d3042fc9d /etc/xdg/fcitx5/conf/notifications.conf
+552b93d138be6432f3ff921da77be70125ccaed4407732deff17e2c359c45cfb /etc/xdg/fcitx5/config
+4580d6408f5d38cd631f7fc137dcc6e304b757f982b4160648efb02d257b3da6 /etc/xdg/fcitx5/config
+281d10658359cecd1fde5b3b2270de177313a36efbbc02b0d8bfba7cacfc7b0e /etc/xdg/fcitx5/profile

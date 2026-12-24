@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 깔다 멈추면 preinst가 비켜 둔 설정 파일을 되돌린다. 지운 유닛은 systemd가 잊게 한다
+case "$1" in
+abort-install | abort-upgrade)
+	for name in @CONFFILES@; do
+		conf=${DPKG_ROOT:-}$name
+		if [ -e "$conf.dpkg-bak" ] && [ ! -e "$conf" ]; then
+			mv "$conf.dpkg-bak" "$conf"
+		fi
+	done
+	rm -f "${DPKG_ROOT:-}/var/lib/buntos/new-units.@PACKAGE@"
+	;;
+remove)
+	if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+		systemctl daemon-reload || true
+	fi
+	;;
+esac
