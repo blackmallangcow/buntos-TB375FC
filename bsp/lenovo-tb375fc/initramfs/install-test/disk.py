@@ -239,10 +239,12 @@ def firmware(manifest):
     return [(r[1], r[2]) for r in rows if r[0] == "file" and r[2] != "-"]
 
 
+# 끄기 전의 stty는 콘솔에 쓴 글이 다 나갈 때까지 기다린다(TCSADRAIN). 없으면 마지막 줄이 가끔 사라진다
 INIT = """#!/bin/sh
 [ $$ = 1 ] || exit 0
 echo "ROOT subvol=$(sed -n 's/.* \\/ .*subvol=\\([^ ,]*\\).*/\\1/p' /proc/self/mountinfo) home=$(grep -c ' /home ' /proc/mounts)"
 echo ROOT-END
+stty -echo
 poweroff -f
 """
 
@@ -276,7 +278,7 @@ def images(out, busybox, versions):
             ):
                 os.makedirs(os.path.join(r, d))
             shutil.copy(busybox, f"{r}/bin/busybox")
-            for a in ("sh", "grep", "poweroff", "sed"):
+            for a in ("sh", "grep", "poweroff", "sed", "stty"):
                 os.symlink("busybox", f"{r}/bin/{a}")
             keep = f"{out}/{version}"
             os.makedirs(keep)
@@ -296,6 +298,7 @@ def images(out, busybox, versions):
             run("btrfs", "property", "set", "-ts", r, "ro", "true")
             run("btrfs", "send", "-q", "-f", f"{out}/{version}.send", r)
             run("zstd", "-q", "-3", "--rm", "-f", f"{out}/{version}.send", "-o", f"{out}/{version}.zst")
+            os.chmod(f"{out}/{version}.zst", 0o644)  # btrfs send는 root만 읽게 만든다. run.py는 root가 아닐 수 있다
     finally:
         run("umount", mnt)
     os.rmdir(mnt)
