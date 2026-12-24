@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# buntos-desktop preinst: apt-guard의 공통 설정을 넘겨받는다. 전에는 이미지에만 있던 파일이라 이미 깐 기기에는 dpkg가
+# 모르는 옛 판이 남아 있고, 그대로 두면 dpkg는 사용자가 고친 설정 파일로 보아 새 판을 .dpkg-dist로만 둔다. 이미지가 낸
+# 그대로면 비켜 두어 새 판이 들어가게 하고, 고친 파일은 남긴다. 비켜 둔 것은 postinst가 지우고, 깔다 멈추면 postrm이
+# 되돌린다. 한 번 넘겨받은 뒤의 판 올리기는 dpkg가 한다
+set -e
+
+name=/etc/buntos/apt-guard.conf
+conf=${DPKG_ROOT:-}$name
+
+# 이미지에 들어간 적이 있는 판(sha256)
+shipped() {
+	case "$(sha256sum <"$conf")" in
+	64d21ea355e94f0deaf5dec99ae268803680204476bc50873fbc67f1d520b90f* | \
+	70c3d72e7360f92ddb5d290b1fa06268d40f1c75ee8f53123a1fe71548921d6d* | \
+	56d5838778fd4ea509cf57f10e4bcfef57833658dfeaa63fedda82f4ebc7502c* | \
+	4364c125155de427d248dcb5f2a8bd74baead5dd9e85ad7aed07934cb8c1c525* | \
+	7616e4af8a147aaa9b5f47cac95133c450dd907fddfa9374d2385f2d9a88c8da* | \
+	ca991d5cf77ad00e4be7a687926282e1dc0d82103d97ba5e4702dcccd49c446c*) return 0 ;;
+	esac
+	return 1
+}
+
+# 이 꾸러미가 이미 이 설정 파일을 깐 적이 있나. 풀기만 한 것은 해시 자리에 newconffile이 적힌다
+owned() {
+	dpkg-query -W -f '${Conffiles}\n' buntos-desktop 2>/dev/null | grep -Eq "^ $name [0-9a-f]{32}"
+}
+
+case "$1" in
+install | upgrade)
+	if [ -f "$conf" ] && ! owned && shipped; then
+		mv "$conf" "$conf.dpkg-bak"
+	fi
+	;;
+esac
+exit 0

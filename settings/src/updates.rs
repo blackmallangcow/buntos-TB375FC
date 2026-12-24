@@ -76,7 +76,7 @@ pub struct System {
     pub recovery_key: Option<RecoveryKey>,
 }
 
-/// 복구 화면을 여는 키 (bsp/README.md의 board.conf)
+/// 복구 화면을 여는 키 (bsp/README.md의 `board/<보드>.conf`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryKey {
     VolumeDown,

@@ -511,7 +511,7 @@ mod tests {
     fn the_session_scripts_fall_back_to_the_first_listed_language() {
         let scripts = [
             include_str!("../data/root/usr/libexec/buntos/greeter-session"),
-            include_str!("../../image/mkosi.extra/usr/libexec/buntos/session"),
+            include_str!("../data/root/usr/libexec/buntos/session"),
         ];
         for script in scripts {
             let fallbacks: Vec<&str> = script

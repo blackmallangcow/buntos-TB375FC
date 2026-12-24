@@ -152,6 +152,10 @@ for crate in greeter settings access face/faced; do
 		cp -a "$repo/$crate/data/root/." "$stage/"
 	fi
 done
+# apt 보호(apt-guard)의 공통 설정과 보드마다 다른 사실. 이미지에만 두면 이미 깐 기기에는 새 판이 가지 않는다
+install -D -m 0644 "$repo/image/apt-guard.conf" "$stage/etc/buntos/apt-guard.conf"
+install -d "$stage/usr/lib/buntos/boards"
+install -m 0644 "$repo"/bsp/*/board/*.conf "$stage/usr/lib/buntos/boards/"
 # 터미널 foot: 터미널에서도 Ctrl+C·Ctrl+V로 복사하고 붙이도록 고친 판과 그 설정(image/foot). Debian의 foot을
 # 덮고, 꾸러미 buntos-foot이 경로를 돌려(dpkg-divert) Debian이 foot을 올려도 이것이 남는다. 처음 한 번 몇 분 걸리고, 소스
 # 판과 패치가 그대로면 다시 빌드하지 않는다
