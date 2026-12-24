@@ -15,16 +15,18 @@
 #   retry          boot.conf의 실패 횟수를 0으로 되돌리고 다시 켠다
 #   prev-system    지금 루트를 <이름>.before-rollback-<시각>으로 남기고 가장 새 apt-guard 스냅숏으로 바꾼다(apt-guard rollback과 같다).
 #                  @home이 있으면 계정 파일도 지금 것을 옮긴다(설계안 4.1a절)
-#   prev-kernel    boot_<슬롯>과 루트의 /var/lib/buntos/boot/prev.img를 맞바꾼다(쓰고 읽어 해시를 맞댄다)
+#   prev-kernel    커널 자리(kernel-partition)와 루트의 /var/lib/buntos/boot/prev.img를 맞바꾼다(쓰고 읽어 해시를 맞댄다)
 #   export         루트를 읽기 전용으로 붙이고 USB 네트워크(http://172.16.42.1)에 홈 폴더를 보인다
 #   export-stop    그것을 끈다
-#   android        misc의 bootloader_control에서 슬롯 a를 활성으로 하고 다시 켠다
-#   keep-slot      슬롯 b가 활성이면 남은 부팅 횟수를 7로 되돌린다(init이 메뉴가 끝난 뒤에 부른다)
+#   android        misc의 bootloader_control에서 안드로이드의 슬롯을 활성으로 하고 다시 켠다
+#   keep-slot      buntOS의 슬롯이 활성이면 남은 부팅 횟수를 7로 되돌린다(init이 메뉴가 끝난 뒤에 부른다)
 #   terminal       USB 가젯을 띄우고 ttyGS0에 셸을 연다
 #   terminal-stop  그 셸을 닫는다
 #   factory        공장 초기화(설계안 4.1b절): images/<판>에서 새 루트를 만들고, 그 판의 부트 이미지로 맞추고, 맨 위의
 #                  다른 것(옛 루트, 스냅숏, 홈)을 모두 지운다. 끝나기 전에 꺼지면 init이 다음 부팅에서 같은 것으로 마저 한다
 #
+# 커널과 안드로이드의 자리는 보드 설명(bsp/README.md의 kernel-partition, android-partition)에서 읽는다. initramfs는 보드마다
+# 따로 만들므로 mkinitramfs.sh가 그 보드의 파일 하나를 /usr/lib/buntos/board.conf로 넣는다.
 # init이 /run/buntos/recovery.env에 남긴 값(root_dev=, model=)을 읽는다. 시험(recovery-action-test.sh)은 아래
 # BUNTOS_RECOVERY_* 값으로 장치와 경로를 바꾼다.
 # shellcheck disable=SC3043 # busybox sh와 dash는 local을 안다(init, boot-ok와 같다)
@@ -39,6 +41,7 @@ BOOTCONF_LIB=${BUNTOS_RECOVERY_BOOTCONF:-/usr/lib/buntos/bootconf.sh}
 # 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1a절): prev-system이 @home 배치에서 계정 파일을 옮기는 라이브러리(이미지의 것과
 # 같은 파일을 mkinitramfs.sh가 넣는다)
 ACCOUNTS_LIB=${BUNTOS_RECOVERY_ACCOUNTS:-/usr/lib/buntos/accounts.sh}
+BOARD_FILE=${BUNTOS_RECOVERY_BOARD:-/usr/lib/buntos/board.conf}
 LISTEN=${BUNTOS_RECOVERY_LISTEN:-172.16.42.1:80}
 KMSG=${BUNTOS_RECOVERY_KMSG:-/dev/kmsg}
 # 지금 커널의 판(시험은 기기의 판 이름을 준다)
@@ -83,6 +86,19 @@ running_profile() {
 	esac
 }
 
+# 이름=값 파일(prev.info, image.info, 보드 설명)의 값. $1 파일, $2 이름
+info() {
+	sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
+}
+
+# 파티션 이름의 슬롯(boot_b → b). 슬롯이 없는 이름이면 빈 값
+slot_of() {
+	case $1 in
+	*_a) echo a ;;
+	*_b) echo b ;;
+	esac
+}
+
 # uevent의 값으로 블록 장치를 찾는다(init의 part_by와 같다)
 part() {
 	local u
@@ -104,11 +120,17 @@ if [ -f "$ENV_FILE" ]; then
 		esac
 	done <"$ENV_FILE"
 fi
-slot=$(arg androidboot.slot_suffix _b)
-slot=${slot#_}
+kernel_part=$(info "$BOARD_FILE" kernel-partition)
+android_part=$(info "$BOARD_FILE" android-partition)
+slot=$(slot_of "$kernel_part")
+android_slot=$(slot_of "$android_part")
 misc=${BUNTOS_RECOVERY_MISC-$(part misc)}
-boot=${BUNTOS_RECOVERY_BOOT-$(part "boot_$slot")}
-boot_a=${BUNTOS_RECOVERY_BOOT_A-$(part boot_a)}
+boot=${BUNTOS_RECOVERY_BOOT-$(part "$kernel_part")}
+android_boot=${BUNTOS_RECOVERY_ANDROID_BOOT-$(part "$android_part")}
+# 부트로더가 다른 슬롯으로 켰다고 하면 커널 자리를 모르는 것으로 본다(buntos-bootimg도 그때 쓰지 않는다)
+if [ "$(arg androidboot.slot_suffix "_$slot")" != "_$slot" ]; then
+	boot=''
+fi
 
 # --- btrfs 맨 위 ---------------------------------------------------------------------------------------------------
 
@@ -182,11 +204,6 @@ build_of() {
 	case $1 in
 	*-tb375fc-[0-9]*) echo "${1##*-}" ;;
 	esac
-}
-
-# 이전 커널 정보(prev.info)의 값. $1 파일, $2 키
-info() {
-	sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
 }
 
 # 이전 커널로 켤 수 있으면 그 디렉터리를 낸다: prev.img, 빌드 번호, 그 판의 모듈이 모두 있다
@@ -338,7 +355,7 @@ factory_clean() {
 	is_subvol "$TOP/@home" || "$TOOL" subvol-create "$TOP" @home >&2 || { fail "factory: cannot create @home"; return 1; }
 }
 
-# 새 루트의 부트 이미지를 boot_<슬롯>에 맞춘다(factory.kernel). 이미 같으면 쓰지 않는다. 쓰고 다시 읽어 맞대고, 다르면
+# 새 루트의 부트 이미지를 커널 자리에 맞춘다(factory.kernel). 이미 같으면 쓰지 않는다. 쓰고 다시 읽어 맞대고, 다르면
 # 원래 것을 되쓴다. 되쓰기까지 되면 지금 커널로 켜지게 두고(옮겨 둔 모듈이 있다) 0, 되쓰기도 못 하면 1
 factory_kernel() {
 	local f="$TOP/factory.kernel" img root profile krel rel src size want got save="$RUN/boot-before-factory.img"
@@ -356,7 +373,7 @@ factory_kernel() {
 	if [ "$got" != "$want" ]; then
 		if ! dd if="$boot" of="$save" bs=1M 2>/dev/null; then
 			rm -f "$save"
-			say "factory: cannot save boot_$slot; keeping kernel $rel"
+			say "factory: cannot save $kernel_part; keeping kernel $rel"
 			rm -f "$f"
 			return 0
 		fi
@@ -365,15 +382,15 @@ factory_kernel() {
 		if [ "$got" != "$want" ]; then
 			dd if="$save" of="$boot" bs=1M conv=notrunc,fsync 2>/dev/null
 			if ! cmp -s "$save" "$boot"; then
-				fail "factory: boot_$slot did not read back and could not be restored"
+				fail "factory: $kernel_part did not read back and could not be restored"
 				return 1
 			fi
 			rm -f "$save" "$f"
-			say "factory: boot_$slot did not read back; restored it and kept kernel $rel"
+			say "factory: $kernel_part did not read back; restored it and kept kernel $rel"
 			return 0
 		fi
 		rm -f "$save"
-		say "factory: boot_$slot now has the image kernel $krel ($profile)"
+		say "factory: $kernel_part now has the image kernel $krel ($profile)"
 	fi
 	# 옮겨 둔 지금 커널의 모듈은 이제 쓰지 않는다(이미지에 원래 있던 것이면 둔다)
 	if [ -n "$rel" ] && [ "$rel" != "$krel" ] && [ ! -d "$TOP/images/$img/usr/lib/modules/$rel" ]; then
@@ -463,7 +480,7 @@ do_probe() {
 	echo "slot=$slot"
 	echo "kernel=$(build_of "$RELEASE")"
 	[ -x "$GADGET" ] && echo terminal=1
-	[ -n "$misc" ] && [ -e "$misc" ] && [ -n "$boot_a" ] && [ -e "$boot_a" ] && echo android=1
+	[ -n "$misc" ] && [ -e "$misc" ] && [ -n "$android_slot" ] && [ -n "$android_boot" ] && [ -e "$android_boot" ] && echo android=1
 	top_mount ro || return 0
 	if sub=$(root_sub) && is_subvol "$TOP/$sub"; then
 		d=$(date -r "$TOP/$sub/var/lib/dpkg/status" +%Y-%m-%d 2>/dev/null) && echo "system_date=$d"
@@ -576,8 +593,8 @@ carry_accounts() {
 	return 1
 }
 
-# 앞에서 맞바꾼 커널을 되돌린다(지금 boot_<슬롯>에는 이전 커널 $2가 들어 있다). 되돌리지 못하면 changed=1을 다시 내
-# 화면이 "바꾸지 않았다"고 말하지 않게 한다. 그때도 boot_<슬롯>의 커널은 지금 루트에 모듈이 있다
+# 앞에서 맞바꾼 커널을 되돌린다(지금 커널 자리에는 이전 커널 $2가 들어 있다). 되돌리지 못하면 changed=1을 다시 내
+# 화면이 "바꾸지 않았다"고 말하지 않게 한다. 그때도 커널 자리의 커널은 지금 루트에 모듈이 있다
 undo_kernel_swap() {
 	swap_prev_kernel "$@" && return 0
 	echo changed=1
@@ -591,11 +608,11 @@ fail() {
 	return 1
 }
 
-# 이전 커널(<d>/prev.img)을 boot_<슬롯>에 쓰고 다시 읽어 맞대고, 지금 boot_<슬롯>의 것을 prev.img로 남긴다(맞바꾸기).
-# $2·$3은 지금 boot_<슬롯>에 든 커널의 판과 프로필이다(새 prev.info에 적는다). 쓰기 시작하면 changed=1을, 원래 것을 되써
+# 이전 커널(<d>/prev.img)을 커널 자리에 쓰고 다시 읽어 맞대고, 지금 커널 자리의 것을 prev.img로 남긴다(맞바꾸기).
+# $2·$3은 지금 커널 자리에 든 커널의 판과 프로필이다(새 prev.info에 적는다). 쓰기 시작하면 changed=1을, 원래 것을 되써
 # 두었으면 changed=0을 낸다. 맨 위는 부르는 쪽이 붙이고 푼다.
 # 바뀐 곳(2026-12-11): do_prev_kernel에서 떼어 냈다. "이전 시스템으로 켜기"도 커널을 그 시스템에 맞출 때 쓰고, 루트를 돌리지
-# 못하면 같은 것으로 되돌린다(그때 boot_<슬롯>에 든 것은 켜져 있는 커널이 아니라 이전 커널이라 판을 받는다)
+# 못하면 같은 것으로 되돌린다(그때 커널 자리에 든 것은 켜져 있는 커널이 아니라 이전 커널이라 판을 받는다)
 swap_prev_kernel() {
 	local d="$1" now_rel="$2" now_profile="$3" size want got cur new rel
 	size=$(stat -c %s "$d/prev.img")
@@ -622,7 +639,7 @@ swap_prev_kernel() {
 			echo changed=0
 			rm -f "$d/cur.img.new"
 		fi
-		fail "boot_$slot did not read back as prev.img"
+		fail "$kernel_part did not read back as prev.img"
 		return 1
 	fi
 	rel=$(info "$d/prev.info" release)
@@ -637,7 +654,7 @@ swap_prev_kernel() {
 	mv -f "$d/cur.img.new" "$d/prev.img"
 	mv -f "$d/prev.info.new" "$d/prev.info"
 	sync
-	say "boot_$slot: wrote the previous kernel ($rel); the current one ($now_rel) is now prev.img"
+	say "$kernel_part: wrote the previous kernel ($rel); the current one ($now_rel) is now prev.img"
 }
 
 do_prev_kernel() {
@@ -723,10 +740,11 @@ do_android() {
 	if [ -z "$misc" ] || [ ! -e "$misc" ]; then
 		die "no misc partition"
 	fi
-	"$TOOL" slot "$misc" a >&2 || die "cannot make slot a active"
+	[ -n "$android_slot" ] || die "this board keeps no Android"
+	"$TOOL" slot "$misc" "$android_slot" >&2 || die "cannot make slot $android_slot active"
 	echo changed=1
 	leave_recovery_mode
-	say "android: slot a is active"
+	say "android: slot $android_slot is active"
 	echo next=reboot
 }
 
@@ -735,13 +753,13 @@ do_android() {
 # 메뉴가 돌았으면 커널과 화면·키는 산 것이고, 안드로이드로 가는 길은 메뉴에 있다. 실패해도 메뉴 뒤의 일을 막지 않는다
 do_keep_slot() {
 	local out
-	[ -n "$misc" ] && [ -e "$misc" ] || return 0
-	out=$("$TOOL" slot-keep "$misc" 2>&1) || {
+	[ -n "$misc" ] && [ -e "$misc" ] && [ -n "$slot" ] || return 0
+	out=$("$TOOL" slot-keep "$misc" "$slot" 2>&1) || {
 		say "keep-slot: ${out:-failed}"
 		return 0
 	}
 	case $out in
-	before=*) say "keep-slot: slot b retries ${out#before=} -> 7" ;;
+	before=*) say "keep-slot: slot $slot retries ${out#before=} -> 7" ;;
 	esac
 }
 

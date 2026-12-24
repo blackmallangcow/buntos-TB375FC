@@ -2,14 +2,18 @@
 # SPDX-FileCopyrightText: 2026 buntOS contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# 부팅이 끝나면 슬롯 _b의 재시도를 되돌린다. LK는 부팅마다 재시도를 줄이고 successful_boot를 세우는 쪽이 없어,
-# 잘 도는 시스템도 일곱 번 부팅하면 _a(안드로이드)로 넘어간다. successful_boot는 세우지 않는다. 세우면 LK가
+# 부팅이 끝나면 buntOS 슬롯(TB375FC는 _b)의 재시도를 되돌린다. LK는 부팅마다 재시도를 줄이고 successful_boot를 세우는
+# 쪽이 없어, 잘 도는 시스템도 일곱 번 부팅하면 _a(안드로이드)로 넘어간다. successful_boot는 세우지 않는다. 세우면 LK가
 # 횟수를 세지 않아, 뜨지 않는 커널을 구웠을 때 _a로 돌아갈 길이 없어진다.
-# misc의 0x800에 있는 AOSP bootloader_control 32바이트에서 slot_info[1]의 재시도와 crc32만 고친다.
-# _b가 활성 슬롯이 아니면 손대지 않는다. 사용법: slot-keep [misc 장치]
+# misc의 0x800에 있는 AOSP bootloader_control 32바이트에서 그 슬롯의 재시도와 crc32만 고친다.
+# 그 슬롯이 활성 슬롯이 아니면 손대지 않는다. 사용법: slot-keep [misc 장치]
+# 슬롯은 보드 설명(bsp/README.md)의 kernel-partition에서 읽는다. 시험(slot/test.sh)은 BUNTOS_SLOT_KEEP_* 값으로 커널 판과
+# 보드 설명의 자리를 바꾼다.
 set -euo pipefail
 
 misc=${1:-/dev/disk/by-partlabel/misc}
+release=${BUNTOS_SLOT_KEEP_RELEASE:-$(uname -r)}
+boards=${BUNTOS_SLOT_KEEP_BOARDS:-/usr/lib/buntos/boards}
 offset=$((0x800))
 
 die() {
@@ -31,6 +35,19 @@ crc32_bytes() {
 	gzip -c | tail -c 8 | head -c 4 | od -An -v -tu1
 }
 
+# 켜져 있는 커널의 보드 이름과 그 보드의 kernel-partition(buntos-bootimg와 같은 규칙). 1.0.5까지의 tb375fc.conf에는 이 값이
+# 없었으므로 TB375FC는 없어도 boot_b로 본다
+[[ $release =~ ^[0-9].*-([a-z][a-z0-9]*)-[1-9][0-9]*$ ]] || die "보드를 모르는 커널이다($release)"
+board=${BASH_REMATCH[1]}
+part=$(sed -n 's/^kernel-partition=//p' "$boards/$board.conf" 2>/dev/null | tail -n 1) || true
+[[ -n $part || $board != tb375fc ]] || part=boot_b
+case $part in
+*_a) slot=0 ;;
+*_b) slot=1 ;;
+*) die "$board의 kernel-partition('$part')에 슬롯이 없다" ;;
+esac
+name=_${part##*_}
+
 mapfile -t b < <(dd if="$misc" bs=32 count=1 iflag=skip_bytes skip="$offset" 2>/dev/null | od -An -v -tu1 -w1 | tr -d ' ')
 [[ ${#b[@]} -eq 32 ]] || die "bootloader_control을 읽지 못했다"
 ((b[4] == 0x42 && b[5] == 0x43 && b[6] == 0x41 && b[7] == 0x42)) || die "매직이 BCAB가 아니다"
@@ -39,20 +56,22 @@ mapfile -t b < <(dd if="$misc" bs=32 count=1 iflag=skip_bytes skip="$offset" 2>/
 read -r -a crc < <(emit "${b[@]:0:28}" | crc32_bytes)
 [[ "${crc[*]}" == "${b[28]} ${b[29]} ${b[30]} ${b[31]}" ]] || die "crc32가 맞지 않는다"
 
-# slot_metadata: 비트 0~3 우선순위, 4~6 재시도, 7 successful_boot
-if (((b[14] & 0x0f) <= (b[12] & 0x0f))); then
-	echo "slot-keep: 활성 슬롯이 _b가 아니다. 그대로 둔다"
+# slot_metadata: 비트 0~3 우선순위, 4~6 재시도, 7 successful_boot. 우선순위가 같으면 LK는 _a를 켠다
+if (((b[14] & 0x0f) > (b[12] & 0x0f))); then active=1; else active=0; fi
+if ((active != slot)); then
+	echo "slot-keep: 활성 슬롯이 $name가 아니다. 그대로 둔다"
 	exit 0
 fi
-old=$(((b[14] >> 4) & 7))
+i=$((12 + 2 * slot))
+old=$(((b[i] >> 4) & 7))
 if ((old == 7)); then
 	exit 0
 fi
-b[14]=$(((b[14] & 0x8f) | 0x70))
+b[i]=$(((b[i] & 0x8f) | 0x70))
 read -r -a crc < <(emit "${b[@]:0:28}" | crc32_bytes)
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 emit "${b[@]:0:28}" "${crc[@]}" >"$tmp"
 dd if="$tmp" of="$misc" bs=32 count=1 oflag=seek_bytes,dsync seek="$offset" conv=notrunc 2>/dev/null
-echo "slot-keep: _b의 재시도를 $old에서 7로 되돌렸다"
+echo "slot-keep: $name의 재시도를 $old에서 7로 되돌렸다"

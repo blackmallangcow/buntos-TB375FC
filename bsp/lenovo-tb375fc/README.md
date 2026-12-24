@@ -12,8 +12,8 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `initramfs/bootimg-test.sh` | 루트에서 부트 이미지를 굽는 `buntos-bootimg`의 단위 시험(2026-12-11). boot_b를 보통 파일로 두고 root 없이 dash와 busybox sh로 돈다. 다시 읽기가 틀리는 장치와 자리 모자람은 대역(`dd`, `df`)으로 흉내 낸다. 프로필, 꾸러미가 부르는 `kernel-installed`·`kernel-removable`, `apt-guard rollback`이 부르는 `fit-root`도 본다 |
 | `initramfs/home-test.sh` | 홈을 서브볼륨 `@home`으로 옮기는 `buntos-home`(아래 "/home 분리" 절)의 시험(2026-12-12). 루프 장치의 진짜 btrfs에서 root로, 기기의 `/bin/sh`인 dash로 돈다. 거절할 때(로그인한 사용자, /home 아래를 연 프로세스·마운트·서브볼륨, 여유, 꺼진 서비스, `@home`을 모르는 initramfs, 함께 도는 `buntos-home`), 복사 중 바뀜과 실패, 옮긴 내용(도구와 따로 만든 목록: 내용 해시, 확장 속성, 하드 링크, 나노초 시각), `undo`·`finish`·`mount`를 본다 |
 | `initramfs/factory-test.sh` | 공장 초기화를 마련하는 `buntos-factory`(아래 "공장 초기화" 절)의 시험(2026-12-12). 루프 장치의 진짜 btrfs에서 root로, dash로 돈다. 진짜 `btrfs send` 흐름을 받고(해시·크기 틀림, 잘린 흐름, 서브볼륨 둘, 쓸 수 없는 이미지, 옛 판 갈기, 멈춘 receive의 찌꺼기), 꾸러미에 없는 펌웨어만 모으는지, `try`가 한 번만 켜 보게 적는지 본다. `buntos-recovery`가 빌드돼 있으면 끝에 그 맨 위에서 `recovery-action factory`까지 돌린다 |
-| `board/tb375fc.conf` | 공통 프로그램이 알아야 하는 이 보드의 사실(복구 메뉴의 키). 꾸러미 `buntos-desktop`에 들어 업데이트로 간다([보드 폴더](../README.md)) |
-| `mkosi.extra/` | 진짜 루트에 넣는 것: 개발용 USB 길(가젯 스크립트, 서비스 셋), 프리셋, apt 보호와 buntOS apt 저장소의 공개 키·원천·고정(아래 절), 파일 시스템 늘리기 설정, UFS를 데스크톱에서 가리는 udev 규칙(`usr/lib/udev/rules.d/90-buntos-tb375fc-hide-ufs.rules`), UFS 부트 LU(프리로더)를 떼어 내는 udev 규칙(`usr/lib/udev/rules.d/60-buntos-tb375fc-ufs-boot-lu.rules`), 부팅 때 드라이버를 올리는 서비스(`buntos-display`, `buntos-gpu`, `buntos-wifi`, `buntos-charge`), 공통 프로그램에 이 보드를 알리는 `usr/lib/buntos/board.conf`([보드 폴더](../README.md)) |
+| `board/tb375fc.conf` | 공통 프로그램이 알아야 하는 이 보드의 사실: 복구 메뉴의 키, 커널과 안드로이드의 자리, PC에서 구울 수 있는 파티션, 루트의 자리, 펌웨어의 출처. 꾸러미 `buntos-desktop`에 들어 업데이트로 가고, initramfs에는 `/usr/lib/buntos/board.conf`로 들어간다([보드 폴더](../README.md)) |
+| `mkosi.extra/` | 진짜 루트에 넣는 것: 개발용 USB 길(가젯 스크립트, 서비스 셋), 프리셋, apt 보호와 buntOS apt 저장소의 공개 키·원천·고정(아래 절), 파일 시스템 늘리기 설정, UFS를 데스크톱에서 가리는 udev 규칙(`usr/lib/udev/rules.d/90-buntos-tb375fc-hide-ufs.rules`), UFS 부트 LU(프리로더)를 떼어 내는 udev 규칙(`usr/lib/udev/rules.d/60-buntos-tb375fc-ufs-boot-lu.rules`), 부팅 때 드라이버를 올리는 서비스(`buntos-display`, `buntos-gpu`, `buntos-wifi`, `buntos-charge`) |
 | `video/test.sh` | `video-up`을 가짜 sysfs·modprobe·systemctl과 가짜 시계로 시험한다. 덮개를 닫고 켠 깜빡임, 3초 경계, 올리는 도중 꺼짐, 바깥 화면만 켜짐, `--late`에서 화면이 켜진 뒤 올리는지, 모듈이 실패할 때를 본다. 기기와 루트 권한이 필요 없다 |
 | `wifi/test.sh` | `wifi-boot-kick`을 가짜 busybox·modprobe·systemctl·sleep으로 시험한다. 주소가 있을 때 손대지 않는지, 없을 때 내리고 올리는 차례, Bluetooth 서비스의 상태(돌았음·실패·돌지 않음)마다 주소를 넣는 길, 실패를 실패로 끝내는지 본다. 기기와 루트 권한이 필요 없다 |
 | `udev/test.sh` | UFS 가리기 규칙을 시험한다. 인자 없이 돌면 몇 초 만에 `udevadm verify`와 규칙 검사(UDISKS_* 말고는 정하지 않는지, 규칙이 기대는 장치 트리 노드·드라이버 이름이 소스에 있는지)를 본다. `--root`를 주면 QEMU virt에서 UFS(LU 둘, 4096바이트 쪽 GPT에 안드로이드를 흉내 낸 파티션과 buntOS 루트)와 USB 메모리를 함께 달아 initramfs로 루트에 넘어간 뒤, 진짜 udev가 UFS에만 값을 붙이는지, `/dev/disk/by-partlabel`·nvdata `ro,noload` 붙이기·슬롯 굽기가 그대로인지, 이미지에 udisks2가 있으면 gvfs가 UFS 볼륨을 내놓지 않는지까지 본다 |
@@ -236,9 +236,9 @@ buntos-home undo     # finish 전에만. 그 뒤로 @home이 바뀌지 않았으
 |---|---|
 | 다시 시도하기 | boot.conf의 실패 횟수를 0으로 하고 다시 켠다 |
 | 이전 시스템으로 켜기 | 지금 루트를 `<이름>.before-rollback-<시각>`으로 남기고 가장 새 apt-guard 스냅숏을 쓰기 가능한 루트로 만든다(`apt-guard rollback`과 같다). 지금은 `/home`이 루트 안에 있어 홈도 그날로 돌아간다. 홈이 `@home`으로 떨어져 있으면 그대로 둔다. 바뀐 곳(2026-12-12): 홈이 `@home`이면 계정 파일도 지금 것을 옮긴다(위 "/home 분리" 절). 바뀐 곳(2026-12-11): 그 스냅숏에 켜져 있는 커널의 모듈이 없으면(커널 꾸러미를 깔기 전의 스냅숏) 먼저 "이전 커널로 켜기"처럼 `boot_b`를 `prev.img`로 바꾼다. 이전 커널의 모듈이 스냅숏에도 지금 루트에도 있어야 하고, 아니면 아무것도 바꾸지 않고 멈춘다. 루트를 돌리지 못하면 커널도 되돌린다. 처음에는 루트만 돌려 지금 커널이 모듈 없는 루트로 켜졌다 |
-| 이전 커널로 켜기 | 루트의 `/var/lib/buntos/boot/prev.img`(이전 부트 이미지)를 지금 슬롯의 boot에 쓰고, 다시 읽어 해시를 맞댄다. 다르면 원래 것을 되써 둔다. `prev.img`는 루트에서 `buntos-bootimg install`로 구울 때 생긴다(아래) |
+| 이전 커널로 켜기 | 루트의 `/var/lib/buntos/boot/prev.img`(이전 부트 이미지)를 커널 자리(보드 설명의 `kernel-partition`, `boot_b`)에 쓰고, 다시 읽어 해시를 맞댄다. 다르면 원래 것을 되써 둔다. `prev.img`는 루트에서 `buntos-bootimg install`로 구울 때 생긴다(아래) |
 | 파일 꺼내기 | 루트를 읽기 전용으로 붙이고 USB 네트워크에 홈 폴더를 보인다. 맥 브라우저로 `http://172.16.42.1`을 연다. 폴더는 tar로 받는다 |
-| 안드로이드로 돌아가기 | misc에서 슬롯 a를 활성으로 하고 다시 켠다(fastboot `--set-active=a`와 같은 값) |
+| 안드로이드로 돌아가기 | misc에서 안드로이드의 슬롯(보드 설명의 `android-partition`, a)을 활성으로 하고 다시 켠다(fastboot `--set-active=a`와 같은 값) |
 | 공장 초기화 | 전원 키를 3초 잡아야 한다. 바뀐 곳(2026-12-12): 맨 위에 `images/<판>`과 `firmware/`가 있고 확인이 맞을 때만 보인다. 시스템을 그 판으로 되돌리고 사용자 것을 모두 지운다(아래 "공장 초기화" 절). 처음에는 `images/`가 없어 까닭을 보이고 아무것도 하지 않았다 |
 | 터미널 (개발자용) | USB 직렬(ttyGS0)에 root 셸을 연다. 메뉴로 돌아가면 닫는다 |
 
@@ -307,10 +307,10 @@ sudo bsp/lenovo-tb375fc/initramfs/recovery-action-test.sh
 
 2026-12-11부터 새 부트 이미지는 루트에서 `buntos-bootimg install <boot.img> <boot.info>`로 굽는다(설치기·복구 설계안 5.2절과 7.2절). 그래야 굽기 전의 커널이 `/var/lib/buntos/boot/prev.img`로 남아 복구 메뉴의 "이전 커널로 켜기"가 쓸 수 있다. 그 전에는 `dd`로 손으로 구워 `prev.img`가 생기지 않았고, 메뉴에 그 줄이 보이지 않았다. 4단계의 커널 꾸러미도 postinst에서 이것을 부르게 한다.
 
-- `boot.info`는 `kernel/tb375fc/test-kernel/build-test.sh`가 `boot.img` 옆에 낸다(`release`, `build`, `sha256`, `size`, 프로필, 커밋). 도구는 이미지 해시·크기, 부트 이미지 머리(v4), 판 이름 모양, 그 판의 모듈(`/usr/lib/modules/<판>/modules.dep`, 먼저 넣고 `depmod`)을 본 뒤에 쓴다.
+- `boot.info`는 `kernel/tb375fc/test-kernel/build-test.sh`가 `boot.img` 옆에 낸다(`release`, `build`, `sha256`, `size`, 프로필, 커밋). 도구는 이미지 해시·크기, 부트 이미지 머리(보드 설명의 `kernel-header`, v4), 판 이름 모양, 그 판의 모듈(`/usr/lib/modules/<판>/modules.dep`, 먼저 넣고 `depmod`)을 본 뒤에 쓴다.
 - 차례: 지금 `boot_b`를 통째로(64 MiB) 떠 두고, 새 이미지를 쓰고 버퍼를 비운 뒤 다시 읽어 해시를 맞댄다. 다르면 떠 둔 것을 되써 원래대로 두고 실패한다. 맞으면 `prev.img`·`prev.info`(이전 커널)와 `cur.info`(지금 슬롯에 쓴 것)를 바꾼다. 바뀐 곳(2026-12-11): 다시 켜지 않고 또 구우면 `boot_b`의 커널은 한 번도 켜 보지 않은 것이라 이전 커널로 두지 않는다. 이전 커널이 켜져 있는 커널이고 쓸 수 있으면(모듈, 해시) 그대로 두고 `cur.info`만 바꾼다. 처음에는 켜 보지 않은 커널이 이전 커널이 되어, 새 커널이 켜지지 않으면 복구 메뉴도 검증되지 않은 커널로 돌아갔다.
 - 떠 둔 커널의 판은 `cur.info`가 지금 `boot_b`와 맞으면 그것으로, 아니면(처음 쓰는 기기, 복구 메뉴에서 맞바꾼 뒤) 켜져 있는 커널(`uname -r`)로 안다. 그 판의 모듈이 없으면 떠 두어도 메뉴가 쓰지 못하므로 멈춘다.
-- 슬롯 b에만 쓴다(안드로이드의 `boot_a`는 건드리지 않는다). 이 기기의 LK는 buntOS 커널에 `androidboot.slot_suffix`를 넘기지 않으므로 그 낱말이 없으면 b로 보고, 있는데 b가 아니면 멈춘다(`recovery-action`과 같다. 바뀐 곳, 2026-12-11: 처음 판은 낱말이 없으면 멈춰 기기에서 쓰지 못했다). 같은 이미지를 다시 주면 아무것도 하지 않는다. 쓰는 도중 전원이 나가면 `boot_b`가 깨질 수 있고, 그때는 LK가 일곱 번 뒤 안드로이드로 가니 맥에서 fastboot로 굽는다(복구 메뉴도 `boot_b`에 있다).
+- 보드 설명의 `kernel-partition`(`boot_b`)에만 쓴다(안드로이드의 `boot_a`는 건드리지 않는다). 이 기기의 LK는 buntOS 커널에 `androidboot.slot_suffix`를 넘기지 않으므로 그 낱말이 없으면 b로 보고, 있는데 b가 아니면 멈춘다(`recovery-action`과 같다. 바뀐 곳, 2026-12-11: 처음 판은 낱말이 없으면 멈춰 기기에서 쓰지 못했다). 같은 이미지를 다시 주면 아무것도 하지 않는다. 쓰는 도중 전원이 나가면 `boot_b`가 깨질 수 있고, 그때는 LK가 일곱 번 뒤 안드로이드로 가니 맥에서 fastboot로 굽는다(복구 메뉴도 `boot_b`에 있다).
 - `buntos-bootimg status`는 지금 슬롯의 커널과 이전 커널을 메뉴가 쓸 수 있는지 보인다. 바뀐 곳(2026-12-11): 두 커널의 프로필과 꾸러미가 구울 프로필도 보인다.
 - 프로필(바뀐 곳, 2026-12-11, 설계안 7.2a절): `cur.info`와 `prev.info`에 `profile=`(release, dev)을 적는다. 복구 메뉴의 "이전 커널로 켜기"도 적는다. 같은 판의 다른 프로필로 바꾸는 것은 받는다. 같은 빌드의 출시용과 개발용은 커널과 모듈이 같고 명령줄만 다르다. 출시용 기기 시험에서는 같은 번호의 두 프로필이 "판 이름이 같은 다른 이미지"로 서로 막혔다. 판 이름이 같고 프로필도 같은데 이미지만 다르면 지금처럼 막고, `boot_b`의 프로필을 모를 때(옛 `cur.info`)도 막는다.
 - 커널 꾸러미(`kernel/tb375fc/package.sh`)는 두 하위 명령을 꾸러미 스크립트에서 부른다.

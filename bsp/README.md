@@ -24,15 +24,25 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 보드 이름은 커널 판에 적은 것이다(`bsp/lenovo-tb375fc/board/tb375fc.conf`). 꾸러미 `buntos-desktop`이 모든 보드의 것을 `/usr/lib/buntos/boards/`에 담아 업데이트로 보내고, 기기는 켜져 있는 커널의 보드 이름으로 자기 것만 읽는다. 그래서 여기에는 다른 기기에 함께 깔려도 되는 사실만 적는다.
 
-`이름=값` 줄이다. `#`으로 시작하는 줄은 읽지 않는다.
+`이름=값` 줄이다. `#`으로 시작하는 줄은 읽지 않는다. 값이 여럿이면 빈칸으로 나눈다. 파티션은 GPT의 이름을 슬롯까지(`boot_b`) 적는다.
 
-| 이름 | 값 |
-|---|---|
-| `recovery-key` | 켤 때 누르고 있으면 복구 메뉴(`recovery/`)가 뜨는 키: `volume-down`, `volume-up`. 복구 메뉴가 없는 기기는 적지 않는다 |
+| 이름 | 값 | 읽는 곳 |
+|---|---|---|
+| `recovery-key` | 켤 때 누르고 있으면 복구 메뉴(`recovery/`)가 뜨는 키: `volume-down`, `volume-up`. 복구 메뉴가 없는 기기는 적지 않는다 | 시스템 설정 |
+| `kernel-partition` | buntOS의 부트 이미지를 굽는 파티션. 이름이 `_a`나 `_b`로 끝나면 그것이 buntOS의 슬롯이다. 커널을 루트 안에 두는 기기(PC)는 적지 않는다 | `buntos-bootimg`, `slot-keep`, 복구 메뉴, `buntos-flash` |
+| `kernel-header` | 부트로더가 읽는 안드로이드 부트 이미지의 머리 판(`header_version`) | `buntos-bootimg`, `buntos-flash` |
+| `android-partition` | 남겨 둔 안드로이드의 부트 이미지가 있는 파티션. 도구는 여기에 쓰지 않고, 복구 메뉴의 "안드로이드로 돌아가기"가 이 슬롯으로 켠다. 안드로이드를 남기지 않는 기기는 적지 않는다 | `buntos-bootimg`, 복구 메뉴, `buntos-flash` |
+| `flash-partitions` | PC에서 fastboot로 쓸 수 있는 파티션과 그 크기(MiB), `<파티션>:<크기>`. 여기 없는 파티션은 쓰지 않고, 기기의 크기가 다르면 모르는 배치로 보고 멈춘다 | `buntos-flash` |
+| `root-partition` | 루트(btrfs)를 두는 파티션 | 설치 모드(아직 없다) |
+| `root-from` | `root-partition`을 새로 만들려고 줄이는 파티션. 적지 않으면 새로 만들지 않고 `root-partition`을 통째로 쓴다 | 설치 모드(아직 없다) |
+| `root-gib` | `root-from`에서 떼어 낼 크기(GiB) | 설치 모드(아직 없다) |
+| `firmware-sources` | 펌웨어와 보정값을 읽어 올 안드로이드 파티션, `<원천>:<파티션>:<파일 시스템>`. 원천은 `firmware/manifest.tsv`의 경로 앞마디다. GPT에 없는 이름은 `super` 안의 논리 파티션이다 | 설치 모드(아직 없다) |
+
+`tests/unit/board-conf-test.sh`가 모든 보드의 파일에서 모르는 이름, 틀린 꼴, 서로 맞지 않는 값을 찾는다.
 
 ### `/usr/sbin/buntos-bootimg`
 
-커널을 루트 밖의 파티션에 굽는 보드만 둔다. 어느 파티션에 어떤 꼴로 굽는지(TB375FC는 `boot_b`)는 이 도구만 안다. 공통 프로그램은 아래만 쓴다.
+커널을 루트 밖의 파티션에 굽는 보드만 둔다. 어느 파티션에 굽는지는 보드 설명의 `kernel-partition`에서 읽는다(TB375FC는 `boot_b`). 공통 프로그램은 아래만 쓴다.
 
 | 쓰는 것 | 뜻 |
 |---|---|

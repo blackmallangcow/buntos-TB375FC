@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 buntOS contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# 부트 이미지를 지금 슬롯(boot_b)에 굽고, 굽기 전의 것을 이전 커널로 떠 둔다(설치기·복구 설계안 5.2절 "이전 부트
-# 이미지로"와 7.2절, 2026-12-11). root로 돈다. 복구 메뉴의 "이전 커널로 켜기"(recovery-action prev-kernel)는 여기서 떠 둔
+# 부트 이미지를 보드의 커널 자리(TB375FC는 boot_b)에 굽고, 굽기 전의 것을 이전 커널로 떠 둔다(설치기·복구 설계안 5.2절
+# "이전 부트 이미지로"와 7.2절, 2026-12-11). root로 돈다. 복구 메뉴의 "이전 커널로 켜기"(recovery-action prev-kernel)는 여기서 떠 둔
 # /var/lib/buntos/boot/prev.img와 prev.info를 쓴다. 4단계의 커널 꾸러미(kernel/tb375fc/package.sh)는 꾸러미 스크립트에서
 # kernel-installed·kernel-removable을 부른다(설계안 7.2a절).
 #   buntos-bootimg status                          지금 슬롯과 그 안의 커널·프로필, 이전 커널을 복구 메뉴가 쓸 수 있는지
@@ -30,7 +30,9 @@
 #      켜 본 적이 없고 이전 커널이 켜져 있는 커널이면, 이전 커널은 그대로 두고 cur.info만 적는다
 # 2) 도중에 전원이 나가면 boot_b가 깨질 수 있다. 그러면 LK가 일곱 번 뒤 안드로이드로 가고, 호스트에서 fastboot로 굽는다
 # (복구 메뉴도 boot_b의 initramfs에 있어 쓸 수 없다). 그때까지 prev.img·prev.info는 그 전 것 그대로다.
-# 안드로이드의 boot_a는 쓰지 않는다. 명령줄에 슬롯(androidboot.slot_suffix)이 있는데 b가 아니면 멈춘다.
+# 굽는 곳은 이 기기의 보드 설명(bsp/README.md, /usr/lib/buntos/boards/<보드>.conf)에서 읽는다. 이 머리말의 boot_b는
+# TB375FC의 값이다. 안드로이드의 자리(android-partition)에는 쓰지 않는다. 명령줄에 슬롯(androidboot.slot_suffix)이 있는데
+# kernel-partition의 슬롯이 아니면 멈춘다.
 # 시험(initramfs/bootimg-test.sh)은 아래 BUNTOS_BOOTIMG_* 값으로 장치와 경로를 바꾼다.
 # shellcheck disable=SC3043 # dash와 busybox sh는 local을 안다(recovery-action과 같다)
 set -u
@@ -41,6 +43,7 @@ RUNNING=${BUNTOS_BOOTIMG_RELEASE:-$(uname -r)}
 # 커널 꾸러미가 부트 이미지를 두는 곳(<판>/boot-<프로필>.img·.info)과 이 기기의 프로필 설정
 KERNELS=${BUNTOS_BOOTIMG_KERNELS:-/usr/lib/buntos/boot}
 PROFILE_FILE=${BUNTOS_BOOTIMG_PROFILE:-/etc/buntos/boot-profile}
+BOARDS=${BUNTOS_BOOTIMG_BOARDS:-/usr/lib/buntos/boards}
 
 usage() {
 	echo "사용법: buntos-bootimg status | install <boot.img> <boot.info> | kernel-installed <판> | kernel-removable <판> | fit-root <루트>" >&2
@@ -75,14 +78,36 @@ part() {
 	return 1
 }
 
-# 우리 커널의 판 이름(7.2.12-tb375fc-384)인지. 모듈 경로에 들어가므로 글자를 좁게 받는다
-release_ok() {
+# 우리 커널의 판(<커널 판>-<보드>-<빌드 번호>, 예: 7.2.12-tb375fc-384)에 적힌 보드 이름. 그 꼴이 아니면(데스크톱의
+# Debian 커널) 1로 끝난다. 판은 모듈 경로에 들어가므로 글자를 좁게 받는다
+board_of() {
+	local b
 	case $1 in
-	'' | *[!0-9A-Za-z.+_-]*) return 1 ;;
-	*-tb375fc-[1-9]*) ;;
+	*[!0-9A-Za-z.+_-]*) return 1 ;;
+	[0-9]*-*-[1-9]*) ;;
 	*) return 1 ;;
 	esac
 	case ${1##*-} in *[!0-9]*) return 1 ;; esac
+	b=${1%-*}
+	b=${b##*-}
+	case $b in [!a-z]* | *[!a-z0-9]*) return 1 ;; esac
+	echo "$b"
+}
+
+release_ok() {
+	board_of "$1" >/dev/null
+}
+
+# 이 기기의 보드 설명에 적힌 값. 1.0.5까지의 tb375fc.conf에는 recovery-key뿐이었다. 이 도구와 그 파일은 다른 꾸러미로
+# 오므로, 업데이트 도중에 이 도구가 먼저 와서 옛 파일을 만나도 TB375FC에서는 전과 같이 돌게 한다
+board_value() {
+	local v
+	v=$(info "$BOARDS/$board.conf" "$1")
+	case $board:$1:$v in
+	tb375fc:kernel-partition:) v=boot_b ;;
+	tb375fc:kernel-header:) v=4 ;;
+	esac
+	echo "$v"
 }
 
 # 부트 프로필 이름(kernel/tb375fc/test-kernel/profiles/)
@@ -176,17 +201,26 @@ sha_ok() {
 
 # 바뀐 곳(2026-12-11, 기기 시험): 처음에는 명령줄에 슬롯 낱말이 없으면 멈췄다. 그런데 이 기기의 LK는 buntOS 커널에
 # androidboot.* 낱말을 넘기지 않아(LK 트리의 /chosen bootargs에도 없다) 기기에서 status·install이 모두 멈췄다. 우리 커널은
-# 슬롯 b로만 켜지므로 recovery-action과 같이 없으면 b로 보고, 있는데 b가 아닐 때만 멈춘다. misc의 slot_suffix는 안드로이드가
-# 마지막에 적은 값이라("_a") 지금 켜진 슬롯을 말하지 않는다
-slot=$(arg androidboot.slot_suffix _b)
-slot=${slot#_}
+# kernel-partition의 슬롯으로만 켜지므로 recovery-action과 같이 없으면 그 슬롯으로 보고, 있는데 다를 때만 멈춘다. misc의
+# slot_suffix는 안드로이드가 마지막에 적은 값이라("_a") 지금 켜진 슬롯을 말하지 않는다
+board=$(board_of "$RUNNING") || board=
+part_name=$(board_value kernel-partition)
 boot=${BUNTOS_BOOTIMG_BOOT-}
 
 find_boot() {
-	# 안드로이드의 boot_a를 덮지 않는다. 우리 커널은 슬롯 b로만 켜진다
-	[ "$slot" = b ] || die "명령줄의 슬롯이 b가 아니다($slot). boot_b로 켜진 buntOS에서만 쓴다"
+	local want slot
+	[ -n "$part_name" ] || die "커널을 구울 곳을 모른다. $BOARDS/${board:-<보드>}.conf에 kernel-partition이 없다"
+	[ "$part_name" != "$(board_value android-partition)" ] || die "$part_name은 안드로이드의 자리라 쓰지 않는다"
+	case $part_name in
+	*_a | *_b)
+		want=${part_name##*_}
+		slot=$(arg androidboot.slot_suffix "_$want")
+		slot=${slot#_}
+		[ "$slot" = "$want" ] || die "명령줄의 슬롯이 $want가 아니다($slot). $part_name로 켜진 buntOS에서만 쓴다"
+		;;
+	esac
 	if [ -z "$boot" ]; then
-		boot=$(part boot_b) || die "boot_b 파티션을 찾지 못했다"
+		boot=$(part "$part_name") || die "$part_name 파티션을 찾지 못했다"
 	fi
 	[ -e "$boot" ] || die "$boot가 없다"
 }
@@ -194,15 +228,15 @@ find_boot() {
 do_status() {
 	local prev psha pprof p
 	find_boot
-	echo "슬롯: b ($boot, $(($(size_of "$boot") / 1048576)) MiB)"
+	echo "커널 자리: $part_name ($boot, $(($(size_of "$boot") / 1048576)) MiB)"
 	echo "켜져 있는 커널: $RUNNING"
 	find_cur
 	if [ "$how" = cur.info ]; then
-		echo "boot_b의 커널: $cur (cur.info와 같다)"
-		echo "boot_b의 프로필: ${cur_profile:-모름(옛 cur.info)}"
+		echo "$part_name의 커널: $cur (cur.info와 같다)"
+		echo "$part_name의 프로필: ${cur_profile:-모름(옛 cur.info)}"
 	else
-		echo "boot_b의 커널: 모름(cur.info가 없거나 맞지 않다). install은 켜져 있는 커널($cur)로 적는다"
-		echo "boot_b의 프로필: $cur_profile (켜져 있는 커널의 명령줄로 안다)"
+		echo "$part_name의 커널: 모름(cur.info가 없거나 맞지 않다). install은 켜져 있는 커널($cur)로 적는다"
+		echo "$part_name의 프로필: $cur_profile (켜져 있는 커널의 명령줄로 안다)"
 	fi
 	if p=$(wanted_profile 2>/dev/null); then
 		echo "꾸러미가 구울 프로필: $p$([ -e "$PROFILE_FILE" ] && echo " ($PROFILE_FILE)")"
@@ -227,8 +261,9 @@ do_status() {
 }
 
 do_install() {
-	local img="$1" meta="$2" rel build sha size profile bsize free_k got keep_prev=
+	local img="$1" meta="$2" rel build sha size profile header bsize free_k got keep_prev=
 	[ -n "${BUNTOS_BOOTIMG_BOOT-}" ] || [ "$(id -u)" = 0 ] || die "root로 돌린다"
+	find_boot
 	[ -s "$img" ] || die "$img가 없거나 비었다"
 	[ -f "$meta" ] || die "$meta가 없다(build-test.sh가 boot.img 옆에 내는 boot.info)"
 	rel=$(info "$meta" release)
@@ -237,18 +272,19 @@ do_install() {
 	size=$(info "$meta" size)
 	profile=$(info "$meta" profile)
 	release_ok "$rel" || die "boot.info의 판 이름이 우리 커널 것이 아니다: '$rel'"
+	[ "$(board_of "$rel")" = "$board" ] || die "$rel은 다른 보드의 커널이다(이 기기는 $board)"
 	[ -z "$profile" ] || profile_ok "$profile" || die "boot.info의 프로필('$profile')은 release나 dev여야 한다"
 	[ "$build" = "${rel##*-}" ] || die "boot.info의 빌드 번호($build)가 판 이름($rel)과 다르다"
 	sha_ok "$sha" || die "boot.info의 sha256이 잘못됐다"
 	[ "$size" = "$(stat -c %s "$img")" ] || die "$img의 크기가 boot.info($size)와 다르다"
 	[ "$(sha_of "$img")" = "$sha" ] || die "$img의 해시가 boot.info와 다르다(옮기다 깨졌거나 다른 이미지)"
-	# 부트 이미지 머리 v4(mkimages.sh가 만든다): 앞 8바이트 ANDROID!, 40바이트 자리의 머리 판 4
+	# 부트 이미지의 머리(mkimages.sh가 만든다): 앞 8바이트 ANDROID!, 40바이트 자리의 머리 판
 	[ "$(head -c 8 "$img")" = 'ANDROID!' ] || die "$img가 안드로이드 부트 이미지가 아니다"
-	[ "$(od -An -tu4 -j40 -N4 "$img" | tr -d ' ')" = 4 ] || die "$img의 머리 판이 4가 아니다"
+	header=$(board_value kernel-header)
+	[ "$(od -An -tu4 -j40 -N4 "$img" | tr -d ' ')" = "$header" ] || die "$img의 머리 판이 $header가 아니다"
 	modules_ok "$rel" || die "$MODULES/$rel/modules.dep가 없다. 그 판의 모듈을 먼저 넣고 depmod $rel을 돌린다"
-	find_boot
 	bsize=$(size_of "$boot")
-	[ "$size" -le "$bsize" ] || die "$img($size바이트)가 boot_b($bsize바이트)보다 크다"
+	[ "$size" -le "$bsize" ] || die "$img($size바이트)가 $part_name($bsize바이트)보다 크다"
 	mkdir -p "$DIR" || die "$DIR를 만들지 못했다"
 	# 둘이 함께 돌면 prev.img.new를 서로 덮는다
 	exec 9>"$DIR/.lock" || die "$DIR/.lock을 열지 못했다"
@@ -256,14 +292,14 @@ do_install() {
 	# 지금 boot_b의 커널 → prev.info에 적을 판
 	find_cur
 	if [ "$(head_sha "$boot" "$size")" = "$sha" ]; then
-		echo "boot_b에 이미 이 이미지($rel)가 있다. 바꾸지 않는다"
+		echo "$part_name에 이미 이 이미지($rel)가 있다. 바꾸지 않는다"
 		return 0
 	fi
 	# 바뀐 곳(2026-12-11): 같은 판의 다른 프로필(출시용↔개발용)은 커널과 모듈이 같고 명령줄만 달라 바꿔도 된다(출시용
 	# 기기 시험에서 같은 번호의 두 프로필이 서로 막혔다). 두 프로필을 모두 알 때만 받는다
 	if [ "$cur" = "$rel" ]; then
 		[ -n "$profile" ] && [ -n "$cur_profile" ] && [ "$profile" != "$cur_profile" ] ||
-			die "boot_b의 커널($cur)과 판 이름이 같은 다른 이미지다. 빌드 번호가 다른 이미지를 쓴다"
+			die "$part_name의 커널($cur)과 판 이름이 같은 다른 이미지다. 빌드 번호가 다른 이미지를 쓴다"
 	fi
 	# 바뀐 곳(2026-12-11, 커널 꾸러미): 다시 켜지 않고 두 번 구우면 boot_b의 커널은 아직 한 번도 켜 보지 않은 것이다.
 	# 처음에는 그것을 이전 커널로 떠 두어, 새 커널이 켜지지 않을 때 복구 메뉴가 검증되지 않은 커널로 돌아갔다(켜져 있던
@@ -273,18 +309,18 @@ do_install() {
 	if [ "$how" = cur.info ] && [ "$cur" != "$RUNNING" ] && prev_is_running; then
 		keep_prev=1
 	else
-		release_ok "$cur" || die "boot_b의 커널 판($cur)을 알 수 없어 이전 커널로 떠 둘 수 없다"
+		release_ok "$cur" || die "$part_name의 커널 판($cur)을 알 수 없어 이전 커널로 떠 둘 수 없다"
 		# 모듈 없는 이전 커널은 복구 메뉴가 숨긴다. 그것으로 지금의 prev.img를 덮지 않는다
-		modules_ok "$cur" || die "boot_b의 커널($cur)의 모듈이 없다. 이전 커널로 떠 두어도 쓸 수 없어 멈춘다"
+		modules_ok "$cur" || die "$part_name의 커널($cur)의 모듈이 없다. 이전 커널로 떠 두어도 쓸 수 없어 멈춘다"
 	fi
 	free_k=$(df -Pk "$DIR" | awk 'NR == 2 { print $4 }')
-	[ "${free_k:-0}" -ge $((bsize / 1024 + 65536)) ] || die "$DIR에 boot_b를 떠 둘 자리(boot_b + 64 MiB)가 없다"
+	[ "${free_k:-0}" -ge $((bsize / 1024 + 65536)) ] || die "$DIR에 $part_name를 떠 둘 자리($part_name + 64 MiB)가 없다"
 	rm -f "$DIR/prev.img.new" "$DIR/prev.info.new" "$DIR/cur.info.new"
 
 	# 1) 지금 것을 떠 둔다
 	if ! dd if="$boot" of="$DIR/prev.img.new" bs=1M 2>/dev/null || ! sync; then
 		rm -f "$DIR/prev.img.new"
-		die "boot_b를 떠 두지 못했다(아무것도 바꾸지 않았다)"
+		die "$part_name를 떠 두지 못했다(아무것도 바꾸지 않았다)"
 	fi
 	{
 		echo "build=${cur##*-}"
@@ -295,16 +331,16 @@ do_install() {
 	# 떠 둔 것이 boot_b와 같은지(읽는 도중 바뀌지 않았는지) 본다. 되쓰기에 쓸 것이라 먼저 확인한다
 	[ "$(info "$DIR/prev.info.new" sha256)" = "$(head_sha "$boot" "$bsize")" ] || {
 		rm -f "$DIR/prev.img.new" "$DIR/prev.info.new"
-		die "떠 둔 것이 boot_b와 다르다(아무것도 바꾸지 않았다)"
+		die "떠 둔 것이 $part_name와 다르다(아무것도 바꾸지 않았다)"
 	}
 
 	# 2) 쓰고 다시 읽는다
 	if [ -n "$keep_prev" ]; then
-		echo "boot_b에 $rel(${profile:-프로필 모름})을 쓴다($size바이트). boot_b에 있던 $cur은 아직 켜 보지 않아 이전 커널로 두지 않는다"
+		echo "$part_name에 $rel(${profile:-프로필 모름})을 쓴다($size바이트). $part_name에 있던 $cur은 아직 켜 보지 않아 이전 커널로 두지 않는다"
 	elif [ "$how" = cur.info ]; then
-		echo "boot_b에 $rel(${profile:-프로필 모름})을 쓴다($size바이트). 이전 커널로 $cur을 떠 두었다"
+		echo "$part_name에 $rel(${profile:-프로필 모름})을 쓴다($size바이트). 이전 커널로 $cur을 떠 두었다"
 	else
-		echo "boot_b에 $rel(${profile:-프로필 모름})을 쓴다($size바이트). 이전 커널로 $cur을 떠 두었다(cur.info가 없거나 맞지 않아 켜져 있는 커널로 적었다)"
+		echo "$part_name에 $rel(${profile:-프로필 모름})을 쓴다($size바이트). 이전 커널로 $cur을 떠 두었다(cur.info가 없거나 맞지 않아 켜져 있는 커널로 적었다)"
 	fi
 	dd if="$img" of="$boot" bs=1M conv=notrunc,fsync 2>/dev/null
 	flush "$boot"
@@ -314,9 +350,9 @@ do_install() {
 		flush "$boot"
 		if [ "$(head_sha "$boot" "$bsize")" = "$(info "$DIR/prev.info.new" sha256)" ]; then
 			rm -f "$DIR/prev.img.new" "$DIR/prev.info.new"
-			die "boot_b를 다시 읽으니 새 이미지와 달라 원래 것($cur)을 되써 두었다"
+			die "$part_name를 다시 읽으니 새 이미지와 달라 원래 것($cur)을 되써 두었다"
 		fi
-		die "boot_b를 다시 읽으니 새 이미지와 다르고, 원래 것도 되쓰지 못했다. 다시 켜지 말고 $DIR/prev.img.new를 boot_b에 쓴다"
+		die "$part_name를 다시 읽으니 새 이미지와 다르고, 원래 것도 되쓰지 못했다. 다시 켜지 말고 $DIR/prev.img.new를 $part_name에 쓴다"
 	fi
 
 	# 3) 이전 커널과 지금 커널 정보를 바꾼다. 이름 바꾸기 사이에 끊기면 prev.img와 prev.info의 해시가 맞지 않아
@@ -343,7 +379,7 @@ do_install() {
 # 이 기기에서 켜진 buntOS인지. 이미지 빌드(mkosi), chroot, 컨테이너, 빌드 VM에서는 아니다: 거기서 꾸러미를 깔아도
 # 그 기계의 파티션을 건드리지 않는다. 시험(BUNTOS_BOOTIMG_BOOT)은 켜진 커널만 본다
 on_device() {
-	release_ok "$RUNNING" || return 1
+	[ -n "$part_name" ] || return 1
 	[ -z "${BUNTOS_BOOTIMG_BOOT-}" ] || return 0
 	[ -d /run/systemd/system ] || return 1
 	if command -v systemd-detect-virt >/dev/null 2>&1; then
@@ -373,9 +409,9 @@ do_kernel_installed() {
 		isize=$(info "$meta" size)
 		case $isize in '' | *[!0-9]*) isize=0 ;; esac
 		if [ "$rel" = "$cur" ] && [ "$(head_sha "$boot" "$isize")" = "$(info "$meta" sha256)" ]; then
-			echo "buntos-bootimg: boot_b에 이미 $rel($p)이 있다"
+			echo "buntos-bootimg: $part_name에 이미 $rel($p)이 있다"
 		else
-			echo "buntos-bootimg: boot_b의 커널($cur)이 $rel보다 새것이거나 같아 굽지 않았다. 구우려면: buntos-bootimg install $img $meta"
+			echo "buntos-bootimg: $part_name의 커널($cur)이 $rel보다 새것이거나 같아 굽지 않았다. 구우려면: buntos-bootimg install $img $meta"
 		fi
 		return 0
 	fi
@@ -390,7 +426,7 @@ do_kernel_removable() {
 	[ "$rel" != "$RUNNING" ] || die "$rel은 켜져 있는 커널이라 지우지 않는다. 다른 커널로 켠 뒤 지운다"
 	find_boot
 	find_cur
-	[ "$rel" != "$cur" ] || die "$rel은 boot_b에 구운 커널이라 지우지 않는다. 다른 커널을 구운 뒤 지운다"
+	[ "$rel" != "$cur" ] || die "$rel은 $part_name에 구운 커널이라 지우지 않는다. 다른 커널을 구운 뒤 지운다"
 	if [ -s "$DIR/prev.img" ] && [ -f "$DIR/prev.info" ]; then
 		prev=$(info "$DIR/prev.info" release)
 	fi
@@ -409,15 +445,15 @@ do_fit_root() {
 	find_boot
 	find_cur
 	if [ -s "$root/usr/lib/modules/$cur/modules.dep" ]; then
-		echo "buntos-bootimg: boot_b의 커널($cur)은 그 루트에도 모듈이 있어 그대로 둔다"
+		echo "buntos-bootimg: $part_name의 커널($cur)은 그 루트에도 모듈이 있어 그대로 둔다"
 		return 0
 	fi
 	rel=''
 	[ -s "$DIR/prev.img" ] && [ -f "$DIR/prev.info" ] && rel=$(info "$DIR/prev.info" release)
 	if ! release_ok "$rel" || [ ! -s "$root/usr/lib/modules/$rel/modules.dep" ] || ! modules_ok "$rel"; then
-		die "그 루트에는 boot_b의 커널($cur)의 모듈이 없고, 맞는 이전 커널(${rel:-없음})도 없다. 루트만 돌리면 커널이 모듈 없이 켜진다"
+		die "그 루트에는 $part_name의 커널($cur)의 모듈이 없고, 맞는 이전 커널(${rel:-없음})도 없다. 루트만 돌리면 커널이 모듈 없이 켜진다"
 	fi
-	echo "buntos-bootimg: 그 루트에는 boot_b의 커널($cur)의 모듈이 없어 이전 커널($rel)로 바꾼다"
+	echo "buntos-bootimg: 그 루트에는 $part_name의 커널($cur)의 모듈이 없어 이전 커널($rel)로 바꾼다"
 	# install은 boot.info 꼴을 받는다. prev.info에는 크기가 없어 더한다
 	meta=$(mktemp "${TMPDIR:-/tmp}/buntos-bootimg-fit.XXXXXX") || die "임시 파일을 만들지 못했다"
 	{

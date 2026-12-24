@@ -92,6 +92,7 @@ fresh() {
 	# 기기에서만 드러난 멈춤(슬롯 낱말이 없으면 멈춤)을 못 봤다
 	echo 'console=tty0 root=PARTLABEL=buntos rootflags=subvol=buntos-full rootfstype=btrfs rw' >"$work/cmdline"
 	running=7.2.12-tb375fc-382
+	boards=$here/../board
 	fakepath=''
 }
 
@@ -100,7 +101,7 @@ run() {
 	set +e
 	# shellcheck disable=SC2086 # $shell은 "busybox sh"처럼 낱말 둘일 수 있다
 	out=$(env TMPDIR="$work" BUNTOS_BOOTIMG_CMDLINE="$work/cmdline" BUNTOS_BOOTIMG_DIR="$d" BUNTOS_BOOTIMG_MODULES="$mods" \
-		BUNTOS_BOOTIMG_BOOT="$boot" BUNTOS_BOOTIMG_RELEASE="$running" PATH="${fakepath:+$fakepath:}$PATH" \
+		BUNTOS_BOOTIMG_BOOT="$boot" BUNTOS_BOOTIMG_RELEASE="$running" BUNTOS_BOOTIMG_BOARDS="$boards" PATH="${fakepath:+$fakepath:}$PATH" \
 		$shell "$tool" "$@" 2>"$work/err")
 	rc=$?
 	err=$(tail -n 1 "$work/err")
@@ -216,7 +217,7 @@ for shell in "${shells[@]}"; do
 	refuse "지금 판의 모듈이 없다(떠 두어도 못 쓴다)" "모듈이 없다" "$work/k384.img" "$work/k384.img.info"
 	fresh
 	running=''
-	refuse "지금 판을 모른다" "알 수 없어" "$work/k384.img" "$work/k384.img.info"
+	refuse "지금 판을 모른다" "커널을 구울 곳을 모른다" "$work/k384.img" "$work/k384.img.info"
 	fresh
 	cp "$work/k384.img" "$work/bad.img"
 	printf 'X' | "$real_dd" of="$work/bad.img" bs=1 seek=5000 conv=notrunc 2>/dev/null
@@ -224,10 +225,12 @@ for shell in "${shells[@]}"; do
 	refuse "이미지 해시가 boot.info와 다르다" "해시가 boot.info와 다르다" "$work/bad.img" "$work/bad.img.info"
 	mkinfo "$work/k384.img" 7.2.12-tb375fc-384 size=1
 	refuse "크기가 boot.info와 다르다" "크기가 boot.info" "$work/k384.img" "$work/k384.img.info"
-	for rel in 7.2.12-tb375fc-38a ../../etc 7.2.12-tb375fc- 7.2.12-tb375fc-0 '' '7.2.12-tb375fc-384 x' 7.2.12-generic-384; do
+	for rel in 7.2.12-tb375fc-38a ../../etc 7.2.12-tb375fc- 7.2.12-tb375fc-0 '' '7.2.12-tb375fc-384 x' 7.2.12-TB-384 6.12.0-1-arm64; do
 		mkinfo "$work/k384.img" "$rel"
 		refuse "판 이름 '$rel'" "판 이름이 우리 커널 것이 아니다" "$work/k384.img" "$work/k384.img.info"
 	done
+	mkinfo "$work/k384.img" 7.2.12-generic-384
+	refuse "다른 보드의 커널" "다른 보드의 커널이다(이 기기는 tb375fc)" "$work/k384.img" "$work/k384.img.info"
 	mkinfo "$work/k384.img" 7.2.12-tb375fc-384 build=383
 	refuse "빌드 번호가 판 이름과 다르다" "빌드 번호" "$work/k384.img" "$work/k384.img.info"
 	mkinfo "$work/k384.img" 7.2.12-tb375fc-384 sha256=ABC
@@ -423,6 +426,47 @@ release' kernel-installed 7.2.12-tb375fc-385
 	check "인자가 없으면 사용법(2)" '[[ $rc == 2 && $err == 사용법:* ]]'
 	run install "$work/k384.img"
 	check "install 인자가 모자라면 사용법(2)" '[[ $rc == 2 ]]'
+	# 보드 설명(bsp/README.md). 1.0.5의 tb375fc.conf(recovery-key뿐)나 파일이 없는 기기에서도 TB375FC는 전과 같이 돈다
+	for old in 'recovery-key=volume-down' ''; do
+		fresh
+		boards=$work/boards
+		if [[ -n $old ]]; then mkdir -p "$boards" && echo "$old" >"$boards/tb375fc.conf"; else rm -rf "$boards"; fi
+		run install "$work/k384.img" "$work/k384.img.info"
+		check "보드 설명이 '${old:-없음}'인 TB375FC에서는 boot_b에 굽는다" \
+			'[[ $rc == 0 ]] && cmp -s -n 304096 "$boot" "$work/k384.img" && grep -q "^boot_b에 7.2.12-tb375fc-384" <<<"$out"'
+	done
+	# 다른 보드: 자리와 머리 판을 그 보드의 것으로 본다. 판 2 이미지를 recovery_a에 굽는 기기
+	fresh
+	boards=$work/boards
+	mkdir -p "$boards"
+	printf 'kernel-partition=recovery_a\nkernel-header=2\n' >"$boards/demo.conf"
+	running=7.3.6-demo-1
+	for r in 1 2; do
+		mkdir -p "$mods/7.3.6-demo-$r"
+		echo "kernel/x.ko:" >"$mods/7.3.6-demo-$r/modules.dep"
+	done
+	mkimg "$work/demo2.img" 1000 2
+	mkinfo "$work/demo2.img" 7.3.6-demo-2
+	mkimg "$work/demo4.img" 1000 4
+	mkinfo "$work/demo4.img" 7.3.6-demo-2
+	refuse "다른 보드: 머리 판이 그 보드의 것이 아니다" "머리 판이 2가 아니다" "$work/demo4.img" "$work/demo4.img.info"
+	echo 'console=tty0 androidboot.slot_suffix=_b' >"$work/cmdline"
+	refuse "다른 보드: 켜진 슬롯이 kernel-partition의 것이 아니다" "슬롯이 a가 아니다(b)" "$work/demo2.img" "$work/demo2.img.info"
+	echo 'console=tty0 androidboot.slot_suffix=_a' >"$work/cmdline"
+	run install "$work/demo2.img" "$work/demo2.img.info"
+	check "다른 보드: 그 보드의 자리(recovery_a)에 굽는다" \
+		'[[ $rc == 0 ]] && cmp -s -n 5096 "$boot" "$work/demo2.img" && grep -q "^recovery_a에 7.3.6-demo-2" <<<"$out"'
+	run status
+	check "다른 보드: status가 그 자리를 말한다" \
+		'grep -q "^커널 자리: recovery_a " <<<"$out" && grep -q "^recovery_a의 커널: 7.3.6-demo-2" <<<"$out"'
+	fresh
+	boards=$work/boards
+	running=7.3.6-demo-1
+	printf 'kernel-partition=boot_a\nkernel-header=2\nandroid-partition=boot_a\n' >"$boards/demo.conf"
+	refuse "kernel-partition이 안드로이드의 자리다" "안드로이드의 자리라 쓰지 않는다" "$work/demo2.img" "$work/demo2.img.info"
+	echo 'recovery-key=volume-up' >"$boards/demo.conf"
+	refuse "TB375FC가 아닌 보드에 kernel-partition이 없다" "커널을 구울 곳을 모른다" "$work/demo2.img" "$work/demo2.img.info"
+
 	# 아래는 PATH 앞의 대역(df, dd)을 쓴다. busybox sh는 PATH보다 자기 애플릿을 먼저 불러 대역이 먹지 않으므로
 	# dash에서만 본다(루트의 /bin/sh가 dash다)
 	if [[ $shell != dash ]]; then

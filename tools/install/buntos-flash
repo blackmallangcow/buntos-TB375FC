@@ -6,15 +6,19 @@
 설치기·복구 설계안 6절(L3)의 첫 셋이다.
   check   기기와 파일을 읽기만 해 설치할 수 있는 상태인지 본다(fastboot getvar, 순정 묶음, 백업 폴더)
   switch  다음 부팅의 슬롯을 바꾼다(a: 안드로이드, b: buntOS)
-  repair  boot_b를 사람이 준 부트 이미지로 다시 굽고 b로 켠다
+  repair  커널 자리(boot_b)를 사람이 준 부트 이미지로 다시 굽고 b로 켠다
 install·uninstall은 아직 없다. 파티션 표를 고쳐 기기를 다 지우므로 예비 기기가 있어야 시험할 수 있다.
 
 Python 표준 라이브러리만 쓴다(맥의 기본 python3 3.9부터). fastboot는 사용자가 깐 Android platform-tools의 것을
 부른다(소스 Apache-2.0, 우리가 재배포하지 않는다).
 
-쓰기 안전(설계안 6.4절): 쓰는 길은 Fastboot.flash 하나이고, WRITABLE 밖의 파티션은 거기서 거부한다. LK의 fastboot에는
-읽어 오는 명령이 없어 쓴 뒤 해시를 맞대지 못한다. 대신 쓰기 전에 이미지의 꼴과 크기를 보고, 켜지지 못하면 LK가 재시도를
-다 쓴 뒤 _a(안드로이드)로 돌아가는 것에 기댄다.
+파티션의 이름과 크기, buntOS와 안드로이드의 슬롯은 보드 설명(bsp/<보드>/board/<보드 이름>.conf, bsp/README.md)에서 읽는다.
+그래서 이 파일만 받아서는 돌지 않는다. 저장소를 클론해 돌리거나 보드 설명을 이 파일 옆의 boards/에 둔다.
+
+쓰기 안전(설계안 6.4절): 쓰는 길은 Fastboot.flash 하나이고, 그 보드의 flash-partitions 밖의 파티션은 거기서 거부한다. 보드
+설명이 잘못 적혀도 부트 이미지가 아닌 파티션(preloader, lk, nvram 따위)과 안드로이드의 슬롯은 읽을 때 거부한다(read_board).
+LK의 fastboot에는 읽어 오는 명령이 없어 쓴 뒤 해시를 맞대지 못한다. 대신 쓰기 전에 이미지의 꼴과 크기를 보고, 켜지지
+못하면 LK가 재시도를 다 쓴 뒤 안드로이드로 돌아가는 것에 기댄다.
 """
 
 from __future__ import annotations
@@ -41,6 +45,8 @@ MiB = 1 << 20
 @dataclass(frozen=True)
 class Model:
     name: str
+    # 보드 이름. 같은 보드 설명을 쓰는 모델이 여럿일 수 있다
+    board: str
     region_ko: str
     region_en: str
     # 이 모델에 buntOS를 실제로 굽고 켜 보았는가
@@ -49,23 +55,90 @@ class Model:
 
 # LK의 product 값. preloader 파일 이름과 같다(docs/hw/lenovo-tb375fc.md, 하드웨어 대조)
 PRODUCTS: dict[str, Model] = {
-    "P98300DA2": Model("TB375FC", "중국판", "China", tried=True),
-    "P98300DA1": Model("TB373FU", "글로벌판", "global", tried=False),
+    "P98300DA2": Model("TB375FC", "tb375fc", "중국판", "China", tried=True),
+    "P98300DA1": Model("TB373FU", "tb375fc", "글로벌판", "global", tried=False),
 }
 
-# 코드가 쓸 수 있는 파티션(설계안 6.4절). install이 생기면 buntos와 GPT가 더해진다. 이 밖은 모두 거부한다:
-# preloader, lk, nvram, nvdata, nvcfg, protect*, persist, proinfo, seccfg, _a 전부
-WRITABLE = frozenset({"boot_b", "vendor_boot_b", "dtbo_b"})
+SLOTS = ("a", "b")
 
-# 아는 배치의 파티션 크기(getvar partition-size, 2026-11-02 실측). 다르면 모르는 배치라 멈춘다
-EXPECTED_SIZES: dict[str, int] = {
-    "boot_b": 64 * MiB,
-    "vendor_boot_b": 64 * MiB,
-    "dtbo_b": 8 * MiB,
-}
+# 보드 설명의 flash-partitions에 적을 수 있는 파티션(슬롯을 뺀 이름). 이 밖은 보드 설명에 있어도 거부한다: preloader, lk,
+# nvram, nvdata, nvcfg, protect*, persist, proinfo, seccfg, super, userdata 전부
+FLASHABLE = frozenset({"boot", "vendor_boot", "dtbo", "recovery"})
 
-# 가장 큰 이미지(vendor_boot, 64MiB)를 sparse로 나누지 않고 보내려면 이만큼 받아야 한다. LK는 128MiB다
-NEEDED_DOWNLOAD = 64 * MiB
+
+@dataclass(frozen=True)
+class Board:
+    """보드 설명에서 PC가 쓰는 것"""
+
+    name: str
+    kernel_partition: str
+    kernel_header: int
+    android_partition: str
+    # 쓸 수 있는 파티션과 아는 배치의 크기(바이트). 기기의 크기가 다르면 모르는 배치라 멈춘다
+    partitions: dict[str, int]
+
+    @property
+    def slot(self) -> str:
+        return self.kernel_partition[-1]
+
+    @property
+    def android_slot(self) -> str:
+        return self.android_partition[-1]
+
+    @property
+    def needed_download(self) -> int:
+        """가장 큰 이미지를 sparse로 나누지 않고 보내려면 부트로더가 한 번에 이만큼 받아야 한다"""
+        return max(self.partitions.values())
+
+
+HERE = Path(__file__).resolve().parent
+
+
+def find_board_file(name: str) -> Path | None:
+    """이 파일 옆의 boards/를 먼저, 없으면 저장소의 bsp/<보드>/board/를 본다"""
+    beside = HERE / "boards" / f"{name}.conf"
+    if beside.is_file():
+        return beside
+    return next((HERE / "../..").resolve().glob(f"bsp/*/board/{name}.conf"), None)
+
+
+def read_board(name: str) -> Board:
+    """보드 설명을 읽는다. 없거나 PC에서 다룰 수 없는 것이면 ValueError(말은 화면에 그대로 낸다)"""
+    path = find_board_file(name)
+    if path is None:
+        raise ValueError(msg("board_missing", name=name))
+    values: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, equals, value = line.partition("=")
+        if equals and not line.startswith("#"):
+            values[key] = value.strip()
+
+    def bad(key: str) -> ValueError:
+        return ValueError(msg("board_bad", path=path, name=key, value=values.get(key, "")))
+
+    def split_slot(partition: str) -> tuple[str, str]:
+        base, _, slot = partition.rpartition("_")
+        return base, slot
+
+    kernel = values.get("kernel-partition", "")
+    if split_slot(kernel)[1] not in SLOTS:
+        raise bad("kernel-partition")
+    # 안드로이드를 남기지 않는 보드는 켜지지 못했을 때 돌아갈 곳이 없어, 고치는 차례가 다르다. 아직 다루지 않는다
+    android = values.get("android-partition", "")
+    if split_slot(android)[1] not in SLOTS or split_slot(android)[1] == split_slot(kernel)[1]:
+        raise bad("android-partition")
+    if not re.fullmatch(r"[0-4]", values.get("kernel-header", "")):
+        raise bad("kernel-header")
+    partitions: dict[str, int] = {}
+    for item in values.get("flash-partitions", "").split():
+        partition, _, mib = item.partition(":")
+        base, slot = split_slot(partition)
+        if base not in FLASHABLE or slot != split_slot(kernel)[1] or not re.fullmatch(r"[1-9][0-9]*", mib):
+            raise bad("flash-partitions")
+        partitions[partition] = int(mib) * MiB
+    if kernel not in partitions:
+        raise bad("flash-partitions")
+    return Board(name, kernel, int(values["kernel-header"]), android, partitions)
 
 
 @dataclass(frozen=True)
@@ -75,7 +148,7 @@ class StockImage:
     release: str
 
 
-# 순정 묶음의 이미지(_b에 그대로 굽는다). 맥 .handoff/tb375fc-dev-lk/stock의 파일과 기기 _b를 읽은 값이 같았다
+# 순정 묶음의 이미지(TB375FC의 _b에 그대로 굽는다). 맥 .handoff/tb375fc-dev-lk/stock의 파일과 기기 _b를 읽은 값이 같았다
 # (2026-12-09). 레노버 파일이라 배포물에 넣지 않고 사용자의 묶음에서 받는다(설계안 2절)
 STOCK: dict[str, tuple[StockImage, ...]] = {
     "vendor_boot.img": (
@@ -90,7 +163,6 @@ STOCK: dict[str, tuple[StockImage, ...]] = {
 BACKUP_PARTS = ("nvram", "nvdata", "nvcfg", "protect1", "protect2", "persist")
 SUMS_NAMES = ("SHA256SUMS", "sha256sums.txt", "SHA256SUMS.txt")
 
-SLOTS = ("a", "b")
 # fastboot 명령 하나의 제한 시간(초). 굽기는 LK가 초당 0.3MB쯤 받아 64MiB가 4분 남짓 걸린다(체크리스트 2절)
 GETVAR_TIMEOUT = 30
 FLASH_TIMEOUT = 20 * 60
@@ -138,6 +210,14 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "모르는 기기다(product {product}). TB375FC와 TB373FU만 다룬다",
         "unknown device (product {product}). Only TB375FC and TB373FU are supported",
     ),
+    "board_missing": (
+        "보드 설명({name}.conf)이 없다. 저장소를 클론해 그 안의 tools/install/buntos-flash를 돌린다",
+        "board description {name}.conf not found. Run tools/install/buntos-flash from a clone of the repository",
+    ),
+    "board_bad": (
+        "보드 설명이 잘못됐다: {path}의 {name}={value}",
+        "bad board description: {name}={value} in {path}",
+    ),
     "bootloader": ("부트로더: {version}", "bootloader: {version}"),
     "unlocked": ("부트로더가 언락돼 있다", "the bootloader is unlocked"),
     "locked": (
@@ -152,9 +232,9 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "_{slot}: 성공 표시 {successful}, 못 켬 표시 {unbootable}, 남은 재시도 {retry}",
         "_{slot}: successful {successful}, unbootable {unbootable}, retries left {retry}",
     ),
-    "b_worn_out": (
-        "_b가 켜지지 못해 안드로이드로 돌아온 상태다. buntos-flash repair로 boot_b를 다시 굽는다",
-        "_b failed to boot and the device fell back to Android. Rewrite boot_b with: buntos-flash repair",
+    "worn_out": (
+        "_{slot}가 켜지지 못해 안드로이드로 돌아온 상태다. buntos-flash repair로 {part}를 다시 굽는다",
+        "_{slot} failed to boot and the device fell back to Android. Rewrite {part} with: buntos-flash repair",
     ),
     "size_ok": ("{part}: {size}", "{part}: {size}"),
     "size_bad": (
@@ -206,8 +286,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "{path} is not an Android boot image (no ANDROID! magic)",
     ),
     "image_header": (
-        "{path}의 머리 판이 {version}다. LK는 판 4의 boot 이미지를 읽는다",
-        "{path} has header version {version}; the bootloader reads version 4 boot images",
+        "{path}의 머리 판이 {version}다. 부트로더는 판 {want}의 boot 이미지를 읽는다",
+        "{path} has header version {version}; the bootloader reads version {want} boot images",
     ),
     "image_no_kernel": (
         "{path}에 커널이 없다(init_boot 이미지인가)",
@@ -227,8 +307,14 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "refusing to write {part} (allowed: {allowed})",
     ),
     "confirm_repair": (
-        "boot_b를 이 이미지로 덮어쓰고 다음 부팅을 _b로 한다. _a(안드로이드)는 그대로다. 계속할까? [y/N] ",
-        "Overwrite boot_b with this image and boot _b next. _a (Android) is not touched. Continue? [y/N] ",
+        (
+            "{part}를 이 이미지로 덮어쓰고 다음 부팅을 _{slot}로 한다. _{android}(안드로이드)는 그대로다. "
+            "계속할까? [y/N] "
+        ),
+        (
+            "Overwrite {part} with this image and boot _{slot} next. _{android} (Android) is not touched. "
+            "Continue? [y/N] "
+        ),
     ),
     "need_yes": (
         "터미널이 아니라 물어볼 수 없다. 확인했으면 --yes를 준다",
@@ -247,15 +333,18 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "failed to set the next slot to {slot}:\n{out}",
     ),
     "set_active_done": ("다음 부팅은 _{slot}({what})이다", "the next boot is _{slot} ({what})"),
-    "what_a": ("안드로이드", "Android"),
-    "what_b": ("buntOS", "buntOS"),
+    "what_android": ("안드로이드", "Android"),
+    "what_buntos": ("buntOS", "buntOS"),
     "rebooting": ("다시 켠다", "rebooting"),
     "reboot_failed": ("다시 켜지 못했다:\n{out}", "failed to reboot:\n{out}"),
     "reboot_later": ("fastboot reboot으로 다시 켜면 그 슬롯으로 켜진다", "run fastboot reboot to boot that slot"),
-    "b_needs_unlock": ("잠긴 부트로더는 _b(buntOS)를 켜지 못한다", "a locked bootloader cannot boot _b (buntOS)"),
+    "needs_unlock": (
+        "잠긴 부트로더는 _{slot}(buntOS)를 켜지 못한다",
+        "a locked bootloader cannot boot _{slot} (buntOS)",
+    ),
     "repair_fallback": (
-        "켜지지 못하면 LK가 재시도를 다 쓴 뒤 _a(안드로이드)로 돌아간다",
-        "if it does not boot, the bootloader falls back to _a (Android) after its retries",
+        "켜지지 못하면 LK가 재시도를 다 쓴 뒤 _{android}(안드로이드)로 돌아간다",
+        "if it does not boot, the bootloader falls back to _{android} (Android) after its retries",
     ),
     "stopping": ("위의 멈춤 때문에 아무것도 쓰지 않았다", "nothing was written because of the problems above"),
 }
@@ -413,9 +502,9 @@ class Fastboot:
                 return line[len(prefix) :].strip()
         return None
 
-    def flash(self, partition: str, image: Path) -> Result:
-        if partition not in WRITABLE:
-            raise RefusedWrite(msg("refuse_write", part=partition, allowed=", ".join(sorted(WRITABLE))))
+    def flash(self, board: Board, partition: str, image: Path) -> Result:
+        if partition not in board.partitions:
+            raise RefusedWrite(msg("refuse_write", part=partition, allowed=", ".join(sorted(board.partitions))))
         result = self.run(["flash", partition, str(image)], timeout=FLASH_TIMEOUT)
         # flash-b-test.sh와 같은 판정: 종료 코드와 함께 "Writing '<파티션>' ... OKAY"를 본다
         if result.rc != 0 or not re.search(rf"Writing '{re.escape(partition)}'.*OKAY", result.out):
@@ -452,6 +541,8 @@ def find_fastboot(given: str | None, env: dict[str, str] | None = None) -> str |
 @dataclass
 class Device:
     product: str | None
+    # 모르는 기기면 None
+    board: Board | None
     bootloader: str | None
     userspace: str | None
     unlocked: str | None
@@ -462,7 +553,11 @@ class Device:
 
 
 def read_device(fb: Fastboot) -> Device:
-    """판정에 쓰는 값만 하나씩 묻는다. getvar all은 일련번호 같은 기기 식별 값도 내므로 쓰지 않는다"""
+    """판정에 쓰는 값만 하나씩 묻는다. getvar all은 일련번호 같은 기기 식별 값도 내므로 쓰지 않는다. 아는 기기인데 보드
+    설명을 읽지 못하면 ValueError"""
+    product = fb.getvar("product")
+    model = PRODUCTS.get(product or "")
+    board = read_board(model.board) if model else None
     slots = {
         slot: {
             "successful": fb.getvar(f"slot-successful:{slot}"),
@@ -472,14 +567,15 @@ def read_device(fb: Fastboot) -> Device:
         for slot in SLOTS
     }
     return Device(
-        product=fb.getvar("product"),
+        product=product,
+        board=board,
         bootloader=fb.getvar("version-bootloader"),
         userspace=fb.getvar("is-userspace"),
         unlocked=fb.getvar("unlocked"),
         current_slot=fb.getvar("current-slot"),
         max_download=parse_hex(fb.getvar("max-download-size")),
         slots=slots,
-        sizes={part: parse_hex(fb.getvar(f"partition-size:{part}")) for part in EXPECTED_SIZES},
+        sizes={part: parse_hex(fb.getvar(f"partition-size:{part}")) for part in (board.partitions if board else ())},
     )
 
 
@@ -523,7 +619,7 @@ def check_device(fb: Fastboot, report: Report, adb: Callable[[], bool] = adb_has
         return None
     try:
         device = read_device(fb)
-    except FastbootError as err:
+    except (FastbootError, ValueError) as err:
         report.findings.append(Finding("fail", str(err)))
         return None
 
@@ -555,11 +651,14 @@ def check_device(fb: Fastboot, report: Report, adb: Callable[[], bool] = adb_has
             unbootable=state["unbootable"] or "?",
             retry=state["retry"] or "?",
         )
-    b = device.slots["b"]
-    if device.current_slot == "a" and (b["unbootable"] == "yes" or b["retry"] == "0"):
-        report.add("info", "b_worn_out")
+    board = device.board
+    if board is None:
+        return device
+    ours = device.slots[board.slot]
+    if device.current_slot == board.android_slot and (ours["unbootable"] == "yes" or ours["retry"] == "0"):
+        report.add("info", "worn_out", slot=board.slot, part=board.kernel_partition)
 
-    for part, want in EXPECTED_SIZES.items():
+    for part, want in board.partitions.items():
         size = device.sizes[part]
         if size is None:
             report.add("fail", "size_none", part=part)
@@ -567,8 +666,8 @@ def check_device(fb: Fastboot, report: Report, adb: Callable[[], bool] = adb_has
             report.add("fail", "size_bad", part=part, size=human(size), want=human(want))
         else:
             report.add("ok", "size_ok", part=part, size=human(size))
-    if device.max_download is None or device.max_download < NEEDED_DOWNLOAD:
-        report.add("fail", "download_small", size=human(device.max_download), want=human(NEEDED_DOWNLOAD))
+    if device.max_download is None or device.max_download < board.needed_download:
+        report.add("fail", "download_small", size=human(device.max_download), want=human(board.needed_download))
     else:
         report.add("ok", "download_ok", size=human(device.max_download))
     return device
@@ -689,14 +788,15 @@ def read_boot_image(path: Path) -> BootImage:
     return BootImage(path, path.stat().st_size, sha256_file(path), header_version, kernel_size)
 
 
-def check_boot_image(image: BootImage, report: Report, device: Device | None = None) -> None:
-    if image.header_version != 4:
-        report.add("fail", "image_header", path=image.path, version=image.header_version)
+def check_boot_image(image: BootImage, board: Board, report: Report, device: Device | None = None) -> None:
+    if image.header_version != board.kernel_header:
+        report.add("fail", "image_header", path=image.path, version=image.header_version, want=board.kernel_header)
     if image.kernel_size == 0:
         report.add("fail", "image_no_kernel", path=image.path)
-    limit = EXPECTED_SIZES["boot_b"] if device is None else device.sizes.get("boot_b") or EXPECTED_SIZES["boot_b"]
+    part = board.kernel_partition
+    limit = (device.sizes.get(part) if device else None) or board.partitions[part]
     if image.size > limit:
-        report.add("fail", "image_too_big", path=image.path, size=human(image.size), part="boot_b", limit=human(limit))
+        report.add("fail", "image_too_big", path=image.path, size=human(image.size), part=part, limit=human(limit))
     if device is not None and device.max_download is not None and image.size > device.max_download:
         report.add(
             "fail", "image_too_big_download", path=image.path, size=human(image.size), limit=human(device.max_download)
@@ -750,9 +850,9 @@ def confirm(
         return False
 
 
-def finish_switch(fb: Fastboot, slot: str, reboot: bool) -> int:
+def finish_switch(fb: Fastboot, board: Board, slot: str, reboot: bool) -> int:
     fb.set_active(slot)
-    print(msg("set_active_done", slot=slot, what=msg(f"what_{slot}")))
+    print(msg("set_active_done", slot=slot, what=msg("what_buntos" if slot == board.slot else "what_android")))
     if reboot:
         print(msg("rebooting"))
         fb.reboot()
@@ -765,21 +865,23 @@ def cmd_switch(args: argparse.Namespace) -> int:
     report = Report()
     fb = make_fastboot(args, report)
     device = check_device(fb, report) if fb is not None else None
+    board = device.board if device is not None else None
+    to_android = board is not None and args.slot == board.android_slot
     # 안드로이드로 돌아가는 길은 잠긴 기기에서도 열어 둔다(잠긴 채 --set-active=a가 됐다, 2026-11-03)
     blocking = [
         finding
         for finding in report.findings
-        if finding.level == "fail" and not (args.slot == "a" and finding.text == msg("locked"))
+        if finding.level == "fail" and not (to_android and finding.text == msg("locked"))
     ]
-    if args.slot == "b" and device is not None and device.unlocked != "yes":
-        report.add("fail", "b_needs_unlock")
+    if device is not None and board is not None and not to_android and device.unlocked != "yes":
+        report.add("fail", "needs_unlock", slot=board.slot)
         blocking.append(report.findings[-1])
     report.print()
-    if fb is None or device is None or blocking:
+    if fb is None or board is None or blocking:
         print(msg("stopping"))
         return 1
     try:
-        return finish_switch(fb, args.slot, not args.no_reboot)
+        return finish_switch(fb, board, args.slot, not args.no_reboot)
     except FastbootError as err:
         print(str(err), file=sys.stderr)
         return 1
@@ -795,27 +897,30 @@ def cmd_repair(args: argparse.Namespace) -> int:
         return 1
     fb = make_fastboot(args, report)
     device = check_device(fb, report) if fb is not None else None
-    check_boot_image(image, report, device)
+    board = device.board if device is not None else None
+    if board is not None:
+        check_boot_image(image, board, report, device)
     report.print()
-    if fb is None or device is None or report.failed:
+    if fb is None or board is None or report.failed:
         print(msg("stopping"))
         return 1
-    if not confirm(msg("confirm_repair"), args.yes):
+    part = board.kernel_partition
+    if not confirm(msg("confirm_repair", part=part, slot=board.slot, android=board.android_slot), args.yes):
         print(msg("cancelled"))
         return 1
-    print(msg("flashing", part="boot_b"))
+    print(msg("flashing", part=part))
     try:
-        fb.flash("boot_b", image.path)
+        fb.flash(board, part, image.path)
     except KeyboardInterrupt:
-        print(msg("flash_interrupted", part="boot_b"), file=sys.stderr)
+        print(msg("flash_interrupted", part=part), file=sys.stderr)
         return 130
     except FastbootError as err:
         print(str(err), file=sys.stderr)
         return 1
-    print(msg("flashed", part="boot_b"))
-    print(msg("repair_fallback"))
+    print(msg("flashed", part=part))
+    print(msg("repair_fallback", android=board.android_slot))
     try:
-        return finish_switch(fb, "b", not args.no_reboot)
+        return finish_switch(fb, board, board.slot, not args.no_reboot)
     except FastbootError as err:
         print(str(err), file=sys.stderr)
         return 1

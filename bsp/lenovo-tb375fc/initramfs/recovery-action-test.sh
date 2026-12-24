@@ -167,15 +167,18 @@ on_top() {
 # 바뀐 곳(2026-12-11): 복구의 커널 판을 경우마다 바꿀 수 있게 했다(buntos-bootimg와 이은 경우). 기본은 375
 act_release=7.2.12-tb375fc-375
 
-# 동작 하나. out, err, rc에 담는다. boot_dev를 주면 boot_b 대신 그 장치를 쓴다(공장 초기화의 쓰기 실패 경우)
+# 동작 하나. out, err, rc에 담는다. boot_dev를 주면 boot_b 대신 그 장치를 쓴다(공장 초기화의 쓰기 실패 경우). board는 보드
+# 설명(bsp/README.md)이다
 boot_dev=''
+board=$here/../board/tb375fc.conf
 act() {
 	set +e
 	# shellcheck disable=SC2086 # $shell은 "busybox sh"처럼 낱말 둘일 수 있다
 	out=$(env BUNTOS_RECOVERY_RUN="$work/run" BUNTOS_RECOVERY_BIN="$bin" BUNTOS_RECOVERY_GADGET="$work/gadget" \
 		BUNTOS_RECOVERY_CMDLINE="$work/cmdline" BUNTOS_RECOVERY_BOOTCONF="$lib" BUNTOS_RECOVERY_KMSG=/dev/null \
 		BUNTOS_RECOVERY_ACCOUNTS="$accounts_lib" \
-		BUNTOS_RECOVERY_MISC="$work/misc" BUNTOS_RECOVERY_BOOT="${boot_dev:-$work/boot_b}" BUNTOS_RECOVERY_BOOT_A="$work/boot_a" \
+		BUNTOS_RECOVERY_MISC="$work/misc" BUNTOS_RECOVERY_BOOT="${boot_dev:-$work/boot_b}" BUNTOS_RECOVERY_ANDROID_BOOT="$work/boot_a" \
+		BUNTOS_RECOVERY_BOARD="$board" \
 		BUNTOS_RECOVERY_LISTEN="127.0.0.1:$port" BUNTOS_RECOVERY_RELEASE="$act_release" \
 		BUNTOS_RECOVERY_PATH="$path" $shell "$action" "$@" 2>"$work/err")
 	rc=$?
@@ -508,6 +511,35 @@ for run in "${runs[@]}"; do
 	head -c 2048 /dev/zero >"$work/misc"
 	act keep-slot
 	check "keep-slot: bootloader_control이 없어도 메뉴를 막지 않는다" '[ $rc = 0 ] && [ -z "$out" ]'
+
+	# 커널과 안드로이드의 자리는 보드 설명에서 온다
+	fresh
+	board=$work/board.conf
+	printf 'kernel-partition=boot_a\nandroid-partition=boot_b\n' >"$board"
+	cp "$work/cmdline" "$work/cmdline.keep"
+	sed -i 's/slot_suffix=_b/slot_suffix=_a/' "$work/cmdline"
+	act probe
+	check "보드: buntOS가 _a, 안드로이드가 _b인 보드" \
+		'printf "%s\n" "$out" | grep -qx slot=a && printf "%s\n" "$out" | grep -qx android=1 && printf "%s\n" "$out" | grep -qx prev_kernel=371'
+	act keep-slot
+	check "보드: 그 보드에서 keep-slot은 활성인 _b를 건드리지 않는다" '[ $rc = 0 ] && [ "$(b_tries "$work/misc")" = 6 ]'
+	act android
+	check "보드: 그 보드의 안드로이드는 슬롯 b다" '[ $rc = 0 ] && [ "$(misc_state "$work/misc")" = "b -" ]'
+	fresh
+	echo kernel-partition=recovery_a >"$board"
+	act probe
+	check "보드: 안드로이드를 남기지 않는 보드는 안드로이드로 돌아가기를 보이지 않는다" '! printf "%s\n" "$out" | grep -q android='
+	act android
+	check "보드: 불러도 슬롯을 바꾸지 않는다" '[ $rc != 0 ] && [ "$(misc_state "$work/misc")" = "b boot-recovery" ]'
+	mv "$work/cmdline.keep" "$work/cmdline"
+	fresh
+	act probe
+	check "보드: 켜진 슬롯(_b)이 커널 자리(recovery_a)의 것이 아니면 이전 커널로 켜기를 보이지 않는다" \
+		'! printf "%s\n" "$out" | grep -q prev_kernel='
+	cp "$work/boot_b" "$work/boot_b.keep"
+	act prev-kernel
+	check "보드: 불러도 부트 이미지를 쓰지 않는다" '[ $rc != 0 ] && cmp -s "$work/boot_b" "$work/boot_b.keep"'
+	board=$here/../board/tb375fc.conf
 
 	fresh
 	act export

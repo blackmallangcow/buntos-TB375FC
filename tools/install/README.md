@@ -9,6 +9,8 @@ TB375FC(와 같은 하드웨어인 TB373FU)를 맥이나 리눅스에서 fastboo
 
 기기는 부트로더(LK)의 fastboot에 있어야 한다. 기기를 끄고 전원과 볼륨 올림을 함께 누르면 LK의 부팅 메뉴가 뜨고, 거기서 볼륨 내림으로 fastboot를 한 번 더 골라야 맥에 USB 장치로 잡힌다(2026-12-10 기기 확인). 안드로이드에서는 `adb reboot bootloader`로 들어간다.
 
+파티션의 이름과 크기, buntOS와 안드로이드의 슬롯, 부트 이미지의 머리 판은 보드 설명([`bsp/README.md`](../../bsp/README.md)의 `board/<보드 이름>.conf`)에서 읽는다. 그래서 저장소를 클론해 그 안에서 돌린다. 도구만 따로 옮길 때는 보드 설명을 옆의 `boards/`에 둔다. 아래 표의 `_a`, `_b`, `boot_b`, 64MiB는 TB375FC의 값이다.
+
 | 명령 | 하는 일 |
 |---|---|
 | `buntos-flash check [--stock DIR] [--backup DIR]` | 읽기만 한다. 모델(`product`), 언락, 슬롯 상태, `_b` 파티션 크기(아는 배치인지), 한 번에 받는 크기를 본다. `--stock`은 순정 묶음의 `vendor_boot.img`·`dtbo.img`가 아는 판(지금은 ZUI 16.0.20.091)인지, `--backup`은 SP Flash Tool 백업에 `nvram`, `nvdata`, `nvcfg`, `protect1`, `protect2`, `persist`가 있는지와 폴더의 `SHA256SUMS`에 맞는지 본다. 기기가 없어도 파일은 본다 |
@@ -21,7 +23,8 @@ TB375FC(와 같은 하드웨어인 TB373FU)를 맥이나 리눅스에서 fastboo
 
 ## 쓰기 안전
 
-- 쓰는 길은 `Fastboot.flash` 하나이고 `boot_b`, `vendor_boot_b`, `dtbo_b` 밖은 거기서 거부한다. preloader, lk, nvram 계열, persist, `_a` 전부는 쓸 수 없다.
+- 쓰는 길은 `Fastboot.flash` 하나이고 보드 설명의 `flash-partitions`(`boot_b`, `vendor_boot_b`, `dtbo_b`) 밖은 거기서 거부한다.
+- 보드 설명에 잘못 적혀도 `boot`, `vendor_boot`, `dtbo`, `recovery`가 아닌 파티션과 안드로이드의 슬롯은 보드 설명을 읽을 때 거부한다. preloader, lk, nvram 계열, persist는 어느 보드에서도 쓸 수 없다.
 - 판정에 쓰는 값만 `getvar`로 하나씩 묻는다. `getvar all`은 일련번호 같은 기기 식별 값을 내므로 쓰지 않는다.
 - 이 기기의 LK fastboot에는 읽어 오는 명령이 없어 쓴 뒤 해시를 맞대지 못한다. 쓰기 전에 이미지의 꼴과 크기를 보고, 켜지지 못하면 LK가 `_b`의 재시도를 다 쓴 뒤 `_a`로 돌아가는 것에 기댄다.
 
