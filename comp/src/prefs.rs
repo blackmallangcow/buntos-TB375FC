@@ -36,6 +36,9 @@ pub struct Prefs {
     /// 와야 한다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock_after_blank_secs: Option<u32>,
+    /// 창의 왼쪽·오른쪽 가장자리에서 안쪽으로 밀어 뒤로·앞으로 간다 (touch.rs). 없으면 끔. 표보다 앞에 와야 한다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_back_swipe: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<KeyRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

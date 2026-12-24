@@ -463,6 +463,8 @@ struct DisplayPage {
     /// 클램쉘 모드 (GetClamshell). 예전 컴포지터는 없다
     clamshell: RefCell<Option<Clamshell>>,
     clamshell_subscription: RefCell<Option<gio::SignalSubscription>>,
+    /// 터치 화면의 가장자리 스와이프로 뒤로·앞으로 가기 (GetEdgeBackSwipe). 예전 컴포지터는 없다
+    edge_back: Cell<Option<bool>>,
 }
 
 /// 컴포지터의 클램쉘 모드 (GetClamshell: 켬, 덮개 스위치 있음, 덮개 닫힘, 클램쉘 중)
@@ -490,6 +492,7 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         selected: RefCell::new(None),
         sheet: RefCell::new(None),
         clamshell: RefCell::new(None),
+        edge_back: Cell::new(None),
         clamshell_subscription: RefCell::new(None),
     });
     // 컴포지터가 나중에 API를 열 수도 있으니 보일 때마다 다시 읽는다
@@ -578,14 +581,23 @@ impl DisplayPage {
                     .ok()
                     .and_then(|reply| reply.get::<(bool, bool, bool, bool)>())
                     .map(|(enabled, available, _, _)| Clamshell { enabled, available });
+                // 예전 컴포지터에는 GetEdgeBackSwipe가 없다: 스위치를 숨긴다
+                let edge_back = compositor
+                    .call(COMPOSITOR_INTERFACE, "GetEdgeBackSwipe", None)
+                    .await
+                    .ok()
+                    .and_then(|reply| reply.get::<(bool,)>())
+                    .map(|(on,)| on);
                 if *self.outputs.borrow() == outputs
                     && *self.clamshell.borrow() == clamshell
+                    && self.edge_back.get() == edge_back
                     && self.content.first_child().is_some()
                 {
                     return;
                 }
                 self.outputs.replace(outputs);
                 self.clamshell.replace(clamshell);
+                self.edge_back.set(edge_back);
                 self.update_sheet();
                 self.render();
             }
@@ -638,6 +650,7 @@ impl DisplayPage {
         if output.builtin {
             self.brightness_group();
             self.clamshell_group(tr);
+            self.edge_back_group(tr);
         }
         self.advanced_group(tr, output, &outputs);
     }
@@ -788,6 +801,26 @@ impl DisplayPage {
         let page = self.clone();
         switch.connect_active_notify(move |switch| {
             page.call_compositor("SetClamshell", (switch.is_active(),).to_variant());
+        });
+        list.append(&row);
+    }
+
+    /// 가장자리 스와이프로 뒤로 가기: 터치 화면에서 창의 왼쪽 가장자리를 안쪽으로 밀면 뒤로, 오른쪽은 앞으로 간다
+    /// (컴포지터의 touch.rs). 예전 컴포지터에서는 보이지 않는다. 바꾸면 곧바로 쓰이고 다음 로그인에도 남는다
+    fn edge_back_group(self: &Rc<Self>, tr: &Translations) {
+        let Some(on) = self.edge_back.get() else {
+            return;
+        };
+        let list = widgets::group(&self.content, None, None);
+        let (row, switch) = widgets::switch_row(
+            &tr.get("display-edge-back"),
+            Some(&tr.get("display-edge-back-description")),
+        );
+        switch.set_active(on);
+        let page = self.clone();
+        switch.connect_active_notify(move |switch| {
+            page.edge_back.set(Some(switch.is_active()));
+            page.call_compositor("SetEdgeBackSwipe", (switch.is_active(),).to_variant());
         });
         list.append(&row);
     }
