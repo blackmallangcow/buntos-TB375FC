@@ -20,7 +20,7 @@
 #   restart yes                  도는 프로그램이 업데이트로 바뀐 옛 파일을 쓰고 있다
 #   boot-kernel <판>             다음 부팅의 커널(이미 구운 새 커널이면 켜져 있는 것과 다르다)
 #   previous-kernel <판>         previous-kernel로 돌아갈 수 있는 커널
-#   recovery-key <키>            켤 때 누르고 있으면 복구 메뉴가 뜨는 키(board.conf). 적은 보드에서만 있다
+#   recovery-key <키>            켤 때 누르고 있으면 복구 메뉴가 뜨는 키(boards/<보드>.conf). 적은 보드에서만 있다
 #   snapshot <이름> [keep|previous|none]   되돌릴 시점(옛것부터). 뒤는 그때 커널이 어떻게 되는지: 그대로, 이전 커널로 함께
 #                                바뀜, 맞는 커널이 없어 되돌릴 수 없음. 부트 이미지를 루트 밖에 두는 보드에서만 있다
 #
@@ -36,7 +36,7 @@ GUARD=${BUNTOS_UPDATE_GUARD:-/usr/libexec/buntos/apt-guard}
 GUARD_CONF=${BUNTOS_APT_GUARD_CONF:-/etc/buntos/apt-guard.conf}
 GUARD_CONF_D=${BUNTOS_APT_GUARD_CONF_D:-/etc/buntos/apt-guard.conf.d}
 BOOTIMG=${BUNTOS_UPDATE_BOOTIMG:-/usr/sbin/buntos-bootimg}
-BOARD_CONF=${BUNTOS_UPDATE_BOARD_CONF:-/usr/lib/buntos/board.conf}
+BOARDS=${BUNTOS_UPDATE_BOARDS:-/usr/lib/buntos/boards}
 BOOT_DIR=${BUNTOS_BOOTIMG_DIR:-/var/lib/buntos/boot}
 MODULES=${BUNTOS_BOOTIMG_MODULES:-/usr/lib/modules}
 RUNNING=${BUNTOS_BOOTIMG_RELEASE:-$(uname -r)}
@@ -90,6 +90,12 @@ boot_kernel() {
 	else
 		echo "$RUNNING"
 	fi
+}
+
+# 켜져 있는 커널의 보드 이름. 판이 <커널 판>-<보드>-<빌드>가 아니면(데스크톱의 Debian 커널) 없다. 화면이 새 커널을 고르는
+# 규칙과 같다(packagekit/src/updates.rs의 KernelRelease)
+board() {
+	[[ $RUNNING =~ ^[0-9].*-([a-z][a-z0-9]*)-[0-9]+$ ]] && echo "${BASH_REMATCH[1]}"
 }
 
 # 되돌아갈 이전 커널. 떠 둔 이미지와 그 모듈이 있어야 한다
@@ -146,7 +152,7 @@ cmd_status() {
 		echo "boot-kernel $boot"
 		[ -z "$previous" ] || [ "$previous" = "$boot" ] || echo "previous-kernel $previous"
 	fi
-	key=$(info "$BOARD_CONF" recovery-key)
+	key=$(info "$BOARDS/$(board).conf" recovery-key)
 	[ -z "$key" ] || echo "recovery-key $key"
 	restart_needed && echo "restart yes"
 	if ! root_parse || [ ! -x "$GUARD" ]; then

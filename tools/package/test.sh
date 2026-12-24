@@ -15,6 +15,7 @@
 #    cargo-about 깔기(작업 공간에서 한 번, 공유 cargo 대상 폴더 없이)와 그 실패
 # 5) dpkg로 깔기·올리기·지우기(통합, dpkg --root … --force-script-chrootless): Debian foot 돌리기(새로 깔 때, 꾸러미 이전의
 #    로컬 돌리기를 넘겨받을 때, Debian foot을 올릴 때, 지울 때, 처음 깔다 멈출 때, 다른 꾸러미가 돌리고 있을 때)
+#    이미지에만 있던 apt-guard.conf와 세션 스크립트 넘겨받기(옛 판, 손으로 넣은 새 판, 고친 판, 올리다 멈출 때)
 # 6) 설정 맞대기: apt-guard의 GUARD_OWNED가 꾸러미 목록과 같고, 이미지에만 덮는 파일은 apt-guard가 지켜 본다
 # root가 아니어도 돈다(다른 루트에 까는 시험이라 --force-not-root). 필요한 것: dpkg-dev(dpkg-shlibdeps), git, python3.
 # 사용법: tools/package/test.sh
@@ -293,9 +294,9 @@ check "md5sums가 파일마다 한 줄이고 맞다" \
 	'for n in "${names[@]}"; do ctrl "$n"; rm -rf "$work/x"; mkdir "$work/x"; dpkg-deb -x "$(deb "$n")" "$work/x";
 	   docs=$(find "$work/x/usr/share/doc/$n" -type f | wc -l);
 	   [[ $(wc -l <"$work/ctrl/md5sums") == $(($(wc -l <"$work/files.$n") + docs)) ]] && (cd "$work/x" && md5sum --quiet -c "$work/ctrl/md5sums") || return 1; done'
-check "꾸러미 스크립트: foot은 preinst·postrm, desktop·face는 postinst·postrm, agent는 없다(0755)" \
+check "꾸러미 스크립트: foot은 preinst·postrm, desktop은 셋 다, face는 postinst·postrm, agent는 없다(0755)" \
 	'ctrl buntos-foot && [[ -x $work/ctrl/preinst && -x $work/ctrl/postrm && ! -e $work/ctrl/postinst ]] &&
-	 ctrl buntos-desktop && [[ -x $work/ctrl/postinst && -x $work/ctrl/postrm ]] && ctrl buntos-face && [[ -x $work/ctrl/postinst ]] &&
+	 ctrl buntos-desktop && [[ -x $work/ctrl/preinst && -x $work/ctrl/postinst && -x $work/ctrl/postrm ]] && ctrl buntos-face && [[ -x $work/ctrl/postinst ]] &&
 	 ctrl buntos-agent && [[ ! -e $work/ctrl/preinst && ! -e $work/ctrl/postinst && ! -e $work/ctrl/postrm ]]'
 check "copyright가 /usr/share/doc/<꾸러미>/에 있다" \
 	'for n in "${names[@]}"; do deb_files "$(deb "$n")" | grep -qx "/usr/share/doc/$n/copyright" || return 1; done'
@@ -561,6 +562,76 @@ dpkgr -i "$(deb buntos-foot)"
 check "다른 꾸러미가 /usr/bin/foot을 돌리고 있으면 깔지 않는다" \
 	'[[ $rc != 0 && $(owner) == other ]] && grep -q "이미 other 꾸러미가" "$work/dpkg.out" && grep -qx "debian foot 1" "$r/usr/bin/foot.other"'
 
+# 이미지에만 있던 파일을 꾸러미가 넘겨받기: 이미 깐 기기에는 dpkg가 모르는 apt-guard.conf·세션 스크립트가 남아 있다. 옛 판의
+# 해시는 꾸러미에 적힌 것 하나를 시험용 파일의 것으로 바꿔 흉내 낸다. apt처럼 표준 입력 없이 --force-confold로 깐다
+echo "shipped" >"$work/shipped.conf"
+desktop_like() {
+	local d=$work/dlike.$1
+	rm -rf "$d"
+	dpkg-deb -R "$(deb buntos-desktop)" "$d"
+	sed -i "s/64d21ea355e94f0deaf5dec99ae268803680204476bc50873fbc67f1d520b90f/$(sha256sum <"$work/shipped.conf" | cut -c1-64)/" "$d/DEBIAN/preinst"
+	sed -i "s/^Version: .*/Version: $1/" "$d/DEBIAN/control"
+	[[ -z ${2:-} ]] || echo "$2" >"$d/etc/buntos/apt-guard.conf"
+	[[ -z ${3:-} ]] || (cd "$d" && eval "$3")
+	dpkg-deb --root-owner-group --build "$d" "$work/dlike_$1.deb" >/dev/null
+}
+desktop_like 5 "new 5"
+desktop_like 6 "new 6"
+desktop_like 4 "" "rm etc/buntos/apt-guard.conf usr/libexec/buntos/session DEBIAN/preinst; sed -i /apt-guard/d DEBIAN/conffiles"
+g_conf=/etc/buntos/apt-guard.conf
+# 옛 이미지: 설정이 든 꾸러미 전의 판(4)이 깔려 있고, 두 파일은 dpkg가 모른다. $1은 그 설정 파일이다
+image_with() {
+	fresh_root
+	dpkgr -i "$work/dlike_4.deb"
+	mkdir -p "$r/etc/buntos" "$r/usr/libexec/buntos"
+	cp "$1" "$r$g_conf"
+	echo "old session" >"$r/usr/libexec/buntos/session"
+	chmod 0755 "$r/usr/libexec/buntos/session"
+}
+leftovers() { find "$r" -name '*.dpkg-*'; }
+up() { dpkgr --force-confold -i "$@" </dev/null; }
+image_with "$work/shipped.conf"
+up "$work/dlike_5.deb"
+check "이미지가 낸 그대로인 apt-guard.conf와 세션 스크립트는 새 판이 된다" \
+	'[[ $rc == 0 && $(cat "$r$g_conf") == "new 5" && -z $(leftovers) ]] && cmp -s "$r/usr/libexec/buntos/session" "$work/stage/usr/libexec/buntos/session" ||
+	 { cat "$work/dpkg.out"; false; }'
+up "$work/dlike_6.deb"
+check "그 뒤에는 dpkg가 올린다" '[[ $rc == 0 && $(cat "$r$g_conf") == "new 6" && -z $(leftovers) ]]'
+cp "$work/shipped.conf" "$r$g_conf"
+up "$work/dlike_5.deb"
+check "넘겨받은 뒤 사용자가 옛 판의 내용으로 바꿔 두면 고친 파일로 본다" '[[ $rc == 0 && $(cat "$r$g_conf") == shipped ]]'
+image_with "$work/shipped.conf"
+dpkgr -i "$work/dlike_5.deb" </dev/null
+check "--force-confold 없이도 묻다가 멈추지 않는다" '[[ $rc == 0 && $(cat "$r$g_conf") == "new 5" && -z $(leftovers) ]]'
+echo "new 5" >"$work/hand.conf"
+image_with "$work/hand.conf"
+up "$work/dlike_5.deb"
+check "새 판을 손으로 넣어 둔 기기에도 깔린다" '[[ $rc == 0 && $(cat "$r$g_conf") == "new 5" && -z $(leftovers) ]]'
+up "$work/dlike_6.deb"
+check "손으로 넣은 파일도 다음 판으로 올라간다" '[[ $rc == 0 && $(cat "$r$g_conf") == "new 6" && -z $(leftovers) ]]'
+echo "mine" >"$work/mine.conf"
+image_with "$work/mine.conf"
+up "$work/dlike_5.deb"
+check "사용자가 고친 설정은 남기고 새 판을 옆에 둔다" '[[ $rc == 0 && $(cat "$r$g_conf") == mine && $(cat "$r$g_conf.dpkg-dist") == "new 5" ]]'
+image_with "$work/shipped.conf"
+rm "$r$g_conf"
+up "$work/dlike_5.deb"
+check "설정이 없던 기기에는 새로 넣는다" '[[ $rc == 0 && $(cat "$r$g_conf") == "new 5" ]]'
+# 풀다 멈추기: 이 꾸러미의 파일을 다른 꾸러미가 이미 가졌다
+d=$work/clash2
+mkdir -p "$d/DEBIAN" "$d/usr/lib/buntos/boards"
+echo x >"$d/usr/lib/buntos/boards/tb375fc.conf"
+printf 'Package: clash2\nVersion: 1\nArchitecture: %s\nMaintainer: x <x@x>\nDescription: x\n' "$arch" >"$d/DEBIAN/control"
+dpkg-deb --root-owner-group --build "$d" "$work/clash2.deb" >/dev/null
+desktop_like 4.1 "" "rm -r etc/buntos/apt-guard.conf usr/libexec/buntos/session usr/lib/buntos DEBIAN/preinst; sed -i /apt-guard/d DEBIAN/conffiles"
+image_with "$work/shipped.conf"
+dpkgr -i "$work/dlike_4.1.deb"
+dpkgr -i "$work/clash2.deb"
+up "$work/dlike_5.deb"
+check "판을 올리다 멈추면 옛 설정과 세션 스크립트가 돌아온다" \
+	'[[ $rc != 0 && $(cat "$r$g_conf") == shipped && $(cat "$r/usr/libexec/buntos/session") == "old session" && -z $(leftovers) ]] ||
+	 { cat "$work/dpkg.out"; leftovers; false; }'
+
 echo "== 진짜 작업 공간의 외부 크레이트 고지(REAL_CARGO_ABOUT)"
 if [[ -n ${REAL_CARGO_ABOUT:-} ]]; then
 	mapfile -t real < <(sed -n '/^rust=(/,/^)/p' "$repo/tools/image/stage.sh" | awk '$1 !~ /^(#|rust=|\))/ { print $1; print $2 }' |
@@ -577,13 +648,16 @@ else
 fi
 
 echo "== 설정 맞대기"
-conf=$repo/image/mkosi.extra/etc/buntos/apt-guard.conf
+conf=$repo/image/apt-guard.conf
 owned=$(bash -c '. "$1"; printf "%s\n" "${GUARD_OWNED[@]}"' _ "$conf" | sort)
 check "apt-guard의 GUARD_OWNED가 꾸러미 목록과 같다" '[[ $owned == "$(printf "%s\n" "${names[@]}")" ]]'
 divert=$(bash -c '. "$1"; printf "%s\n" "${GUARD_DIVERT[@]}"' _ "$conf")
 check "GUARD_DIVERT는 꾸러미가 가진 경로를 돌리지 않는다(buntos-foot이 돌린다)" \
 	'[[ -z $(comm -12 <(sort <<<"$divert") <(sort -u "$work"/files.buntos-*)) ]]'
 paths=$(bash -c 'cd / && . "$1"; printf "%s\n" "${GUARD_PATHS[@]}"' _ "$conf")
+check "보드 파일은 켜져 있는 커널의 보드 이름으로 찾을 수 있는 이름이다(bsp/*/board/<보드>.conf)" \
+	'grep -q "^/usr/lib/buntos/boards/tb375fc.conf$" "$work/files.buntos-desktop" &&
+	 ! grep "^/usr/lib/buntos/boards/" "$work/files.buntos-desktop" | grep -vE "/[a-z][a-z0-9]*\.conf$"'
 check "이미지에만 덮는 파일은 apt-guard가 지켜 본다(GUARD_PATHS)" \
 	'while read -r f; do grep -qx -- "$f" <<<"$paths" || return 1; done <"$work/files.image-only"'
 

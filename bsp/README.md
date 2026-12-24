@@ -16,11 +16,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 | buntOS의 새 판 | 저장소 원천 `/etc/apt/sources.list.d/buntos.sources`, 고정 `/etc/apt/preferences.d/buntos.pref`, 공개 키(틀은 `tools/repo/client/`) | Debian 꾸러미만 받는다 |
 | 이전 상태로 되돌리기 | btrfs 서브볼륨인 루트. 보드가 고치거나 지켜야 할 파일은 `/etc/buntos/apt-guard.conf.d/<보드>.conf` | 되돌리기 줄이 없다 |
 | 새 커널 | 커널 판 `<커널 판>-<보드>-<빌드 번호>`(예: `7.2.12-tb375fc-393`), 꾸러미 `buntos-<보드>-kernel-<빌드 번호>`, 아래의 `buntos-bootimg` | 커널 줄이 없다. Debian 커널을 쓰는 보드에서는 다른 부품과 함께 올라간다 |
-| 켜지지 않을 때의 안내 | `/usr/lib/buntos/board.conf`의 `recovery-key` | 안내를 하지 않는다 |
+| 켜지지 않을 때의 안내 | `board/<보드 이름>.conf`의 `recovery-key` | 안내를 하지 않는다 |
 
 켜져 있는 커널의 보드 이름과 같은 커널만 권하므로, 저장소 하나에 여러 보드의 커널을 함께 두어도 다른 기기의 커널이 깔리지 않는다.
 
-### `/usr/lib/buntos/board.conf`
+### `board/<보드 이름>.conf`
+
+보드 이름은 커널 판에 적은 것이다(`bsp/lenovo-tb375fc/board/tb375fc.conf`). 꾸러미 `buntos-desktop`이 모든 보드의 것을 `/usr/lib/buntos/boards/`에 담아 업데이트로 보내고, 기기는 켜져 있는 커널의 보드 이름으로 자기 것만 읽는다. 그래서 여기에는 다른 기기에 함께 깔려도 되는 사실만 적는다.
 
 `이름=값` 줄이다. `#`으로 시작하는 줄은 읽지 않는다.
 
