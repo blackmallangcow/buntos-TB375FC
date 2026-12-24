@@ -1278,6 +1278,11 @@ button.cc-group:checked {
   background: var(--gray);
 }
 
+/* 목록은 판의 오른쪽 위 모서리에 닿는다. 스크롤 막대는 모서리의 둥근 부분 아래에서 시작한다 */
+.cc-gallery scrollbar.vertical {
+  margin-top: var(--radius-2xl);
+}
+
 .cc-gallery-list {
   padding: var(--space-1) 22px var(--space-4);
 }
