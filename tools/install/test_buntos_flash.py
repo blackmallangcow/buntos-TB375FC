@@ -40,6 +40,7 @@ def load_tool():
 
 
 bf = load_tool()
+BOARD = bf.read_board("tb375fc")
 
 
 def lk_vars(**changes: str) -> dict[str, str]:
@@ -185,12 +186,106 @@ class WriteSafety(Base):
         ]  # fmt: skip
         for part in never:
             with self.assertRaises(bf.RefusedWrite, msg=part):
-                fb.flash(part, image)
+                fb.flash(BOARD, part, image)
         # 거부한 것은 fastboot를 부르지도 않았다
         self.assertEqual(device.commands(), [])
 
     def test_the_allow_list_is_exactly_the_three(self) -> None:
-        self.assertEqual(bf.WRITABLE, {"boot_b", "vendor_boot_b", "dtbo_b"})
+        self.assertEqual(set(BOARD.partitions), {"boot_b", "vendor_boot_b", "dtbo_b"})
+
+
+class BoardFile(Base):
+    """보드 설명(bsp/README.md)"""
+
+    GOOD = {
+        "kernel-partition": "boot_a",
+        "kernel-header": "2",
+        "android-partition": "boot_b",
+        "flash-partitions": "boot_a:32 dtbo_a:8",
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.saved = bf.HERE
+        bf.HERE = self.root / "tools" / "install"
+        (bf.HERE / "boards").mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        bf.HERE = self.saved
+        super().tearDown()
+
+    def write(self, name: str = "tb375fc", folder: str = "tools/install/boards", **changes: str) -> None:
+        values = {**self.GOOD, **{key.replace("_", "-"): value for key, value in changes.items()}}
+        path = self.root / folder / f"{name}.conf"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = ["# kernel-partition=lk_a", "", *(f"{key}={value}" for key, value in values.items())]
+        path.write_text("\n".join(lines) + "\n")
+
+    def test_tb375fc(self) -> None:
+        self.assertEqual((BOARD.kernel_partition, BOARD.slot, BOARD.kernel_header), ("boot_b", "b", 4))
+        self.assertEqual((BOARD.android_partition, BOARD.android_slot), ("boot_a", "a"))
+        # 2026-11-02 실측(docs/hw/lenovo-tb375fc.md)
+        self.assertEqual(BOARD.partitions, {"boot_b": 64 * MiB, "vendor_boot_b": 64 * MiB, "dtbo_b": 8 * MiB})
+        self.assertEqual(BOARD.needed_download, 64 * MiB)
+
+    def test_every_model_has_a_board(self) -> None:
+        bf.HERE = self.saved
+        for product, model in bf.PRODUCTS.items():
+            self.assertEqual(bf.read_board(model.board).name, model.board, product)
+
+    def test_beside_the_tool_before_the_repository(self) -> None:
+        self.write(folder="bsp/some-board/board", kernel_header="1")
+        self.assertEqual(bf.read_board("tb375fc").kernel_header, 1)
+        self.write(kernel_header="2")
+        self.assertEqual(bf.read_board("tb375fc").kernel_header, 2)
+
+    def test_bad_values_are_refused(self) -> None:
+        bad = {
+            "kernel_partition": ("", "boot", "boot_c", "vendor_boot_a"),
+            "kernel_header": ("", "v4", "5", "-1"),
+            # 안드로이드가 없거나 buntOS와 같은 슬롯이다
+            "android_partition": ("", "boot", "boot_a"),
+            "flash_partitions": (
+                "", "dtbo_a:8", "boot_a", "boot_a:", "boot_a:0", "boot_a:x", "boot_a:32 boot_b:32", "boot_a:32 lk_a:8",
+                "boot_a:32 nvram:64", "boot_a:32 super:9216", "boot_a:32 preloader_a:4", "boot_a:32 boot:32",
+            ),
+        }  # fmt: skip
+        self.write()
+        bf.read_board("tb375fc")
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    self.write(**{key: value})
+                    with self.assertRaises(ValueError):
+                        bf.read_board("tb375fc")
+
+    def test_a_missing_board_stops_the_check(self) -> None:
+        device = self.device()
+        report = bf.Report()
+        self.assertIsNone(bf.check_device(bf.Fastboot(str(device.exe)), report))
+        self.assertEqual(self.fails(report), [bf.msg("board_missing", name="tb375fc")])
+
+    def test_buntos_on_the_other_slot(self) -> None:
+        # 안드로이드가 _b에, buntOS가 _a에 있는 보드
+        self.write()
+        sizes = {"partition-size:boot_a": "2000000", "partition-size:dtbo_a": "800000"}
+        device = self.device(**{"slot-retry-count:a": "0", **sizes})
+        image = boot_image(self.root / "boot.img", version=2)
+        base = ["--fastboot", str(device.exe)]
+        parser = bf.build_parser()
+        with redirect():
+            self.assertEqual(bf.cmd_repair(parser.parse_args([*base, "repair", "--image", str(image), "--yes"])), 0)
+        self.assertEqual(device.commands(), ["flash boot_a", "--set-active=a", "reboot"])
+        report = bf.Report()
+        device = self.device(**{"slot-retry-count:a": "0", "unlocked": "no", **sizes})
+        bf.check_device(bf.Fastboot(str(device.exe)), report)
+        self.assertIn(bf.msg("worn_out", slot="a", part="boot_a"), [finding.text for finding in report.findings])
+        # 잠긴 기기에서도 여는 길은 안드로이드 쪽(_b)이다
+        with redirect():
+            self.assertEqual(bf.cmd_switch(parser.parse_args([*base, "switch", "a"])), 1)
+            self.assertEqual(device.commands(), [])
+            self.assertEqual(bf.cmd_switch(parser.parse_args([*base, "switch", "b"])), 0)
+        self.assertEqual(device.commands(), ["--set-active=b", "reboot"])
 
 
 class Getvar(Base):
@@ -285,10 +380,11 @@ class DeviceCheck(Base):
         self.assertEqual(self.fails(report), [bf.msg("serial_missing")])
 
     def test_worn_out_b_points_at_repair(self) -> None:
+        worn_out = bf.msg("worn_out", slot="b", part="boot_b")
         _, report = self.check(**{"current-slot": "a", "slot-retry-count:b": "0"})
-        self.assertIn(bf.msg("b_worn_out"), [finding.text for finding in report.findings])
+        self.assertIn(worn_out, [finding.text for finding in report.findings])
         _, report = self.check()
-        self.assertNotIn(bf.msg("b_worn_out"), [finding.text for finding in report.findings])
+        self.assertNotIn(worn_out, [finding.text for finding in report.findings])
 
 
 class Stock(Base):
@@ -345,8 +441,8 @@ class Stock(Base):
             for image in images:
                 self.assertRegex(image.sha256, r"^[0-9a-f]{64}$", name)
                 self.assertGreater(image.size, 0)
-        self.assertEqual(self.saved["vendor_boot.img"][0].size, bf.EXPECTED_SIZES["vendor_boot_b"])
-        self.assertLessEqual(self.saved["dtbo.img"][0].size, bf.EXPECTED_SIZES["dtbo_b"])
+        self.assertEqual(self.saved["vendor_boot.img"][0].size, BOARD.partitions["vendor_boot_b"])
+        self.assertLessEqual(self.saved["dtbo.img"][0].size, BOARD.partitions["dtbo_b"])
 
 
 class Backup(Base):
@@ -428,7 +524,7 @@ class BootImageCheck(Base):
     def test_our_image(self) -> None:
         image = bf.read_boot_image(boot_image(self.root / "boot.img"))
         report = bf.Report()
-        bf.check_boot_image(image, report)
+        bf.check_boot_image(image, BOARD, report)
         self.assertEqual(report.failed, 0)
 
     def test_not_a_boot_image(self) -> None:
@@ -445,15 +541,15 @@ class BootImageCheck(Base):
 
     def test_old_header_and_init_boot(self) -> None:
         report = bf.Report()
-        bf.check_boot_image(bf.read_boot_image(boot_image(self.root / "a.img", version=2)), report)
-        bf.check_boot_image(bf.read_boot_image(boot_image(self.root / "b.img", kernel=0)), report)
+        bf.check_boot_image(bf.read_boot_image(boot_image(self.root / "a.img", version=2)), BOARD, report)
+        bf.check_boot_image(bf.read_boot_image(boot_image(self.root / "b.img", kernel=0)), BOARD, report)
         self.assertEqual(report.failed, 2)
 
     def test_partition_size_boundary(self) -> None:
         report = bf.Report()
-        bf.check_boot_image(bf.read_boot_image(boot_image(self.root / "a.img", size=64 * MiB)), report)
+        bf.check_boot_image(bf.read_boot_image(boot_image(self.root / "a.img", size=64 * MiB)), BOARD, report)
         self.assertEqual(report.failed, 0)
-        bf.check_boot_image(bf.read_boot_image(boot_image(self.root / "b.img", size=64 * MiB + 1)), report)
+        bf.check_boot_image(bf.read_boot_image(boot_image(self.root / "b.img", size=64 * MiB + 1)), BOARD, report)
         self.assertEqual(report.failed, 1)
 
 

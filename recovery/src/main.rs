@@ -40,7 +40,7 @@ usage: buntos-recovery menu --entry auto|manual|bootloader|factory [--action PAT
        buntos-recovery purge PATH
        buntos-recovery trim MOUNT
        buntos-recovery slot MISC a|b
-       buntos-recovery slot-keep MISC
+       buntos-recovery slot-keep MISC a|b
        buntos-recovery clear-recovery MISC
        buntos-recovery share DIR [--listen ADDR] [--model NAME]
        buntos-recovery preview SCREEN OUT.png [WxH] [--facts FILE]";
@@ -86,7 +86,7 @@ fn main() -> ExitCode {
             .map(|n| println!("trimmed={n}"))
             .map_err(|e| format!("trim: {e}")),
         ["slot", misc, which] => set_slot(misc, which),
-        ["slot-keep", misc] => keep_slot(misc),
+        ["slot-keep", misc, which] => keep_slot(misc, which),
         ["clear-recovery", misc] => disk::clear_recovery_command(Path::new(misc)).map(|cleared| {
             if cleared {
                 println!("cleared");
@@ -133,17 +133,21 @@ fn opt<'a>(args: &[&'a str], key: &str) -> Result<Option<&'a str>, String> {
     Ok(found)
 }
 
+fn slot_arg(slot: &str) -> Result<usize, String> {
+    disk::slot_index(slot).ok_or_else(|| format!("slot must be a or b, not {slot:?}"))
+}
+
 fn set_slot(misc: &str, slot: &str) -> Result<(), String> {
-    let s = disk::slot_index(slot).ok_or_else(|| format!("slot must be a or b, not {slot:?}"))?;
+    let s = slot_arg(slot)?;
     let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let before = disk::set_slot(Path::new(misc), s, disk::booted_slot(&cmdline))?;
     println!("before={}", ["a", "b"][before]);
     Ok(())
 }
 
-/// buntOS 슬롯(_b)이 활성이면 남은 횟수를 7로 되돌린다. 되돌렸으면 "before=<횟수>"를 낸다
-fn keep_slot(misc: &str) -> Result<(), String> {
-    if let Some(old) = disk::keep_slot(Path::new(misc), 1)? {
+/// slot(buntOS의 슬롯)이 활성이면 남은 횟수를 7로 되돌린다. 되돌렸으면 "before=<횟수>"를 낸다
+fn keep_slot(misc: &str, slot: &str) -> Result<(), String> {
+    if let Some(old) = disk::keep_slot(Path::new(misc), slot_arg(slot)?)? {
         println!("before={old}");
     }
     Ok(())

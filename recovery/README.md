@@ -18,7 +18,7 @@ TB375FC initramfs의 복구 메뉴와 그것이 쓰는 작은 도구다(설치�
 | `purge PATH` | 없으면 그대로 0, 파일은 지우고, 서브볼륨은 안쪽부터 지우고, 디렉터리는 그 안의 서브볼륨을 지운 뒤 `rm -r`처럼 지운다. 기호 링크는 따라가지 않고 마운트 지점을 만나면 멈춘다 | `recovery-action factory` |
 | `trim MOUNT` | FITRIM으로 빈 블록을 장치에 돌려주고 `trimmed=<바이트>`를 낸다 | `recovery-action factory` |
 | `slot MISC a\|b` | misc의 `bootloader_control`(AOSP 꼴, 오프셋 0x800)에서 슬롯을 활성으로 한다. 우선순위 15, 시도 6, `successful_boot`는 그대로, 다른 슬롯으로 갈 때만 verity 표시를 지운다(AOSP `SetActiveBootSlot`과 같다) | `recovery-action android` |
-| `slot-keep MISC` | 슬롯 b가 활성이면 남은 횟수를 7로 되돌린다(`slot-keep`과 같은 일, 우선순위와 `successful_boot`는 그대로). 되돌렸으면 `before=<횟수>`를 낸다 | `recovery-action keep-slot`(init이 메뉴가 끝난 뒤) |
+| `slot-keep MISC a\|b` | 그 슬롯이 활성이면 남은 횟수를 7로 되돌린다(`slot-keep`과 같은 일, 우선순위와 `successful_boot`는 그대로). 되돌렸으면 `before=<횟수>`를 낸다 | `recovery-action keep-slot`(init이 메뉴가 끝난 뒤) |
 | `clear-recovery MISC` | misc 맨 앞의 `boot-recovery` 명령을 지운다. 보통으로 다시 켤 때마다 부른다 | `recovery-action` |
 | `share DIR [--listen ADDR] [--model NAME]` | DIR을 읽기 전용 웹 목록으로 보인다(기본 `172.16.42.1:80`). 파일은 그대로, 폴더는 tar로 받는다 | `recovery-action export` |
 | `preview SCREEN OUT.png [WxH] [--facts FILE]` | 화면 하나를 PNG로 그린다. QEMU 시험이 이 그림과 화면을 픽셀까지 맞댄다 | 문서, `initramfs/test.sh` |

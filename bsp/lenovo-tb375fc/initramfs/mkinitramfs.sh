@@ -94,6 +94,8 @@ install -D -m 0644 "$here/../mkosi.extra/usr/lib/buntos/bootconf.sh" "$root/usr/
 if [[ $recovery != none ]]; then
 	install -D -m 0755 "$recovery" "$root/usr/bin/buntos-recovery"
 	install -D -m 0755 "$here/../mkosi.extra/usr/libexec/buntos/recovery-action" "$root/usr/libexec/buntos/recovery-action"
+	# 커널과 안드로이드의 자리를 적은 보드 설명(bsp/README.md). 이 initramfs는 이 보드의 것이라 보드 이름으로 고르지 않는다
+	install -D -m 0644 "$here/../board/tb375fc.conf" "$root/usr/lib/buntos/board.conf"
 	# 바뀐 곳(2026-12-12, 설치기·복구 설계안 4.1a절): "이전 시스템으로 켜기"가 @home 배치에서 계정 파일을 옮기는 라이브러리.
 	# apt-guard rollback과 같은 파일이다(이미지 쪽)
 	install -D -m 0644 "$repo/image/mkosi.extra/usr/lib/buntos/accounts.sh" "$root/usr/lib/buntos/accounts.sh"
@@ -178,7 +180,7 @@ for want in init sbin/init sbin/switch_root sbin/run-init usr/sbin/chroot usr/bi
 done
 grep -q '^-.* bin/busybox$' "$work/list" || die "만든 initramfs의 bin/busybox가 실행 파일이 아니다"
 if [[ $recovery != none ]]; then
-	for want in usr/bin/buntos-recovery usr/libexec/buntos/recovery-action usr/lib/buntos/accounts.sh; do
+	for want in usr/bin/buntos-recovery usr/libexec/buntos/recovery-action usr/lib/buntos/board.conf usr/lib/buntos/accounts.sh; do
 		grep -q "^-.* $want$" "$work/list" || die "만든 initramfs에 $want가 없다"
 	done
 fi
