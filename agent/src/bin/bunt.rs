@@ -175,7 +175,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// `bunt --version`의 글: `bunt 0.1.0 (commit 9802da5)`
+/// `bunt --version`의 글: `bunt 1.0.6 (commit 9802da5)`
 fn version() -> String {
     format!("bunt {VERSION} (commit {COMMIT})")
 }
