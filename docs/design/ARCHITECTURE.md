@@ -1,4 +1,4 @@
-# buntOS 설계안 v0.8.44
+# buntOS 설계안 v0.8.45
 
 - 상태: 초안 (Draft)
 - 작성일: 2026-10-27
@@ -25,6 +25,7 @@
   - v0.8.42 (2026-12-23): 8.1절의 OOM에 사용자 서비스와 앱을 같은 차례에 두는 것을, 11장에 메모리가 모자라 세션 버스가 죽은 뒤 입력 소스 전환이 되지 않던 것을 적었다: 컴포지터가 세션 버스에 다시 붙는다
   - v0.8.43 (2026-12-23): 6.3절과 11장에 메모리가 모자라 세션 버스가 죽은 뒤 에이전트가 화면이 잠긴 것으로 보고 모두 거절하던 것을 적었다: 데몬이 세션 버스와 접근성 버스에 다시 붙는다
   - v0.8.44 (2026-12-24): 5.5.1·5.5.2절과 10장에 이미지에만 있어 이미 깐 기기에 가지 않던 apt 보호의 공통 설정, 세션 스크립트, 보드마다 다른 사실을 꾸러미 `buntos-desktop`에 넣은 것을 적었다. 보드 파일은 `/usr/lib/buntos/boards/<보드>.conf`가 되고 켜져 있는 커널의 보드 이름으로 고른다
+  - v0.8.45 (2026-12-25): 5.5.1·5.5.2절과 10장에 이미지에만 있던 나머지 파일을 꾸러미로 옮긴 것(공통 것은 `buntos-desktop`, 보드 것은 새 꾸러미 `buntos-<보드>-board`), buntOS와 앱·시스템 부품을 나눠 설치하는 것, 꾸러미의 판 번호를 릴리스 번호로 바꾼 것을 적었다
   - v0.8.35 (2026-12-09): 화면 회전을 더했다. 컴포지터 API `SetOutputRotation`(모니터를 시계 방향으로 돌린 각도 0·90·180·270)과 `GetOutputs`의 `rotation`, 화면마다 기억하는 설정(`rotation`), 시스템 설정의 「회전」과 15초 「유지」 확인이다. 덮개를 닫은 채 세션이 뜰 때 입력 장치가 다 붙기 전에 잠그지 않는다(`comp/src/lid.rs`의 SETTLE)
   - v0.8.34 (2026-12-09): 컴포지터가 화면 장치를 여럿 다룬다(`comp/src/udev.rs`). 그리는 GPU는 하나이고, USB 화면 장치(DisplayLink의 EVDI 등)처럼 그리지 못하는 장치에는 주 GPU가 그린 선형 버퍼를 dmabuf로 넘긴다. 출력은 장치와 CRTC로 찾는다(CRTC 번호는 장치마다 따로다). USB 화면 장치는 주 장치로 고르지 않는다
   - v0.8.33 (2026-12-08): 11장에 메뉴를 연 채 화면이 붙거나 빠지면 셸이 눌리지 않던 것을 적었다: gtk4-layer-shell이 레이어 창을 다시 띄울 때 GTK가 메뉴를 창보다 먼저 띄우다 실패하며 입력 잡기를 남겼다. 셸이 그 직전에 메뉴를 닫는다(`shell/src/popups.rs`)
@@ -463,21 +464,21 @@ macOS 26의 화면 잠금(⌃⌘Q), 로그아웃(⇧⌘Q), 응용 프로그램 �
 
 #### 5.5.1 apt 보호
 
-바뀐 곳(2026-12-11): 자체 컴포넌트는 이제 꾸러미 넷(`buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`)으로 깔린다(10장의 패키지 형식). 꾸러미가 라이브러리 의존성을 스스로 가지므로 아래 `buntos-runtime`은 겹치는 안전망으로 남겨 두었고, 꾸러미를 apt 저장소로 내기 시작하면 뺀다. 아래 첫 문단은 그 전의 사정이다.
+바뀐 곳(2026-12-11): 자체 컴포넌트는 이제 꾸러미 넷(`buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`)으로 깔린다(10장의 패키지 형식). 2026-12-25부터 보드의 파일도 꾸러미(`buntos-<보드>-board`)다. 꾸러미가 라이브러리 의존성을 스스로 가지므로 아래 `buntos-runtime`은 겹치는 안전망으로 남겨 두었고, 꾸러미를 apt 저장소로 내기 시작하면 뺀다. 아래 첫 문단은 그 전의 사정이다.
 
 자체 컴포넌트는 그때까지 dpkg가 모르는 파일이었다(10장). 그래서 apt는 이들이 쓰는 라이브러리를 모르고, `autoremove`나 `full-upgrade`가 라이브러리를 지우면 다음 로그인에 화면이 뜨지 않는다. 파일 덮어쓰기는 위험이 작다. 이미지에서 dpkg가 모르는 파일 2278개를 forky의 arm64·amd64 전체 파일 목록과 맞대 보니 경로가 겹치는 것은 설치되지 않은 꾸러미 하나(`sxmo-utils`의 `mimeapps.list`)뿐이었다(2026-11-05). 이 위험을 막는 것이 `/usr/libexec/buntos/apt-guard`다(ADR-015). `mkosi.postinst.chroot`가 이미지를 만들 때 `apt-guard install`을 부른다.
 
 | 무엇 | 어떻게 | 막는 것 |
 |---|---|---|
 | 꾸러미 `buntos-runtime` | 바이너리의 `DT_NEEDED`를 꾸러미 이름으로 바꾸고, 실행 중에 열거나 부르는 꾸러미(설정의 `GUARD_DEPENDS`)를 더해 의존성으로 잡은 뒤 고정한다. 이미지 목록에 들어가 패키지 매니저에 보이지 않는다 | `autoremove`, `full-upgrade`가 세션의 라이브러리와 서비스를 지우는 것 |
-| `dpkg-divert` | `os-release`(mkosi가 `IMAGE_ID`를 더했다), `mimeapps.list`. 고친 foot(`/usr/bin/foot`, 5.3절)은 2026-12-11부터 꾸러미 `buntos-foot`이 스스로 돌린다(`install`은 꾸러미가 돌린 경로를 건드리지 않는다) | 같은 경로의 꾸러미 파일은 `<경로>.dpkg-dist`로 받는다 |
+| `dpkg-divert` | `os-release`(mkosi가 `IMAGE_ID`를 더했다). `mimeapps.list`는 꾸러미 `buntos-desktop`이, 고친 foot(`/usr/bin/foot`, 5.3절)은 꾸러미 `buntos-foot`이 스스로 돌린다(`install`은 꾸러미가 돌린 경로를 건드리지 않는다) | 같은 경로의 꾸러미 파일은 `<경로>.dpkg-dist`로 받는다 |
 | `/usr/sbin/policy-rc.d` | 로그인 화면, NetworkManager, `wpa_supplicant`, D-Bus, logind, polkit, UPower, accountsservice의 재시작과 멈춤을 막는다 | 쓰는 중에 화면이나 네트워크가 끊겨 apt까지 함께 죽는 것. 새 판은 다음 부팅부터 돈다 |
 | `Dpkg::Options` | `--force-confold` | 고친 설정 파일을 묻는 창에서 멈추는 것. 꾸러미의 새 판은 `.dpkg-dist`로 남는다 |
 | 훅 `DPkg::Pre-Invoke`, `DPkg::Post-Invoke` (`/etc/apt/apt.conf.d/70-buntos-guard`) | apt가 dpkg를 부르기 전에 우리 파일의 해시를 재고, 끝나면 해시, 라이브러리, 서비스 켜짐 상태, 다시 시작하지 않은 서비스를 비교해 알린다. 기록은 `/var/log/buntos-apt-guard.log`다. 패키지 매니저와 앱 스토어도 libapt를 쓰므로 함께 걸린다 | 그래도 일이 난 것을 모르고 지나가는 것 |
 
-- **공통과 보드.** 도구와 위 표는 모든 이미지에 공통이고 설정은 `/etc/buntos/apt-guard.conf`(저장소의 `image/apt-guard.conf`)에 있다. 설정은 2026-12-24부터 꾸러미 `buntos-desktop`의 설정 파일이라 업데이트로 간다. 그 전 이미지의 기기에는 dpkg가 모르는 옛 판이 남아 있어, 꾸러미의 preinst가 이미지가 낸 그대로인 것(해시로 가린다)을 비켜 두고 새 판을 넣는다. 기기에서 고친 것은 남기고 새 판을 `.dpkg-dist`로 둔다. 도구 `apt-guard`는 아직 이미지에만 있으므로 설정은 옛 도구도 읽을 수 있어야 한다. 보드는 `/etc/buntos/apt-guard.conf.d/*.conf`에 `GUARD_HOLD+=(...)`처럼 더한다(`bsp/<보드>/mkosi.extra`). 직접 빌드한 커널과 Mesa를 쓰는 태블릿 포크는 그것과 GPU 펌웨어의 고정, Debian 커널과 부트로더 차단(`preferences.d`)을 보드 쪽에 둔다.
+- **공통과 보드.** 도구와 위 표는 모든 이미지에 공통이고 설정은 `/etc/buntos/apt-guard.conf`(저장소의 `image/apt-guard.conf`)에 있다. 설정은 2026-12-24부터 꾸러미 `buntos-desktop`의 설정 파일이라 업데이트로 간다. 그 전 이미지의 기기에는 dpkg가 모르는 옛 판이 남아 있어, 꾸러미의 preinst가 이미지가 낸 그대로인 것(해시로 가린다)을 비켜 두고 새 판을 넣는다. 기기에서 고친 것은 남기고 새 판을 `.dpkg-dist`로 둔다. 도구 `apt-guard`도 2026-12-25부터 같은 꾸러미에 있어 함께 바뀐다. 보드는 `/etc/buntos/apt-guard.conf.d/*.conf`에 `GUARD_HOLD+=(...)`처럼 더한다(`bsp/<보드>/mkosi.extra`, 꾸러미 `buntos-<보드>-board`). 직접 빌드한 커널과 Mesa를 쓰는 태블릿 포크는 그것과 GPU 펌웨어의 고정, Debian 커널과 부트로더 차단(`preferences.d`)을 보드 쪽에 둔다.
 - **꾸러미가 가진 폴더와 rollback 훅(2026-12-11).** 보드는 `GUARD_MANAGED`(`꾸러미 글롭=폴더 글롭`)로 지켜 보는 경로 안의 꾸러미 폴더를 해시 비교에서 빼고(TB375FC의 커널 꾸러미 모듈 폴더), `GUARD_ROLLBACK_HOOK`으로 `rollback`이 루트를 돌리기 전에 부트 쪽을 그 스냅숏에 맞춘다(TB375FC는 루트 밖의 `boot_b`, `buntos-bootimg fit-root`). 훅이 실패하면 아무것도 바꾸지 않는다. 시험은 `tests/unit/apt-guard-test.sh`(루트 권한, 루프 장치의 btrfs).
-- **자체 컴포넌트 꾸러미가 가진 파일(2026-12-11).** 공통 설정의 `GUARD_OWNED`(꾸러미 글롭)에 든 꾸러미가 가진 파일은 지켜 보는 경로 안에 있어도 해시를 재지 않는다. 우리 저장소의 새 판을 apt가 올리는 것은 알릴 일이 아니다. apt 앞뒤 어느 쪽에서든 꾸러미 것이던 파일은 양쪽에서 빼므로, 꾸러미 이전 이미지에 처음 깔아 손으로 덮은 파일을 넘겨받을 때도 알리지 않는다. 꾸러미에 들지 않는 파일(이미지에만 덮는 `/etc/greetd/config.toml`, `/etc/xdg/foot/foot.ini`, 손으로 덮은 파일)은 그대로 지켜 본다.
+- **자체 컴포넌트 꾸러미가 가진 파일(2026-12-11).** 공통 설정의 `GUARD_OWNED`(꾸러미 글롭)에 든 꾸러미가 가진 파일은 지켜 보는 경로 안에 있어도 해시를 재지 않는다. 우리 저장소의 새 판을 apt가 올리는 것은 알릴 일이 아니다. apt 앞뒤 어느 쪽에서든 꾸러미 것이던 파일은 양쪽에서 빼므로, 꾸러미 이전 이미지에 처음 깔아 손으로 덮은 파일을 넘겨받을 때도 알리지 않는다. 꾸러미에 들지 않는 파일(이미지에만 덮는 `/etc/greetd/config.toml`, `/etc/xdg/foot/foot.ini`, `/etc/pam.d/sudo`, `/etc/pam.d/sudo-i`, 손으로 덮은 파일)은 그대로 지켜 본다.
 - **/home이 따로 붙은 루트의 rollback(2026-12-12).** /home이 루트 밖에서 붙었으면(TB375FC의 맨 위 서브볼륨 `@home`, `bsp/lenovo-tb375fc/README.md`의 "/home 분리" 절) `rollback`은 사용자 파일을 그대로 두고, 계정 파일(passwd, shadow, group, gshadow, 있으면 subuid·subgid)도 지금 것을 되돌린 루트로 옮긴다(`/usr/lib/buntos/accounts.sh`). 넷이 모두 멀쩡할 때만(줄마다 필드 수, root 줄) 한꺼번에 옮기고, 아니면 그날 것을 두고 그렇게 알린다. 스냅숏 뒤에 바꾼 암호나 만든 계정이 사라지지 않게 하려는 것이다. /home이 루트 안이면 전처럼 /home도 그날로 돌아간다고 알린다. 시험은 `tests/unit/accounts-test.sh`와 `tests/unit/apt-guard-test.sh`.
 - **데스크톱 이미지는 커널을 막지 않는다.** Debian 커널, Mesa, 펌웨어를 그대로 쓰므로 고정하지 않는다. 그것을 올리는 것이 곧 보안 업데이트다. apt가 넣은 커널은 dracut이 initrd를 만들고 부트 항목(`/boot/loader/entries`)이 더해져 다음 부팅의 기본이 된다. 이미지의 UKI는 그 뒤에도 항목으로 남는다.
 - **스냅숏은 루트가 btrfs 서브볼륨일 때만 쓴다.** 그때는 apt 앞에 읽기 전용 스냅숏을 맨 위 서브볼륨의 `snapshots/`에 3개까지 남기고, 못 만들면 dpkg 앞에서 멈춘다(`restore`, `rollback`). 지금 데스크톱 이미지는 파티션의 맨 위 서브볼륨을 그대로 루트로 쓰므로(`subvolid=5`) 스냅숏을 건너뛰고 apt를 막지 않으며 해시 비교와 알림만 한다. D6의 트랜잭션 스냅숏은 디스크에 설치하는 길(11장 데스크톱 라인의 B)에서 루트를 서브볼륨으로 만들면 켜진다.
@@ -495,19 +496,22 @@ macOS 26의 화면 잠금(⌃⌘Q), 로그아웃(⇧⌘Q), 응용 프로그램 �
 | 일 | 누가 | 권한 |
 |---|---|---|
 | 목록 받기, 새것 찾기 | PackageKit `RefreshCache`, `GetUpdates` | 없음 |
-| 앱과 시스템 부품, buntOS 올리기 | PackageKit `UpdatePackages`. 미리 해 보아(`SIMULATE`) 지워질 것을 먼저 보인다 | 없음(PackageKit의 기본 정책 `system-update`. 자리에 앉은 사용자) |
+| buntOS 올리기, 앱과 시스템 부품 올리기 | PackageKit `UpdatePackages`를 따로 부른다. 저마다 미리 해 보아(`SIMULATE`) 지워질 것을 먼저 보인다 | 없음(PackageKit의 기본 정책 `system-update`. 자리에 앉은 사용자) |
+| 보드 꾸러미가 아직 없을 때 | 이름으로 찾은 `buntos-<보드>-board`를 `InstallPackages`로 buntOS의 새 판과 함께 깐다. 한 번 깔면 그 뒤로는 위의 길로 온다 | 관리자 인증 |
 | 새 커널 | 켜져 있는 커널과 보드 이름이 같고 빌드 번호가 큰 `buntos-<보드>-kernel-<빌드>`를 `InstallPackages`로 깐다. 굽는 것은 꾸러미가 한다 | 관리자 인증 |
 | 되돌릴 시점 읽기 | `update-control status`(pkexec, `/usr/libexec/buntos/`) | 없음(자리에 앉은 사용자) |
 | 되돌리기 | `update-control rollback <스냅숏>`은 `apt-guard rollback`을, `previous-kernel <빌드>`는 보드의 `buntos-bootimg install`을 부른다. dpkg 잠금을 쥐고 하므로 설치와 겹치지 않는다 | 관리자 인증 |
 
-- **커널을 먼저, 나머지를 다음에 깐다.** 관리자 인증은 커널에만 있어 그래야 처음에 바로 묻는다. 둘 다 스냅숏 하나(apt-guard는 10분 안의 것을 다시 쓴다)로 되돌아간다. 커널이 실패하면 나머지도 하지 않는다.
-- **설치는 창과 상관없이 끝까지 간다.** PackageKit이 하는 일이라 창을 닫아도 되고, 다시 열면 도는 트랜잭션에 붙어 이어서 보인다. 설치 앞에 배터리(20%)와 저장 공간을 보고, 도는 동안 잠들지 않게 한다. 미리 해 보아 buntOS 꾸러미가 지워지는 때에는 하지 않는다.
+- **buntOS와 앱·시스템 부품을 따로 설치한다(2026-12-25).** 이름이 `buntos-`로 시작하는 꾸러미와 커널은 맨 위 카드의 단추로, 나머지는 아래 카드의 단추로 설치한다. 나머지는 Debian의 것이라 한 번에 수백 개가 바뀌고, 저장소가 며칠씩 서로 맞지 않아 buntOS를 지우려 들기도 한다. 그동안에는 부품의 단추만 없고 buntOS는 설치할 수 있다. buntOS의 새 판이 새 라이브러리를 부르면 apt가 그것만 함께 올린다. 나란히 누르면 10분 안의 두 설치가 스냅숏 하나를 함께 쓰므로 되돌릴 때도 함께 돌아간다.
+- **커널을 먼저, buntOS를 다음에 깐다.** 관리자 인증은 새로 까는 것에만 있어 그래야 처음에 바로 묻는다. 보드 꾸러미도 새로 까는 것이라, 그때는 커널까지 한 트랜잭션으로 묶어 한 번만 묻는다. 둘 다 스냅숏 하나(apt-guard는 10분 안의 것을 다시 쓴다)로 되돌아간다. 커널이 실패하면 나머지도 하지 않는다.
+- **설치는 창과 상관없이 끝까지 간다.** PackageKit이 하는 일이라 창을 닫아도 되고, 다시 열면 도는 트랜잭션에 붙어 이어서 보인다. 설치 앞에 배터리(20%)와 저장 공간을 보고, 도는 동안 잠들지 않게 한다. 미리 해 보아 buntOS 꾸러미가 지워지는 때에는 그 카드의 설치를 하지 않는다.
 - **시점마다 그 뒤에 바뀐 것을 적는다.** 스냅숏 이름의 시각과 apt의 기록(`/var/log/apt/history.log`)을 맞대 "mpv 설치 전"처럼 보인다. 그 시점에 맞는 커널이 없으면 고르지 못한다.
 - **다시 시작할 까닭**은 도우미가 `/proc/*/maps`에서 찾는다. 시스템 서비스나 세션의 뼈대가 지워진 옛 파일을 물고 있을 때만이고, 닫았다 열면 되는 앱은 세지 않는다.
 - **하루에 한 번 셸이 확인한다**(`shell/src/updates.rs`). 목록은 PackageKit이 적어 둔 시각이 하루를 넘겼을 때만, 요금을 내는 연결이 아닐 때 받는다. 같은 업데이트는 한 번만 알린다. 혼자 설치하지는 않는다.
 - **기기마다 다른 것은 보드 폴더에 둔다**([bsp/README.md](../../bsp/README.md)). 스냅숏이 없는 루트에서는 되돌리기를, `buntos-bootimg`가 없는 보드에서는 커널을, 복구 메뉴의 키(`bsp/<보드>/board/<보드 이름>.conf`)를 적지 않은 보드에서는 그 안내를 보이지 않는다. 데스크톱 이미지의 Debian 커널은 다른 부품과 함께 올라간다.
 - **보드의 사실도 업데이트로 간다(2026-12-24).** 꾸러미 `buntos-desktop`은 아키텍처마다 하나라 모든 보드의 파일을 `/usr/lib/buntos/boards/`에 함께 담고, 도우미가 켜져 있는 커널의 보드 이름으로 자기 것만 읽는다. 커널 이름에 보드가 없으면(Debian 커널) 아무것도 읽지 않는다.
-- **하지 않는 것**: 이미지에만 있는 파일(`image/mkosi.extra`와 보드의 `mkosi.extra`)은 꾸러미가 아니라 이 길로 오지 않는다.
+- **이미지에 덮던 파일도 업데이트로 간다(2026-12-25).** `image/mkosi.extra`의 것은 `buntos-desktop`에, `bsp/<보드>/mkosi.extra`의 것은 `buntos-<보드>-board`에 담는다(10장의 패키지 형식). `buntos-desktop`은 아키텍처마다 하나라 보드 꾸러미에 기댈 수 없고, 보드 꾸러미 없이 나온 이미지에서는 apt의 업데이트에 오지 않는다. 그래서 커널처럼 켜져 있는 커널의 보드 이름으로 찾는다.
+- **하지 않는 것**: Debian 꾸러미의 설정 파일과 경로가 같은 넷(`/etc/greetd/config.toml`, `/etc/xdg/foot/foot.ini`, `/etc/pam.d/sudo`, `/etc/pam.d/sudo-i`)은 이미지에만 덮으므로 이 길로 오지 않는다.
 - 시험은 `tests/unit/update-control-test.sh`(루트 권한, 루프 장치의 btrfs와 진짜 apt-guard·buntos-bootimg)와 각 크레이트의 단위 시험이다.
 
 ### 5.6 클립보드
@@ -1144,7 +1148,7 @@ buntOS/
 
 - 이미지 빌드 도구: mkosi (Debian 지원, 아키텍처별 빌드, UKI 생성)
   - 루트는 내용에 맞춘 작은 btrfs로 만들고(`Minimize=guess`), 처음 켤 때 systemd-repart(`/usr/lib/repart.d/10-root.conf`)가 파티션을, systemd-growfs-root(GPT 속성 59)가 파일 시스템을 디스크 끝까지 늘린다. 16G 디스크에서 5.4G가 15.4G가 되었고 둘을 합쳐 0.1초 남짓 걸렸다. 전에는 루트에 여유가 거의 없어 VM에 앱 하나(Claude 데스크톱 앱)를 설치하자 디스크가 찼다
-- 패키지 형식: 자체 컴포넌트도 .deb로 패키징하여 일반 Debian 패키지와 같은 경로로 배포/업데이트. 바뀐 곳(2026-12-11): 꾸러미로 만들어 이미지가 dpkg로 깐다. `tools/image/stage.sh`가 이미지 안 경로 그대로 모으고, `tools/package/build.sh`가 `tools/package/files.list`대로 `buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`으로 나눈다. 판은 `<작업 공간 판>+r<커밋 수>.g<커밋>`이고 넷은 같은 판으로 서로 기대어(`= 판`) 함께 올라간다. 라이브러리 의존성은 바이너리를 링크한 환경에서 `dpkg-shlibdeps`로 잰다(빌드 VM은 그 컴퓨터, CI는 `cargo-debian.sh --exec`, 얼굴 엔진과 foot은 그 빌드 컨테이너). 같은 입력이면 같은 .deb가 나온다(파일 시각은 커밋 시각, 권한은 0755/0644). Debian 꾸러미의 설정 파일과 같은 경로인 둘(`/etc/greetd/config.toml`, `/etc/xdg/foot/foot.ini`)은 두 꾸러미가 한 파일을 가질 수 없어 이미지에만 덮는다. 바뀐 곳(2026-12-24): 세션 스크립트(`/usr/libexec/buntos/session`)도 `buntos-desktop`에 든다. 그래서 이보다 옛 판의 `buntos-desktop`을 위에 깔면 dpkg가 이 파일을 지워 로그인한 뒤 세션이 뜨지 않는다. 앞 상태로는 판을 내리지 않고 스냅숏으로 돌아간다. 바뀐 곳(2026-12-11, 첫 apt 발행 전): Rust 프로그램이 안에 담는 외부 크레이트의 저작권 표시와 라이선스 원문을 꾸러미마다 `/usr/share/doc/<꾸러미>/THIRD-PARTY-LICENSES`로 넣는다. `stage.sh`가 바이너리를 만든 크레이트마다 cargo-about(MIT OR Apache-2.0, 판 고정)으로 뽑고(`tools/package/licenses.py`, 받을 라이선스는 `tools/package/about.toml`, 그 밖이면 빌드가 멈춘다) `build.sh`가 꾸러미마다 합친다(같은 원문은 한 번). 원문은 크레이트가 낸 파일 그대로라, 크레이트에 저작권 줄이나 원문 파일이 없으면 고지에도 없다. 저장소로 내는 것은 바뀐 곳(2026-12-11): 포크의 GitHub Release 위에 둔 apt 평평한 저장소다(처음 계획은 GitHub Pages였다). 색인 Release `apt` 하나와 발행마다 꾸러미 Release `pkg-<UTC 날짜>-<시각>`(그 꾸러미를 만든 커밋에 단 태그)이고, 기기 원천은 `URIs: https://github.com/<저장소>/releases/download/`, `Suites: apt/`다. 빌드 VM이 색인을 만들고(`tools/repo/build.py`, 키 없음) 사람의 맥이 Ed25519 부키로 서명해(`sign.sh`) `gh`로 올린다(`publish.sh`). 갈래마다 세 판을 남긴다. 쓰는 법은 `docs/dev/apt-repo.md`, 시험은 `tools/repo/test.sh`(가짜 gh와 진짜 apt-ftparchive·gpg·apt-get), 설계는 설치기·복구 설계안 7.1a절이다. 시험은 `tools/package/test.sh`(빌드 없이 대역 ELF로 진짜 stage·build를 돌리고 `dpkg --root`로 깔기·올리기·지우기)
+- 패키지 형식: 자체 컴포넌트도 .deb로 패키징하여 일반 Debian 패키지와 같은 경로로 배포/업데이트. 바뀐 곳(2026-12-11): 꾸러미로 만들어 이미지가 dpkg로 깐다. `tools/image/stage.sh`가 이미지 안 경로 그대로 모으고, `tools/package/build.sh`가 `tools/package/files.list`대로 `buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`으로 나눈다. 판은 `<작업 공간 판>+r<커밋 수>.g<커밋>`이고(작업 공간 판은 `Cargo.toml`의 `version`이다. 1.0.5까지는 0.1.0으로 두었고, 2026-12-25부터 릴리스 번호라 리뷰 브랜치를 새로 열 때 올린다) 넷은 같은 판으로 서로 기대어(`= 판`) 함께 올라간다. 라이브러리 의존성은 바이너리를 링크한 환경에서 `dpkg-shlibdeps`로 잰다(빌드 VM은 그 컴퓨터, CI는 `cargo-debian.sh --exec`, 얼굴 엔진과 foot은 그 빌드 컨테이너). 같은 입력이면 같은 .deb가 나온다(파일 시각은 커밋 시각, 권한은 0755/0644). Debian 꾸러미의 설정 파일과 같은 경로인 둘(`/etc/greetd/config.toml`, `/etc/xdg/foot/foot.ini`)은 두 꾸러미가 한 파일을 가질 수 없어 이미지에만 덮는다. 바뀐 곳(2026-12-24): 세션 스크립트(`/usr/libexec/buntos/session`)도 `buntos-desktop`에 든다. 그래서 이보다 옛 판의 `buntos-desktop`을 위에 깔면 dpkg가 이 파일을 지워 로그인한 뒤 세션이 뜨지 않는다. 앞 상태로는 판을 내리지 않고 스냅숏으로 돌아간다. 바뀐 곳(2026-12-25): 이미지에 덮던 파일(`image/mkosi.extra`)은 모두 `buntos-desktop`에 들고, 보드의 파일(`bsp/<보드>/mkosi.extra`)은 `bsp/<보드>/package/`가 있으면 `buntos-<보드>-board`가 되어 같은 판의 `buntos-desktop`에 기댄다. 이미 깐 기기에는 dpkg가 모르는 옛 파일이 있다. 설정 파일(/etc)은 꾸러미마다의 표(`takeover`)에 적은 해시와 같으면 이미지가 낸 그대로이므로 새 판으로 바꾸고, 다르면 사용자가 고친 것이라 남긴다. 그 판에서 처음 온 systemd 유닛은 프리셋대로 켜되 바로 띄우지 않고, 전부터 있던 유닛은 건드리지 않는다(`tools/package/common/`). 이미지의 `mkosi.extra`에 파일을 더하고 꾸러미에 넣지 않으면 `tools/package/test.sh`가 멈춘다. sudo 꾸러미의 설정 파일인 `/etc/pam.d/sudo`와 `sudo-i`는 이미지에만 덮는다. 바뀐 곳(2026-12-11, 첫 apt 발행 전): Rust 프로그램이 안에 담는 외부 크레이트의 저작권 표시와 라이선스 원문을 꾸러미마다 `/usr/share/doc/<꾸러미>/THIRD-PARTY-LICENSES`로 넣는다. `stage.sh`가 바이너리를 만든 크레이트마다 cargo-about(MIT OR Apache-2.0, 판 고정)으로 뽑고(`tools/package/licenses.py`, 받을 라이선스는 `tools/package/about.toml`, 그 밖이면 빌드가 멈춘다) `build.sh`가 꾸러미마다 합친다(같은 원문은 한 번). 원문은 크레이트가 낸 파일 그대로라, 크레이트에 저작권 줄이나 원문 파일이 없으면 고지에도 없다. 저장소로 내는 것은 바뀐 곳(2026-12-11): 포크의 GitHub Release 위에 둔 apt 평평한 저장소다(처음 계획은 GitHub Pages였다). 색인 Release `apt` 하나와 발행마다 꾸러미 Release `pkg-<UTC 날짜>-<시각>`(그 꾸러미를 만든 커밋에 단 태그)이고, 기기 원천은 `URIs: https://github.com/<저장소>/releases/download/`, `Suites: apt/`다. 빌드 VM이 색인을 만들고(`tools/repo/build.py`, 키 없음) 사람의 맥이 Ed25519 부키로 서명해(`sign.sh`) `gh`로 올린다(`publish.sh`). 갈래마다 세 판을 남긴다. 쓰는 법은 `docs/dev/apt-repo.md`, 시험은 `tools/repo/test.sh`(가짜 gh와 진짜 apt-ftparchive·gpg·apt-get), 설계는 설치기·복구 설계안 7.1a절이다. 시험은 `tools/package/test.sh`(빌드 없이 대역 ELF로 진짜 stage·build를 돌리고 `dpkg --root`로 깔기·올리기·지우기)
 - 패키지 미러: snapshot.debian.org의 특정 시점으로 고정하고, 주 1회 갱신 PR(e2e 통과 시 병합)로 올린다. forky 정식 릴리스 전의 공개 빌드에는 "보안 지원 없음"을 표시한다(ADR-004)
 - Rust 툴체인: `rust-toolchain.toml`로 고정하고 Debian rustc에 의존하지 않는다(ADR-004)
 - 라이선스 표기: 파일마다 SPDX 헤더를 달고, 헤더를 달 수 없는 파일은 `REUSE.toml`로 표기한다(D10)

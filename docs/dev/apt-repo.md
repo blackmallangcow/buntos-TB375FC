@@ -1,6 +1,6 @@
 # buntOS apt 저장소 내기 (TB375FC 포크)
 
-자체 컴포넌트(`buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`)와 커널 꾸러미(`buntos-tb375fc-kernel-<n>`)를 기기가 `apt`로 받도록 내는 법이다. 설계는 ARCHITECTURE 10장의 패키지 형식과 설치기·복구 설계안 7.1a절에 있고, 도구는 `tools/repo/`에 있다.
+자체 컴포넌트(`buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`), 보드 꾸러미(`buntos-tb375fc-board`), 커널 꾸러미(`buntos-tb375fc-kernel-<n>`)를 기기가 `apt`로 받도록 내는 법이다. 설계는 ARCHITECTURE 10장의 패키지 형식과 설치기·복구 설계안 7.1a절에 있고, 도구는 `tools/repo/`에 있다.
 
 ## 한눈에 보기
 
@@ -21,7 +21,7 @@ Suites: apt/
 Signed-By: /usr/share/keyrings/buntos-archive-keyring.pgp
 ```
 
-이 저장소의 서명 키는 2026-12-11에 사용자의 맥에서 만들었다. 주 키는 `1B5A CCB2 9B0B C11D 40E4 F14F DBAD 6F56 C50B 9EC7`(Ed25519, 인증만, 만료 없음)이고 서명 부키는 `ABBA 95B6 F6CC 9B15 2055 785F 2DD9 5020 5F5B F215`(Ed25519, 2031-12-10까지)다. 공개 키 `bsp/lenovo-tb375fc/mkosi.extra/usr/share/keyrings/buntos-archive-keyring.pgp`, 원천 `…/etc/apt/sources.list.d/buntos.sources`, 고정 `…/etc/apt/preferences.d/buntos.pref`가 이미지에 들어간다. `tools/repo/test.sh`가 공개 키의 지문과, 원천·고정 설정이 `tools/repo/client/`의 틀과 같은지 본다. 키를 바꾸면 이 문단과 시험의 지문을 함께 고친다.
+이 저장소의 서명 키는 2026-12-11에 사용자의 맥에서 만들었다. 주 키는 `1B5A CCB2 9B0B C11D 40E4 F14F DBAD 6F56 C50B 9EC7`(Ed25519, 인증만, 만료 없음)이고 서명 부키는 `ABBA 95B6 F6CC 9B15 2055 785F 2DD9 5020 5F5B F215`(Ed25519, 2031-12-10까지)다. 공개 키 `bsp/lenovo-tb375fc/mkosi.extra/usr/share/keyrings/buntos-archive-keyring.pgp`, 원천 `…/etc/apt/sources.list.d/buntos.sources`, 고정 `…/etc/apt/preferences.d/buntos.pref`가 이미지와 보드 꾸러미에 들어간다. `tools/repo/test.sh`가 공개 키의 지문과, 원천·고정 설정이 `tools/repo/client/`의 틀과 같은지 본다. 키를 바꾸면 이 문단과 시험의 지문을 함께 고친다.
 
 발행은 세 단계이고 하는 자리가 다르다. 키가 있는 맥에서 도는 코드를 줄이려고 나눴다.
 
@@ -91,7 +91,7 @@ tools/repo/build.py --out "$out" --previous github <꾸러미 .deb…>
 
 - 꾸러미는 `tools/package/build.sh`의 출력(이미지 빌드에서는 `$BUNTOS_BUILD_DIR/<보드>/debs/`)과 커널 꾸러미(`kernel/tb375fc/package.sh`의 출력)다. Rust 프로그램이 든 자체 컴포넌트 꾸러미(`buntos-desktop`·`buntos-agent`·`buntos-face`)에는 담은 외부 크레이트의 라이선스 고지(`/usr/share/doc/<꾸러미>/THIRD-PARTY-LICENSES`)가 있어야 하고, 없으면 `build.py`가 받지 않는다. 고지는 2026-12-11에 넣었으니 그 전 커밋으로 만든 꾸러미는 다시 만든다.
 - `--previous github`은 지금 올라 있는 색인(`apt` Release의 `InRelease`, `Packages`)을 받아 저장소의 공개 키로 확인하고 이어 낸다. 처음 발행만 `--previous -`다.
-- 네 꾸러미는 같은 판(`= 판`)으로 서로 기대므로 함께 준다. 하나라도 빠지면 멈춘다. 네 꾸러미의 내용(판 글자와 파일 시각을 뺀 것)이 지난 판과 모두 같으면 내지 않고 3으로 끝난다.
+- 자체 컴포넌트와 보드 꾸러미는 같은 판(`= 판`)으로 서로 기대므로 함께 준다. 하나라도 빠지면 멈춘다. 다만 보드 꾸러미가 빠진 것은 지난 색인에 그것이 있을 때만 안다. 1.0.6의 첫 발행에서는 직접 챙긴다. 이 꾸러미들의 내용(판 글자와 파일 시각을 뺀 것)이 지난 판과 모두 같으면 내지 않고 3으로 끝난다.
 - `+dirty`·`+shallow` 판, `~`가 든 판(GitHub Release가 자산 이름의 `~`를 `.`로 바꿔 apt가 받지 못한다. `+`는 그대로다), 이미 낸 판보다 낮은 판, 이미 낸 판과 이름·판이 같은데 바이트가 다른 꾸러미는 받지 않는다.
 
 ### 서명 (맥)
@@ -133,7 +133,7 @@ tools/repo/publish.sh --out "$out"                               # 맥
 
 ## 4. 키 관리
 
-- 서명 부키는 5년 뒤 끝난다. 그 전에 오프라인 주 키를 들여와 `gpg --quick-set-expire "$FPR" 5y <부키 지문>`으로 늘리고, 공개 키를 다시 내 기기에 보낸다. 지금 기기가 믿는 공개 키는 이미지 안의 파일이라 새 이미지나 공개 키 꾸러미(다음 단계)가 있어야 보낼 수 있다.
+- 서명 부키는 5년 뒤 끝난다. 그 전에 오프라인 주 키를 들여와 `gpg --quick-set-expire "$FPR" 5y <부키 지문>`으로 늘리고, 공개 키를 다시 내 기기에 보낸다. 공개 키는 보드 꾸러미에 있으므로, 옛 부키가 끝나기 전에 새 공개 키를 담은 보드 꾸러미를 옛 부키로 서명해 먼저 낸다.
 - 부키를 잃거나 새어 나갔으면 오프라인 주 키로 그 부키를 해지하고 새 부키를 만든 뒤 위처럼 공개 키를 다시 보낸다. 주 키가 새어 나갔으면 해지 인증서로 해지하고 새 키로 처음부터 한다.
 
 ## 5. 시험

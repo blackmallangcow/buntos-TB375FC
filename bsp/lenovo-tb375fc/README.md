@@ -339,9 +339,9 @@ bsp/lenovo-tb375fc/initramfs/bootimg-test.sh
 
 ## apt가 우리 것을 망가뜨리지 않게
 
-기기와 이미지의 apt는 live forky를 보고 `apt upgrade`를 그대로 써도 된다. 바뀐 곳(2026-12-11): 새 이미지부터 자체 컴포넌트는 꾸러미(`buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`, 설계안 ARCHITECTURE 10장의 패키지 형식)로 깔리고, 커널은 `buntos-tb375fc-kernel-<n>` 꾸러미다. 아래는 꾸러미 이전의 사정이고, 지금 기기의 루트(꾸러미 이전 이미지)에는 그대로 맞다. 그때 우리 바이너리와 모듈은 dpkg가 모르는 파일이라 apt에게 의존성이 없고, 그래서 위험은 덮어쓰기보다 **쓰는 줄 모르고 라이브러리를 지우는 것**이다. dpkg가 모르는 파일 2375개를 forky의 전체 파일 목록과 맞대 보니 경로가 겹치는 것은 설치되지 않은 꾸러미 하나(`sxmo-utils`의 `mimeapps.list`)뿐이었다(2026-11-05).
+기기와 이미지의 apt는 live forky를 보고 `apt upgrade`를 그대로 써도 된다. 바뀐 곳(2026-12-11): 새 이미지부터 자체 컴포넌트는 꾸러미(`buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`, 설계안 ARCHITECTURE 10장의 패키지 형식)로, 이 폴더의 `mkosi.extra`는 `buntos-tb375fc-board`로(2026-12-25) 깔리고, 커널은 `buntos-tb375fc-kernel-<n>` 꾸러미다. 아래는 꾸러미 이전의 사정이고, 지금 기기의 루트(꾸러미 이전 이미지)에는 그대로 맞다. 그때 우리 바이너리와 모듈은 dpkg가 모르는 파일이라 apt에게 의존성이 없고, 그래서 위험은 덮어쓰기보다 **쓰는 줄 모르고 라이브러리를 지우는 것**이다. dpkg가 모르는 파일 2375개를 forky의 전체 파일 목록과 맞대 보니 경로가 겹치는 것은 설치되지 않은 꾸러미 하나(`sxmo-utils`의 `mimeapps.list`)뿐이었다(2026-11-05).
 
-우리 꾸러미를 apt로 받는 길(바뀐 곳, 2026-12-11, 설치기·복구 설계안 7.1a절): 자체 컴포넌트 꾸러미 넷과 커널 꾸러미는 이 포크의 GitHub Release에 둔 서명한 apt 저장소로 낸다(`tools/repo/`, 쓰는 법은 [apt 저장소 내기](../../docs/dev/apt-repo.md)). 2026-12-11에 사용자의 맥에서 서명 키를 만들어 공개 키(`/usr/share/keyrings/buntos-archive-keyring.pgp`, 지문은 안내 문서), 원천(`/etc/apt/sources.list.d/buntos.sources`), 고정(`/etc/apt/preferences.d/buntos.pref`, 이 저장소에서는 `buntos-*`만 받는다)을 이 보드의 `mkosi.extra`에 함께 넣었다. 첫 발행(색인 Release `apt`) 전에 이미지를 만들면 그 이미지의 `apt update`가 이 저장소에서 실패하므로 첫 발행을 먼저 한다. 지금 기기의 루트에는 아직 넣지 않았다. 기기에 처음 깔기 전에는 꾸러미를 아는 apt-guard(2026-12-11 판)를 먼저 넣는다. 옛 판은 꾸러미가 올린 파일을 바뀐 파일로 알리고 `restore`가 되돌린다.
+우리 꾸러미를 apt로 받는 길(바뀐 곳, 2026-12-11, 설치기·복구 설계안 7.1a절): 자체 컴포넌트 꾸러미와 보드 꾸러미, 커널 꾸러미는 이 포크의 GitHub Release에 둔 서명한 apt 저장소로 낸다(`tools/repo/`, 쓰는 법은 [apt 저장소 내기](../../docs/dev/apt-repo.md)). 2026-12-11에 사용자의 맥에서 서명 키를 만들어 공개 키(`/usr/share/keyrings/buntos-archive-keyring.pgp`, 지문은 안내 문서), 원천(`/etc/apt/sources.list.d/buntos.sources`), 고정(`/etc/apt/preferences.d/buntos.pref`, 이 저장소에서는 `buntos-*`만 받는다)을 이 보드의 `mkosi.extra`에 함께 넣었다. 첫 발행(색인 Release `apt`) 전에 이미지를 만들면 그 이미지의 `apt update`가 이 저장소에서 실패하므로 첫 발행을 먼저 한다. 지금 기기의 루트에는 아직 넣지 않았다. 기기에 처음 깔기 전에는 꾸러미를 아는 apt-guard(2026-12-11 판)를 먼저 넣는다. 옛 판은 꾸러미가 올린 파일을 바뀐 파일로 알리고 `restore`가 되돌린다.
 
 도구와 공통 설정은 buntOS 공통 레시피(`image/`, 설계안 5.5절)에 있고, `image/mkosi.postinst.chroot`가 `/usr/libexec/buntos/apt-guard install`을 돌린다. 이 기기가 더 지키는 것은 `/etc/buntos/apt-guard.conf.d/50-tb375fc.conf`에 있다(커널 모듈, GPU와 패널 펌웨어, Mesa, 소리). 커널과 부트로더 차단(`preferences.d/70-buntos-tb375fc`)도 여기에만 있다.
 
@@ -350,7 +350,7 @@ bsp/lenovo-tb375fc/initramfs/bootimg-test.sh
 | 꾸러미 `buntos-runtime` | 바이너리의 `DT_NEEDED`를 꾸러미 이름으로 바꿔 의존성으로 잡고 고정한다 | `autoremove`, `full-upgrade`가 라이브러리를 지우는 것 |
 | 고정(hold) | 커널, `buntos-mesa`, `firmware-misc-nonfree`(GPU 펌웨어) | 올리거나 지우는 것. `dpkg -i`로 일부러 넣는 것은 된다. 그러면 고정이 풀리니 `apt-guard install`을 다시 돌린다 |
 | `preferences.d/70-buntos-tb375fc` | Debian 커널과 다른 부트로더, initramfs 도구의 후보를 없앤다 | 부팅되지 않는 커널, 디스크를 건드리려는 도구 |
-| `dpkg-divert` | `os-release`, `mimeapps.list` | 같은 경로의 꾸러미 파일은 `<경로>.dpkg-dist`로 받는다 |
+| `dpkg-divert` | `os-release`(`mimeapps.list`는 꾸러미 `buntos-desktop`이 돌린다) | 같은 경로의 꾸러미 파일은 `<경로>.dpkg-dist`로 받는다 |
 | `/usr/sbin/policy-rc.d` | 로그인 화면, NetworkManager, `wpa_supplicant`, D-Bus, logind, polkit, UPower의 재시작과 멈춤을 막는다 | 쓰는 중에 화면이나 Wi-Fi가 끊겨 apt까지 함께 죽는 것. 새 판은 다음 부팅부터 돈다 |
 | `Dpkg::Options` | `--force-confold` | 고친 설정 파일을 묻는 창에서 멈추는 것 |
 
