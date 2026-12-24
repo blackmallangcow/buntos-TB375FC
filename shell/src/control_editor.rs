@@ -861,7 +861,11 @@ impl Editor {
             .build();
         main.append(&scroller);
         main.append(&footer);
-        let gallery = gtk::Box::builder().css_classes(["cc-gallery"]).build();
+        // 목록 끝을 넘겨 끌 때 GTK가 그리는 빛도 둥근 모서리에서 잘리게 한다
+        let gallery = gtk::Box::builder()
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["cc-gallery"])
+            .build();
         gallery.append(&sidebar);
         gallery.append(&main);
         gallery.upcast()
