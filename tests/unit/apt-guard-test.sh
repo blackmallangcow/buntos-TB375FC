@@ -197,6 +197,18 @@ echo new >"$r/opt/ours/new"
 guard post
 check "앞 목록이 모두 꾸러미 것이라 비어도 새 파일을 알린다" '[[ $out == *"파일을 더했다"* && $out == *"$r/opt/ours/new"* ]]'
 
+# buntos-desktop이 apt-guard.conf도 올리므로 한 번의 apt 앞뒤에서 지켜 보는 경로가 다를 수 있다
+fresh1
+mkdir -p "$r/opt/more"
+echo old >"$r/opt/more/kept"
+guard pre
+sed -i "s|^GUARD_PATHS=(|&\"$r/opt/more\" |" "$w/etc/apt-guard.conf"
+echo new >"$r/opt/more/new"
+touch -d 2020-01-01 "$r/opt/more/new"
+guard post
+check "지켜 보는 경로가 늘어도 전부터 있던 파일은 더한 것으로 알리지 않는다" \
+	'[[ $out == *"파일을 더했다"* && $out == *"$r/opt/more/new"* && $out != *"$r/opt/more/kept"* ]]'
+
 # 폴더 이름의 글롭 글자는 글자 그대로다: [386]은 3, 8, 6 가운데 한 글자가 아니다
 fresh1
 mkdir -p "$m/v[1]/kernel" "$m/v1/kernel"

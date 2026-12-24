@@ -297,7 +297,7 @@ cmd_pre() {
 }
 
 cmd_post() {
-	local changed added units late
+	local changed added units late f
 	in_chroot && return 0
 	# 바뀐 곳(2026-12-11): pre가 돌았는지는 파일이 있는지로 본다. 지켜 보는 파일이 모두 꾸러미 것이면 앞 목록이 비어도
 	# 그 뒤에 더해진 파일은 알려야 한다(처음에는 빈 목록이면 비교하지 않았다)
@@ -312,7 +312,11 @@ cmd_post() {
 	sums "$RUN/managed" >"$RUN/after.sha256"
 	drop_under "$RUN/managed" <"$RUN/before.sha256" >"$RUN/before.kept"
 	changed=$(sums_gone_or_changed "$RUN/before.kept" "$RUN/after.sha256")
-	added=$(sums_new "$RUN/before.kept" "$RUN/after.sha256")
+	# 이번 apt가 올린 설정이 지켜 볼 경로를 늘리면, 전부터 있던 파일도 뒤 목록에만 나온다. 앞 목록을 만든 뒤로 inode가
+	# 바뀌지 않은 파일은 더한 것이 아니다(dpkg가 꾸러미의 mtime을 그대로 두므로 ctime을 본다)
+	added=$(sums_new "$RUN/before.kept" "$RUN/after.sha256" | while IFS= read -r f; do
+		find "$f" -maxdepth 0 -newercm "$RUN/before.sha256" 2>/dev/null
+	done)
 	if [ -n "$changed" ]; then
 		printf '%s\n' "$changed" >"$STATE/changed"
 		if uses_snapshots; then
