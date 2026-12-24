@@ -394,6 +394,7 @@ dependencies = [
  "drm",
  "fontdue",
  "libc",
+ "sha2",
 ]
 
 [[package]]

@@ -22,3 +22,5 @@ drm = "0.14"
 fontdue = "0.9"
 # evdev·btrfs ioctl, poll
 libc = "0.2"
+# 설치 모드가 받은 이미지와 파티션 표의 SHA-256(MIT OR Apache-2.0). aarch64에서는 CPU의 SHA 명령을 쓴다
+sha2 = "0.10"

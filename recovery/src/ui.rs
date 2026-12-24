@@ -10,6 +10,9 @@ use crate::facts::{Facts, Item};
 use crate::font::{Fonts, Weight};
 use crate::text as t;
 
+mod install;
+pub use install::draw_install;
+
 pub const DESIGN_W: f32 = 1472.0;
 pub const DESIGN_H: f32 = 920.0;
 const PAD_X: f32 = 96.0;
@@ -122,7 +125,7 @@ impl Ui<'_> {
         }
     }
 
-    fn header(&mut self, right: Option<&str>) {
+    fn header(&mut self, title: &str, right: Option<&str>) {
         self.logo(PAD_X, PAD_TOP + (HEADER_H - 33.0) / 2.0, WHITE);
         self.text(
             PAD_X + 34.0 + 16.0,
@@ -130,7 +133,7 @@ impl Ui<'_> {
             30.0,
             Weight::Bold,
             WHITE,
-            t::TITLE,
+            title,
             -0.3,
             None,
         );
@@ -337,7 +340,7 @@ pub fn draw(c: &mut Canvas, f: &mut Fonts, app: &App, anim: Anim) {
 }
 
 fn menu(ui: &mut Ui, app: &App, selected: usize, header: &str, system: &str) {
-    ui.header(Some(header));
+    ui.header(t::TITLE, Some(header));
     let mut y = BODY_TOP;
     if app.waiting_for_choice {
         let h = 16.0 + ui.line_h(17.0) + 16.0;
@@ -439,11 +442,11 @@ fn menu(ui: &mut Ui, app: &App, selected: usize, header: &str, system: &str) {
     );
 }
 
-fn confirm(ui: &mut Ui, progress: f32) {
-    ui.header(None);
+/// 오른쪽 판: 전원 키를 누른 만큼 차는 고리와 두 줄 글. 380 너비, 안쪽 여백 36·28, 고리 148 + 22 + 두 줄.
+/// 판의 왼쪽 끝을 돌려준다
+fn hold_panel(ui: &mut Ui, progress: f32, caption: &[&str; 2]) -> f32 {
     let area_top = BODY_TOP;
     let area_h = FOOTER_TOP - GAP - area_top;
-    // 오른쪽 판: 380 너비, 안쪽 여백 36·28, 고리 148 + 22 + 두 줄
     let panel_w = 380.0;
     let cap_lh = ui.line_h(22.0);
     let panel_h = 36.0 + 148.0 + 22.0 + 2.0 * cap_lh + 36.0;
@@ -479,7 +482,7 @@ fn confirm(ui: &mut Ui, progress: f32) {
         WHITE,
     );
     let mut cap_top = ry + 148.0 + 22.0;
-    for line in t::HOLD_CAPTION {
+    for line in caption {
         let w = ui.measure(22.0, Weight::SemiBold, line, 0.0);
         ui.text(
             px + (panel_w - w) / 2.0,
@@ -493,44 +496,26 @@ fn confirm(ui: &mut Ui, progress: f32) {
         );
         cap_top += cap_lh;
     }
+    px
+}
 
-    // 왼쪽 칸: 제목, 문단(굵은 "파일 꺼내기"를 끼운다), 지우는 것·남기는 것
-    let left_w = px - 56.0 - PAD_X;
-    let h1 = ui.line_h(40.0);
-    let para_lh = 20.0 * 1.55;
-    let para = format!(
-        "{}{}{}",
-        t::FACTORY_BODY_1,
-        t::FACTORY_BODY_BOLD,
-        t::FACTORY_BODY_2
-    );
-    let lines = ui.wrap(20.0, Weight::Regular, &para, left_w);
-    let list_lh = 17.0 * 1.7;
-    // 바뀐 곳(2026-12-12): 두 칸의 줄 수가 달라져(4·3) 긴 쪽에 맞춘다
-    let rows = t::ERASES_LIST.len().max(t::KEEPS_LIST.len()) as f32;
-    let box_h = 20.0 + ui.line_h(15.0) + 10.0 + rows * list_lh + 20.0;
-    let total = h1 + 20.0 + lines.len() as f32 * para_lh + 20.0 + 8.0 + box_h;
-    let mut y = area_top + (area_h - total) / 2.0;
-    ui.text(PAD_X, y, 40.0, Weight::Bold, DANGER, t::FACTORY, -0.5, None);
-    y += h1 + 20.0;
-    for line in &lines {
-        para_line(ui, PAD_X, y, line, para_lh);
-        y += para_lh;
-    }
-    y += 20.0 + 8.0;
-    let bw = (left_w - 16.0) / 2.0;
-    for (i, (label, items, bg, lc)) in [
-        (t::ERASES, t::ERASES_LIST, DANGER_BG, DANGER_LABEL),
-        (
-            t::KEEPS,
-            t::KEEPS_LIST,
-            Color::white(0.08),
-            Color::white(0.75),
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+type Lists = [(&'static str, &'static [&'static str]); 2];
+const LIST_LH: f32 = 17.0 * 1.7;
+
+/// 지우는 것과 남기는 것 두 칸의 높이. 줄 수가 다르면 긴 쪽에 맞춘다
+fn lists_height(ui: &Ui, lists: &Lists) -> f32 {
+    let rows = lists[0].1.len().max(lists[1].1.len()) as f32;
+    20.0 + ui.line_h(15.0) + 10.0 + rows * LIST_LH + 20.0
+}
+
+fn erase_keep_lists(ui: &mut Ui, y: f32, width: f32, lists: &Lists) {
+    let box_h = lists_height(ui, lists);
+    let bw = (width - 16.0) / 2.0;
+    let colors = [
+        (DANGER_BG, DANGER_LABEL),
+        (Color::white(0.08), Color::white(0.75)),
+    ];
+    for (i, ((label, items), (bg, lc))) in lists.iter().zip(colors).enumerate() {
         let bx = PAD_X + i as f32 * (bw + 16.0);
         ui.rect(bx, y, bw, box_h, 14.0, bg);
         ui.text(
@@ -544,7 +529,7 @@ fn confirm(ui: &mut Ui, progress: f32) {
             None,
         );
         let mut ly = y + 20.0 + ui.line_h(15.0) + 10.0;
-        for it in items {
+        for it in *items {
             ui.text(
                 bx + 22.0,
                 ly,
@@ -555,9 +540,40 @@ fn confirm(ui: &mut Ui, progress: f32) {
                 0.0,
                 Some(1.7),
             );
-            ly += list_lh;
+            ly += LIST_LH;
         }
     }
+}
+
+fn confirm(ui: &mut Ui, progress: f32) {
+    ui.header(t::TITLE, None);
+    let area_top = BODY_TOP;
+    let area_h = FOOTER_TOP - GAP - area_top;
+    let px = hold_panel(ui, progress, &t::HOLD_CAPTION);
+
+    // 왼쪽 칸: 제목, 문단(굵은 "파일 꺼내기"를 끼운다), 지우는 것·남기는 것
+    let left_w = px - 56.0 - PAD_X;
+    let h1 = ui.line_h(40.0);
+    let para_lh = 20.0 * 1.55;
+    let para = format!(
+        "{}{}{}",
+        t::FACTORY_BODY_1,
+        t::FACTORY_BODY_BOLD,
+        t::FACTORY_BODY_2
+    );
+    let lines = ui.wrap(20.0, Weight::Regular, &para, left_w);
+    let lists = [(t::ERASES, t::ERASES_LIST), (t::KEEPS, t::KEEPS_LIST)];
+    let box_h = lists_height(ui, &lists);
+    let total = h1 + 20.0 + lines.len() as f32 * para_lh + 20.0 + 8.0 + box_h;
+    let mut y = area_top + (area_h - total) / 2.0;
+    ui.text(PAD_X, y, 40.0, Weight::Bold, DANGER, t::FACTORY, -0.5, None);
+    y += h1 + 20.0;
+    for line in &lines {
+        para_line(ui, PAD_X, y, line, para_lh);
+        y += para_lh;
+    }
+    y += 20.0 + 8.0;
+    erase_keep_lists(ui, y, left_w, &lists);
     ui.footer(
         &[
             &[Part::Chip(t::KEY_POWER), Part::Label(t::HOLD_TO_ERASE)],
@@ -617,7 +633,7 @@ fn para_line(ui: &mut Ui, x: f32, top: f32, line: &str, lh: f32) {
 }
 
 fn working(ui: &mut Ui, item: Item, spin: f32, header: &str) {
-    ui.header(Some(header));
+    ui.header(t::TITLE, Some(header));
     let (title, _) = item_text(item, &Facts::default());
     let title_h = ui.line_h(34.0);
     let total = 96.0 + 32.0 + title_h;
@@ -647,7 +663,7 @@ fn working(ui: &mut Ui, item: Item, spin: f32, header: &str) {
 }
 
 fn hold(ui: &mut Ui, item: Item, link_up: bool, header: &str, system: &str) {
-    ui.header(Some(header));
+    ui.header(t::TITLE, Some(header));
     let (title, body, code, code_size, code_weight, power) = match item {
         Item::Terminal => (
             t::TERMINAL,
@@ -705,13 +721,19 @@ fn hold(ui: &mut Ui, item: Item, link_up: bool, header: &str, system: &str) {
         None,
     );
     y += code_box_h + 24.0;
+    link_status(ui, y, link_up);
+    ui.footer(&[&[Part::Chip(t::KEY_POWER), Part::Label(power)]], system);
+}
+
+/// 컴퓨터가 USB를 잡았는지 점과 글로
+fn link_status(ui: &mut Ui, y: f32, link_up: bool) {
+    let h = ui.line_h(17.0).max(12.0);
     let dot = if link_up { LINK_UP } else { Color::white(0.4) };
-    let (dx, dy, s) = (ui.x(PAD_X + 6.0), ui.y(y + status_h / 2.0), ui.s);
-    ui.c.fill_round_rect(dx - 6.0 * s, dy - 6.0 * s, 12.0 * s, 12.0 * s, 6.0 * s, dot);
+    ui.rect(PAD_X, y + h / 2.0 - 6.0, 12.0, 12.0, 6.0, dot);
     let label = if link_up { t::LINK_UP } else { t::LINK_WAITING };
     ui.text(
         PAD_X + 24.0,
-        y + (status_h - ui.line_h(17.0)) / 2.0,
+        y + (h - ui.line_h(17.0)) / 2.0,
         17.0,
         Weight::Regular,
         Color::white(0.78),
@@ -719,11 +741,10 @@ fn hold(ui: &mut Ui, item: Item, link_up: bool, header: &str, system: &str) {
         0.0,
         None,
     );
-    ui.footer(&[&[Part::Chip(t::KEY_POWER), Part::Label(power)]], system);
 }
 
 fn error(ui: &mut Ui, item: Item, detail: &str, changed: bool, header: &str, system: &str) {
-    ui.header(Some(header));
+    ui.header(t::TITLE, Some(header));
     let (title, _) = item_text(item, &Facts::default());
     let area_top = BODY_TOP;
     let area_h = FOOTER_TOP - GAP - area_top;
