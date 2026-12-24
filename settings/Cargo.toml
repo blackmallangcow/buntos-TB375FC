@@ -16,6 +16,8 @@ bunt-access = { path = "../access" }
 # 사용자 및 그룹의 얼굴 인식: 셸과 잠금 화면이 쓰는 것과 같은 얼굴 기호
 bunt-face-glyph = { path = "../face/glyph" }
 bunt-i18n = { path = "../i18n" }
+# 소프트웨어 업데이트: 패키지 매니저와 같은 PackageKit 연결
+bunt-packagekit = { path = "../packagekit" }
 # 사운드 페이지: 셸의 사운드 메뉴와 같은 장치 목록, 채널 음량(균형), 경고음, 입력 레벨
 bunt-sound = { path = "../sound" }
 # 알림 페이지: 데스크톱 항목의 X-GNOME-UsesNotifications와 데스크톱 ID로 앱 찾기 (셸이 쓰는 판과 같다)

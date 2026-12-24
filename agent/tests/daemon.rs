@@ -3,7 +3,8 @@
 
 //! 실제 데몬(`buntd-agent`)을 시험용 런타임 디렉터리에 띄우고 `bunt`로 붙어 본다. 데스크톱이 없는 곳에서 돈다:
 //! 세션 버스가 없으면 데몬은 화면이 잠긴 것으로 보므로 데스크톱 호출은 ScreenLockedError다. JS와 사용 안내는
-//! 데스크톱 없이도 된다.
+//! 데스크톱 없이도 된다. 세션 버스가 죽었다 다시 뜨는 시험은 시험 디렉터리에 진짜 버스(dbus-daemon)와 가짜
+//! 데스크톱을 둔다.
 //!
 //! 데몬은 연결한 프로그램을 정책(/etc/buntos/agent-access.toml)으로 받는다. root로 돌리면 관리자라 늘 받고, 아니면
 //! 이 시험 프로그램이 허용 목록에 없어 거절된다. 둘 다 본다. 거절 기록은 시험 디렉터리에 남는다(XDG_STATE_HOME).
@@ -15,6 +16,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
+
+use bunt_agent::{atspi::ROOT, tree::role};
+use zbus::{blocking, fdo, interface, zvariant::OwnedObjectPath};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -263,4 +267,189 @@ fn an_mcp_client_runs_the_repl_through_the_same_daemon() {
             .unwrap()
             .starts_with("# buntOS desktop REPL")
     );
+}
+
+/// 시험 디렉터리의 세션 버스. 데몬은 주소가 없으면 $XDG_RUNTIME_DIR/bus를 쓴다. 놓으면 메모리가 모자랄 때의
+/// 커널처럼 SIGKILL로 끝낸다
+struct Bus(Child);
+
+impl Bus {
+    /// dbus-daemon이 없으면 None
+    fn start(dir: &Path) -> Option<Bus> {
+        let socket = dir.join("bus");
+        // 죽은 버스가 남긴 소켓이면 치운다
+        let _ = std::fs::remove_file(&socket);
+        let spawned = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--nopidfile"])
+            .arg(format!("--address=unix:path={}", socket.display()))
+            .stderr(Stdio::null())
+            .spawn();
+        let bus = match spawned {
+            Ok(child) => Bus(child),
+            Err(err) => {
+                eprintln!("skipped: cannot start dbus-daemon: {err}");
+                return None;
+            }
+        };
+        let started = Instant::now();
+        while !socket.exists() {
+            assert!(started.elapsed() < Duration::from_secs(10), "no bus");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Some(bus)
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+type Object = (String, OwnedObjectPath);
+
+/// 버스 이름과 경로로 객체를 가리킨다
+fn object(bus: &str, path: &str) -> Object {
+    (bus.into(), OwnedObjectPath::try_from(path).unwrap())
+}
+
+/// 컴포지터의 API 가운데 읽기에 쓰는 것. 화면은 잠기지 않았다
+struct Compositor;
+
+#[interface(name = "org.buntos.Compositor1")]
+impl Compositor {
+    fn get_locked(&self) -> bool {
+        false
+    }
+}
+
+/// 접근성 버스의 주소를 알려 주는 at-spi-bus-launcher. 세션 버스를 접근성 버스로도 쓴다
+struct Launcher(String);
+
+#[interface(name = "org.a11y.Bus")]
+impl Launcher {
+    fn get_address(&self) -> &str {
+        &self.0
+    }
+}
+
+/// 접근성 객체 하나: 이름과 자식들
+struct Accessible(&'static str, Vec<Object>);
+
+#[interface(name = "org.a11y.atspi.Accessible")]
+impl Accessible {
+    #[zbus(property)]
+    fn name(&self) -> &str {
+        self.0
+    }
+
+    fn get_children(&self) -> Vec<Object> {
+        self.1.clone()
+    }
+
+    fn get_state(&self) -> Vec<u32> {
+        // ENABLED, SENSITIVE, SHOWING, VISIBLE
+        vec![1 << 8 | 1 << 24 | 1 << 25 | 1 << 30, 0]
+    }
+
+    fn get_role(&self) -> u32 {
+        if self.1.is_empty() {
+            role::BUTTON
+        } else {
+            role::FRAME
+        }
+    }
+
+    fn get_interfaces(&self) -> Vec<String> {
+        vec!["org.a11y.atspi.Accessible".into()]
+    }
+}
+
+/// 목록이 없는 앱(Firefox의 ATK 다리 등)처럼 답한다: 데몬은 트리를 직접 걷는다
+struct NoCache;
+
+#[interface(name = "org.a11y.atspi.Cache")]
+impl NoCache {
+    fn get_items(&self) -> fdo::Result<()> {
+        Err(fdo::Error::UnknownMethod("no cache".into()))
+    }
+}
+
+/// 가짜 데스크톱: 단추 하나가 든 창을 띄운 앱과, 컴포지터·at-spi-bus-launcher·접근성 레지스트리 노릇을 하는 연결.
+/// 놓으면 버스에서 사라진다
+fn desktop(dir: &Path) -> zbus::Result<[blocking::Connection; 2]> {
+    let address = format!("unix:path={}", dir.join("bus").display());
+    let connect = || blocking::connection::Builder::address(address.as_str())?.build();
+    // 앱이 먼저 붙는다: 다시 뜬 버스에서도 같은 고유 이름을 받는다
+    let app = connect()?;
+    let name = app.unique_name().unwrap().to_string();
+    let window = vec![object(&name, "/window")];
+    let button = vec![object(&name, "/button")];
+    let at = app.object_server();
+    at.at(ROOT, Accessible("App", window))?;
+    at.at("/window", Accessible("Window", button))?;
+    at.at("/button", Accessible("Go", Vec::new()))?;
+    at.at("/org/a11y/atspi/cache", NoCache)?;
+    drop(at);
+
+    let shell = connect()?;
+    let at = shell.object_server();
+    at.at(ROOT, Accessible("", vec![object(&name, ROOT)]))?;
+    at.at("/org/a11y/bus", Launcher(address.clone()))?;
+    at.at("/org/buntos/Compositor", Compositor)?;
+    drop(at);
+    shell.request_name("org.a11y.Bus")?;
+    shell.request_name("org.a11y.atspi.Registry")?;
+    shell.request_name("org.buntos.Compositor")?;
+    Ok([app, shell])
+}
+
+/// 메모리가 모자라 세션 버스가 죽었다 다시 뜨면 데몬도 다시 붙는다. 그 사이에는 잠긴 것으로 보고 거절한다
+#[test]
+fn the_daemon_joins_a_restarted_session_bus() {
+    if !admin() {
+        return;
+    }
+    let daemon = Daemon::start();
+    let Some(bus) = Bus::start(&daemon.dir) else {
+        return;
+    };
+    let snapshot = |args: &[&str]| {
+        let output = daemon.bunt(&[&["agent", "snapshot"], args].concat(), None);
+        text(if output.status.success() {
+            &output.stdout
+        } else {
+            &output.stderr
+        })
+    };
+    let running = desktop(&daemon.dir).unwrap();
+    let first = snapshot(&["--app", "App"]);
+    assert!(first.contains("button \"Go\" [ref=e2]"), "{first}");
+
+    drop(bus);
+    let refused = snapshot(&["--app", "App"]);
+    assert!(refused.contains("the screen is locked"), "{refused}");
+    drop(running);
+
+    // 새 버스에서는 이름을 처음부터 다시 나눠 준다. 옛 ref는 버리고, 같은 이름을 받은 앱의 요소에 새 번호를 준다
+    let bus = Bus::start(&daemon.dir).unwrap();
+    let running = desktop(&daemon.dir).unwrap();
+    let stale = snapshot(&["--ref", "e2"]);
+    assert!(stale.contains("unknown ref e2"), "{stale}");
+    let again = snapshot(&["--app", "App"]);
+    assert!(again.contains("button \"Go\" [ref=e4]"), "{again}");
+    drop(bus);
+    drop(running);
+
+    // 컴포지터는 버스보다 조금 늦게 돌아온다. 그동안의 요청은 거절하지 않고 기다린다
+    let _bus = Bus::start(&daemon.dir).unwrap();
+    let dir = daemon.dir.clone();
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        desktop(&dir).unwrap()
+    });
+    let waited = snapshot(&["--app", "App"]);
+    assert!(waited.contains("button \"Go\" [ref=e6]"), "{waited}");
+    drop(late.join().unwrap());
 }

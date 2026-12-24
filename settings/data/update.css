@@ -1,0 +1,93 @@
+/*
+ * SPDX-FileCopyrightText: 2026 buntOS contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * 소프트웨어 업데이트 페이지. 색·모서리·글자 크기는 theme/tokens.css의 변수만 쓴다
+ */
+
+/* 지금 상태를 알리는 카드의 첫 줄. 다른 페이지의 머리 행보다 크다 */
+.update-title {
+  font-size: var(--text-title2);
+  font-weight: 700;
+}
+
+.badge.hero {
+  border-radius: 11px;
+}
+
+/* 진행 막대: 강조색 (패키지 매니저의 막대와 같다) */
+.update-progress {
+  margin: 6px 0 4px;
+}
+
+.update-progress > trough {
+  min-height: 6px;
+  border: none;
+  border-radius: var(--radius-capsule);
+  background: var(--control-bg);
+}
+
+.update-progress > trough > progress {
+  min-height: 6px;
+  border: none;
+  border-radius: var(--radius-capsule);
+  background: var(--accent);
+}
+
+/* 카드 아래의 "다시 확인" */
+button.update-check-again {
+  min-height: 0;
+  margin-right: 10px;
+  padding: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+  font-size: var(--text-footnote);
+  font-weight: 400;
+  color: var(--accent);
+}
+
+/* 터치 모드에서는 글을 그대로 두고 투명한 테두리로 누를 영역만 44px로 넓힌다(디자인 스펙 11장). 음수 여백이라 카드
+ * 사이의 간격은 바뀌지 않는다 */
+window.touch button.update-check-again {
+  margin: -15px 2px -15px -8px;
+  border: 15px solid transparent;
+  border-left-width: 8px;
+  border-right-width: 8px;
+  background-clip: padding-box;
+}
+
+/* 다시 시작하라는 카드 */
+list.settings-group.update-restart {
+  background: color-mix(in srgb, var(--orange) 12%, transparent);
+}
+
+.update-sheet-text {
+  font-size: var(--text-callout);
+}
+
+.update-sheet-hint {
+  color: var(--label-secondary);
+}
+
+/* 자세히 시트의 목록: 이름, 갈래, 판 */
+.update-list {
+  border-radius: var(--radius-md);
+  background: var(--group-bg);
+}
+
+.update-list-heading {
+  margin: 10px 12px 4px;
+  font-size: var(--text-footnote);
+  font-weight: 600;
+  color: var(--label-secondary);
+}
+
+.update-line {
+  padding: 5px 12px;
+}
+
+.update-security {
+  font-size: var(--text-footnote);
+  color: var(--orange);
+}

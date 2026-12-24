@@ -13,6 +13,10 @@
 //!   102~164MB, 개발 환경 7장).
 //!   그래서 GTK가 cairo로 그리게 하고(`GSK_RENDERER=cairo`), linux-dmabuf도 열지 않는다(wl_shm만 받는다)
 //! - GPU: GTK가 렌더러를 고르게 둔다(Vulkan이나 GL). 앱은 dmabuf로 보내고 컴포지터는 복사 없이 그린다
+//! - Arm Mali(Mesa Panfrost): 앱도 GL로 그리게 한다(`GSK_RENDERER=gl`). 그냥 두면 GTK는 컴포지터가 쓰지 않는
+//!   드라이버(PanVK)로 그린다.
+//!   바뀐 곳(2026-12-23): 전에는 보드 프로필(bsp/lenovo-tb375fc)이 이미지를 만들 때 세션 스크립트에 줄을 넣었다. 로그인
+//!   화면의 스크립트는 buntos-desktop 꾸러미의 파일이라, 업데이트하면 그 줄이 사라졌다
 //! - 가상 GPU(virgl): 앱의 GL을 호스트가 그린다. 호스트가 CPU로 그려도 이 기기의 앱은 virgl 드라이버로
 //!   그려 dmabuf로 보내므로 GPU처럼 다룬다. 다만 합성도 호스트의 CPU가 하므로 프레임 수는 CPU 렌더러처럼
 //!   줄인다
@@ -26,6 +30,8 @@ use smithay::backend::renderer::gles::{GlesRenderer, ffi};
 const SOFTWARE_RENDERERS: [&str; 3] = ["llvmpipe", "softpipe", "swiftshader"];
 /// Mesa의 virgl 드라이버. 이름은 "virgl" 또는 "virgl (호스트 렌더러)"이다
 const VIRTUAL_GPU: &str = "virgl";
+/// Mesa의 Mali 드라이버. 이름은 "Mali-G610 (Panfrost)"처럼 끝난다
+const MALI: &str = "panfrost";
 /// GTK 4의 렌더러를 고르는 환경 변수
 pub const GSK_RENDERER: &str = "GSK_RENDERER";
 
@@ -37,6 +43,8 @@ pub struct Rendering {
     /// 앱이 GPU로 그릴 수 있다. linux-dmabuf를 열고 GTK가 렌더러를 고르게 둔다. linux-dmabuf를 열지
     /// 못하면(렌더 노드나 형식이 없다) 컴포지터가 거짓으로 바꾼다 (udev.rs)
     pub gpu_clients: bool,
+    /// 앱이 GPU로 그릴 때 GTK가 고르게 두지 않고 GL을 쓰게 한다
+    pub gl_clients: bool,
 }
 
 impl Rendering {
@@ -49,6 +57,7 @@ impl Rendering {
         Self {
             cpu_composited: software,
             gpu_clients: !software || virtual_gpu,
+            gl_clients: name.contains(MALI),
         }
     }
 
@@ -56,10 +65,10 @@ impl Rendering {
     /// 있으면 아무것도 더하지 않아 그 값이 그대로 간다. 빈 값은 GTK가 모르는 렌더러로 보므로 없는 것으로 친다
     pub fn client_env(self, inherited: Option<&str>) -> Vec<(&'static str, &'static str)> {
         let inherited = inherited.is_some_and(|value| !value.is_empty());
-        if self.gpu_clients || inherited {
-            Vec::new()
-        } else {
-            vec![(GSK_RENDERER, "cairo")]
+        match (inherited, self.gpu_clients, self.gl_clients) {
+            (true, _, _) | (false, true, false) => Vec::new(),
+            (false, true, true) => vec![(GSK_RENDERER, "gl")],
+            (false, false, _) => vec![(GSK_RENDERER, "cairo")],
         }
     }
 }
@@ -135,14 +144,22 @@ mod tests {
     }
 
     #[test]
-    fn only_cpu_sessions_get_the_cairo_renderer() {
+    fn gtk_is_told_what_to_draw_with_only_when_it_would_choose_badly() {
         let cpu = Rendering::from_renderer_name("llvmpipe (LLVM 19.1.7, 128 bits)");
-        let gpu = Rendering::from_renderer_name("Mali-G610 (Panfrost)");
+        let gpu = Rendering::from_renderer_name("Mesa Intel(R) UHD Graphics 620 (KBL GT2)");
+        let mali = Rendering::from_renderer_name("Mali-G610 (Panfrost)");
         assert_eq!(cpu.client_env(None), vec![(GSK_RENDERER, "cairo")]);
         assert!(gpu.client_env(None).is_empty());
+        assert_eq!(mali.client_env(None), vec![(GSK_RENDERER, "gl")]);
+        // linux-dmabuf를 열지 못했으면 GPU로 그린 버퍼를 보낼 곳이 없다
+        let no_dmabuf = Rendering {
+            gpu_clients: false,
+            ..mali
+        };
+        assert_eq!(no_dmabuf.client_env(None), vec![(GSK_RENDERER, "cairo")]);
         // 세션이 정한 값은 덮어쓰지 않는다
         assert!(cpu.client_env(Some("gl")).is_empty());
-        assert!(gpu.client_env(Some("cairo")).is_empty());
+        assert!(mali.client_env(Some("cairo")).is_empty());
         // 빈 값은 정하지 않은 것이다
         assert_eq!(cpu.client_env(Some("")), vec![(GSK_RENDERER, "cairo")]);
     }

@@ -81,6 +81,8 @@ const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
 /// 콘텐츠 프로세스에서 받아 둔다(쓸 때 켜는 캐시). 그동안 다시 묻는 간격과 상한
 const LAZY_STEP: Duration = Duration::from_millis(100);
 const LAZY_WAIT: Duration = Duration::from_millis(600);
+/// 컴포지터가 세션 버스에 돌아왔는지 다시 보는 간격
+const COMPOSITOR_STEP: Duration = Duration::from_millis(50);
 /// 자리를 모르는 요소의 GetExtents
 const UNKNOWN_EXTENTS: (i32, i32, i32, i32) = (-1, -1, -1, -1);
 
@@ -195,6 +197,19 @@ pub async fn screen_locked(session: &Connection) -> bool {
     }
 }
 
+/// 컴포지터가 세션 버스에 나타나기를 `limit`까지 기다린다. 끝내 없으면 screen_locked가 잠긴 것으로 본다
+pub async fn wait_for_compositor(session: &Connection, limit: Duration) {
+    let name = BusName::from_static_str("org.buntos.Compositor").expect("a valid bus name");
+    let Ok(dbus) = fdo::DBusProxy::new(session).await else {
+        return;
+    };
+    let started = Instant::now();
+    while !matches!(dbus.name_has_owner(name.clone()).await, Ok(true)) && started.elapsed() < limit
+    {
+        Timer::after(COMPOSITOR_STEP).await;
+    }
+}
+
 /// 화면 잠금을 모르는 컴포지터의 오류: GetLocked가 없다(옛 컴포지터)
 fn no_lock_api(error: &str) -> bool {
     error == "org.freedesktop.DBus.Error.UnknownMethod"
@@ -294,6 +309,16 @@ impl A11y {
             .build()
             .await?;
         Ok(Self { bus, session })
+    }
+
+    /// 접근성 버스나 세션 버스가 끊겼는지. 접근성 버스는 세션 버스와 따로 돌아 하나만 죽을 수 있다
+    pub fn is_closed(&self) -> bool {
+        self.bus.is_closed() || self.session.is_closed()
+    }
+
+    /// 접근성 버스의 GUID. 버스가 다시 뜨면 달라진다
+    pub fn bus_id(&self) -> String {
+        self.bus.server_guid().to_string()
     }
 
     /// 컴포지터가 키보드 포커스를 준 곳 (org.buntos.Compositor1.GetFocus). 컴포지터 API가 없거나

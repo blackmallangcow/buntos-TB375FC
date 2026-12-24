@@ -249,6 +249,7 @@ row.hero-row {
 .tint-gray { background-image: linear-gradient(to bottom, color-mix(in srgb, var(--gray) 75%, white), var(--gray)); }
 .tint-graphite { background-image: linear-gradient(to bottom, rgb(88, 88, 92), rgb(40, 40, 44)); }
 .tint-red { background-image: linear-gradient(to bottom, color-mix(in srgb, var(--red) 75%, white), var(--red)); }
+.tint-orange { background-image: linear-gradient(to bottom, color-mix(in srgb, var(--orange) 75%, white), var(--orange)); }
 
 /* 상태 점 */
 .status-dot {

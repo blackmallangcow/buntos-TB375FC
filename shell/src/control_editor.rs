@@ -7,7 +7,8 @@
 //! - 더하기: 갤러리의 항목을 누르면 끝에 놓인다. 이미 놓은 것과 자리가 모자라 들어가지 않는 것은 흐리다
 //! - 빼기: 항목 왼쪽 위의 − 단추
 //! - 옮기기: 끌면 다른 항목이 비켜난다
-//! - 크기: 단축 메뉴(오른쪽 단추, 손가락으로 길게 누르기)
+//! - 크기: 항목의 오른쪽 아래 모서리에 걸친 손잡이를 끈다(iPadOS 26. macOS에는 없다). 단축 메뉴(오른쪽 단추, 손가락으로
+//!   길게 누르기)에서도 고른다
 //!
 //! 고칠 때마다 바로 설정에 적으므로 취소는 없다. 완료, Esc, 바깥 누르기가 모두 닫기다. 메뉴 막대의 메뉴는 키보드를 받지
 //! 못하고 밖을 누르면 닫히므로 제어 센터 안이 아니라 따로 띄운 창에서 고친다.
@@ -80,12 +81,14 @@ impl Place {
     }
 }
 
-/// 놓은 항목 하나: 그림과 그 위의 − 단추
+/// 놓은 항목 하나: 그림과 그 위의 − 단추, 크기 조절 손잡이
 struct Placed {
     control: &'static Control,
     size: Size,
     slot: Slot,
     holder: gtk::Overlay,
+    /// 크기가 하나뿐인 항목(막대)에는 없다
+    corner: Option<gtk::Image>,
 }
 
 /// 끌고 있는 항목
@@ -97,6 +100,25 @@ struct Drag {
     /// 마지막으로 본 칸과, 마지막으로 비켜난 항목. 비켜난 항목이 아직 포인터 아래면 다시 바꾸지 않는다
     slot: Option<Slot>,
     pushed: Option<&'static str>,
+}
+
+/// 모서리를 끌고 있는 항목
+struct Resize {
+    id: &'static str,
+    /// 처음 크기, 지금 고른 크기, 자리가 있어 고를 수 있는 크기들
+    from: Size,
+    size: Size,
+    sizes: Vec<Size>,
+    /// 처음에 놓여 있던 자리와 격자의 오른쪽 끝 (float의 좌표), 한 칸의 너비와 높이(틈까지)
+    bounds: gtk::graphene::Rect,
+    right: f64,
+    pitch: (f64, f64),
+    /// 오른쪽으로 끈 만큼에 곱한다. 격자의 오른쪽 끝에서는 화면 끝이 가까워 한 칸을 다 끌지 못하므로, 화면 끝까지 끌면 한
+    /// 칸이 되게 한다. 자리가 넉넉하면 1이다
+    reach: f64,
+    /// 포인터를 따라 늘고 주는 그림과, 그 안에서 고른 크기의 항목이 들어가는 곳
+    ghost: gtk::Overlay,
+    clip: gtk::ScrolledWindow,
 }
 
 /// 갤러리의 항목 하나
@@ -117,6 +139,7 @@ struct Editor {
     /// 끄는 그림이 떠다니는 층
     float: gtk::Fixed,
     drag: RefCell<Option<Drag>>,
+    resize: RefCell<Option<Resize>>,
     entries: RefCell<Vec<Entry>>,
     /// 분류마다의 묶음 (제목과 항목)
     sections: RefCell<Vec<(Group, gtk::Box)>>,
@@ -142,6 +165,7 @@ pub fn open(app: &gtk::Application, tr: &Rc<Translations>, services: &Services, 
         placed: RefCell::default(),
         float: gtk::Fixed::builder().can_target(false).build(),
         drag: RefCell::default(),
+        resize: RefCell::default(),
         entries: RefCell::default(),
         sections: RefCell::default(),
         empty: gtk::Label::builder()
@@ -243,9 +267,30 @@ impl Editor {
     /// 놓은 항목을 고쳐 설정에 적고 다시 그린다
     fn change(self: &Rc<Self>, change: impl FnOnce(&mut Layout)) {
         change(&mut self.layout.borrow_mut());
+        self.commit();
+    }
+
+    fn commit(self: &Rc<Self>) {
         controls::save_layout(&self.layout.borrow());
         self.redraw();
-        self.update_gallery();
+        self.update_room();
+    }
+
+    /// 그 항목을 이 크기로 바꿔도 제어 센터에 다 들어가는지
+    fn fits_as(&self, id: &str, size: Size) -> bool {
+        let mut layout = self.layout.borrow().clone();
+        layout.resize(id, size);
+        controls::fits(&layout, &self.services)
+    }
+
+    /// 지금 크기와, 자리가 있어 바꿀 수 있는 크기들
+    fn choices(&self, control: &Control, size: Size) -> Vec<Size> {
+        control
+            .sizes
+            .iter()
+            .copied()
+            .filter(|choice| *choice == size || self.fits_as(control.id, *choice))
+            .collect()
     }
 
     // 놓은 항목
@@ -279,11 +324,20 @@ impl Editor {
         let placed: Vec<Placed> = shown
             .into_iter()
             .zip(slots)
-            .map(|((control, size), slot)| Placed {
-                control,
-                size,
-                slot,
-                holder: self.holder(control, size),
+            .map(|((control, size), slot)| {
+                let holder = self.holder(control, size);
+                let corner = (control.sizes.len() > 1).then(corner);
+                if let Some(corner) = &corner {
+                    corner.set_cursor_from_name(Some("nwse-resize"));
+                    holder.add_overlay(corner);
+                }
+                Placed {
+                    control,
+                    size,
+                    slot,
+                    holder,
+                    corner,
+                }
             })
             .collect();
         for item in &placed {
@@ -293,7 +347,7 @@ impl Editor {
         self.fill_empty();
     }
 
-    /// 항목 하나. 그림은 누를 수 없고, 왼쪽 위의 − 단추만 눌린다
+    /// 항목 하나. 그림은 누를 수 없고, 왼쪽 위의 − 단추와 오른쪽 아래의 손잡이만 눌린다
     fn holder(self: &Rc<Self>, control: &'static Control, size: Size) -> gtk::Overlay {
         let tile = control_tile::build(control, size, &self.services, &self.tr, || {});
         tile.widget.set_can_target(false);
@@ -339,11 +393,7 @@ impl Editor {
         let id = control.id;
         let (fitting, resizing, removing) = (self.clone(), self.clone(), self.clone());
         Requests {
-            fits: Box::new(move |size| {
-                let mut layout = fitting.layout.borrow().clone();
-                layout.resize(id, size);
-                controls::fits(&layout, &fitting.services)
-            }),
+            fits: Box::new(move |size| fitting.fits_as(id, size)),
             resize: Box::new(move |size| resizing.change(|layout| layout.resize(id, size))),
             remove: Box::new(move || removing.change(|layout| layout.remove(id))),
             edit: None,
@@ -383,17 +433,29 @@ impl Editor {
         }
     }
 
-    // 끌어 옮기기
+    // 끌어 옮기기와 크기 바꾸기
 
     /// 항목을 끌면 그림이 포인터를 따라가고, 지나가는 자리의 항목이 비켜난다. 포인터 모드와 터치 모드가 같다.
-    /// GTK의 끌어 놓기(DND)는 쓰지 않는다: 이 창 밖으로 나갈 일이 없고, 놓기 전에 다른 항목이 움직여야 한다
+    /// GTK의 끌어 놓기(DND)는 쓰지 않는다: 이 창 밖으로 나갈 일이 없고, 놓기 전에 다른 항목이 움직여야 한다.
+    /// 손잡이에서 시작하면 크기를 바꾼다
     fn add_drag(self: &Rc<Self>) {
         let drag = gtk::GestureDrag::new();
+        let weak = Rc::downgrade(self);
+        drag.connect_drag_begin(move |gesture, x, y| {
+            // 손잡이는 누르자마자 잡는다. 손가락을 대고 잠시 있어도 단축 메뉴가 뜨지 않는다
+            if weak.upgrade().is_some_and(|editor| editor.grab(x, y)) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+            }
+        });
         let weak = Rc::downgrade(self);
         drag.connect_drag_update(move |gesture, dx, dy| {
             let (Some(editor), Some((x, y))) = (weak.upgrade(), gesture.start_point()) else {
                 return;
             };
+            if editor.resize.borrow().is_some() {
+                editor.stretch(dx, dy);
+                return;
+            }
             if editor.drag.borrow().is_none() {
                 if dx.hypot(dy) < DRAG_THRESHOLD || !editor.lift(x, y) {
                     return;
@@ -417,19 +479,22 @@ impl Editor {
         self.grid.add_controller(drag);
     }
 
+    /// 한 칸의 너비와 높이. 틈까지 센다
+    fn pitch(&self) -> Option<(f64, f64)> {
+        let placed = self.placed.borrow();
+        let item = placed.first()?;
+        let bounds = item.holder.compute_bounds(&self.grid)?;
+        let (width, height) = item.size.span();
+        let gap = f64::from(self.grid.column_spacing());
+        Some((
+            (f64::from(bounds.width()) + gap) / width as f64,
+            (f64::from(bounds.height()) + gap) / height as f64,
+        ))
+    }
+
     /// 격자의 그 자리에 있는 칸
     fn slot_at(&self, x: f64, y: f64) -> Option<Slot> {
-        let (column, row) = {
-            let placed = self.placed.borrow();
-            let item = placed.first()?;
-            let bounds = item.holder.compute_bounds(&self.grid)?;
-            let (width, height) = item.size.span();
-            let gap = f64::from(self.grid.column_spacing());
-            (
-                (f64::from(bounds.width()) + gap) / width as f64,
-                (f64::from(bounds.height()) + gap) / height as f64,
-            )
-        };
+        let (column, row) = self.pitch()?;
         (x >= 0.0 && y >= 0.0).then(|| Slot {
             column: ((x / column) as usize).min(COLUMNS - 1),
             row: (y / row) as usize,
@@ -518,7 +583,114 @@ impl Editor {
         self.rearrange();
     }
 
-    /// 다시 그리지 않고 자리만 옮긴다 (끄는 동안)
+    /// 누른 자리가 손잡이면 그 항목의 모서리를 잡는다
+    fn grab(&self, x: f64, y: f64) -> bool {
+        let Some(picked) = self.grid.pick(x, y, gtk::PickFlags::DEFAULT) else {
+            return false;
+        };
+        let placed = self.placed.borrow();
+        let Some(item) = placed.iter().find(|item| {
+            item.corner
+                .as_ref()
+                .is_some_and(|corner| corner.upcast_ref::<gtk::Widget>() == &picked)
+        }) else {
+            return false;
+        };
+        let (Some(tile), Some(bounds), Some(board), Some(pitch)) = (
+            item.holder.child(),
+            item.holder.compute_bounds(&self.float),
+            self.grid.compute_bounds(&self.float),
+            self.pitch(),
+        ) else {
+            return false;
+        };
+        let (id, size) = (item.control.id, item.size);
+        let room = self
+            .grid
+            .compute_point(&self.float, &gtk::graphene::Point::new(x as f32, y as f32))
+            .map_or(pitch.0, |start| {
+                f64::from(self.float.width()) - f64::from(start.x())
+            });
+        let clip = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["cc-stretch"])
+            .build();
+        let ghost = gtk::Overlay::builder().child(&clip).build();
+        let sizes = self.choices(item.control, size);
+        let corner = corner();
+        show_room(&corner, &sizes);
+        ghost.add_overlay(&corner);
+        self.float
+            .put(&ghost, f64::from(bounds.x()), f64::from(bounds.y()));
+        // 놓일 자리만 옅게 남긴다
+        tile.set_visible(false);
+        item.holder.add_css_class("resizing");
+        let resize = Resize {
+            id,
+            from: size,
+            size,
+            sizes,
+            bounds,
+            right: f64::from(board.x() + board.width()),
+            pitch,
+            reach: (pitch.0 / room.max(1.0)).max(1.0),
+            ghost,
+            clip,
+        };
+        self.show_in(&resize.clip, item.control, size);
+        self.resize.replace(Some(resize));
+        self.stretch(0.0, 0.0);
+        true
+    }
+
+    /// 크기를 바꾸는 동안의 그림에 그 크기의 항목을 넣는다. 그림이 항목보다 작으면 항목의 오른쪽과 아래가 잘린다
+    fn show_in(&self, clip: &gtk::ScrolledWindow, control: &'static Control, size: Size) {
+        let tile = control_tile::build(control, size, &self.services, &self.tr, || {});
+        clip.set_child(Some(&tile.widget));
+    }
+
+    /// 잡은 모서리를 처음 자리에서 그만큼 옮긴다. 그림은 포인터를 따라 늘고 줄고, 가장 가까운 크기의 자리를 비운다
+    fn stretch(&self, dx: f64, dy: f64) {
+        let mut resize = self.resize.borrow_mut();
+        let Some(resize) = resize.as_mut() else {
+            return;
+        };
+        let dx = if dx > 0.0 { dx * resize.reach } else { dx };
+        let (column, row) = resize.pitch;
+        let size = control_layout::dragged(resize.from, &resize.sizes, dx / column, dy / row);
+        if size != resize.size {
+            resize.size = size;
+            if let Some(control) = controls::find(resize.id) {
+                self.show_in(&resize.clip, control, size);
+            }
+            self.layout.borrow_mut().resize(resize.id, size);
+            self.rearrange();
+        }
+
+        // 고를 수 있는 가장 작은 크기와 가장 큰 크기 사이에서만 늘고 준다
+        let gap = f64::from(self.grid.column_spacing());
+        let spans = || resize.sizes.iter().map(|size| size.span());
+        let limit = |cells: Option<usize>, pitch: f64| cells.unwrap_or(1) as f64 * pitch - gap;
+        let width = (f64::from(resize.bounds.width()) + dx).clamp(
+            limit(spans().map(|span| span.0).min(), column),
+            limit(spans().map(|span| span.0).max(), column),
+        );
+        let height = (f64::from(resize.bounds.height()) + dy).clamp(
+            limit(spans().map(|span| span.1).min(), row),
+            limit(spans().map(|span| span.1).max(), row),
+        );
+        resize
+            .ghost
+            .set_size_request(width.round() as i32, height.round() as i32);
+        // 오른쪽에 자리가 없으면 왼쪽으로 늘어난다
+        let left = f64::from(resize.bounds.x()).min(resize.right - width);
+        self.float
+            .move_(&resize.ghost, left, f64::from(resize.bounds.y()));
+    }
+
+    /// 다시 그리지 않고 자리와 차지하는 칸만 바꾼다 (끄는 동안)
     fn rearrange(&self) {
         let mut shown = controls::shown(&self.layout.borrow(), &self.services);
         let slots = place(&shown);
@@ -531,6 +703,7 @@ impl Editor {
                 continue;
             };
             item.slot = slots[index];
+            item.size = shown[index].1;
             if let Some(child) = self
                 .grid
                 .layout_manager()
@@ -539,6 +712,9 @@ impl Editor {
             {
                 child.set_column(item.slot.column as i32);
                 child.set_row(item.slot.row as i32);
+                let (width, height) = item.size.span();
+                child.set_column_span(width as i32);
+                child.set_row_span(height as i32);
             }
         }
         // 놓은 차례로 둔다
@@ -552,8 +728,19 @@ impl Editor {
         self.fill_empty();
     }
 
-    /// 놓는다. 비켜난 자리가 그대로 새 자리다
+    /// 놓는다. 비켜난 자리가 그대로 새 자리고, 고른 크기가 새 크기다
     fn drop(self: &Rc<Self>) {
+        if let Some(resize) = self.resize.take() {
+            // 손잡이가 사라지므로 처리기가 끝난 뒤에 다시 그린다
+            let weak = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(editor) = weak.upgrade() {
+                    editor.float.remove(&resize.ghost);
+                    editor.commit();
+                }
+            });
+            return;
+        }
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -562,6 +749,7 @@ impl Editor {
             item.holder.remove_css_class("lifted");
         }
         controls::save_layout(&self.layout.borrow());
+        self.update_room();
     }
 
     // 갤러리
@@ -673,7 +861,11 @@ impl Editor {
             .build();
         main.append(&scroller);
         main.append(&footer);
-        let gallery = gtk::Box::builder().css_classes(["cc-gallery"]).build();
+        // 목록 끝을 넘겨 끌 때 GTK가 그리는 빛도 둥근 모서리에서 잘리게 한다
+        let gallery = gtk::Box::builder()
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["cc-gallery"])
+            .build();
         gallery.append(&sidebar);
         gallery.append(&main);
         gallery.upcast()
@@ -764,14 +956,19 @@ impl Editor {
         }
     }
 
-    /// 놓은 항목과, 더하면 자리가 모자란 항목은 누를 수 없다
-    fn update_gallery(&self) {
+    /// 자리가 모자라 할 수 없는 일을 흐리게 둔다: 갤러리에서 더하기(이미 놓은 항목도), 손잡이로 크기 바꾸기
+    fn update_room(&self) {
         let layout = self.layout.borrow();
         for entry in self.entries.borrow().iter() {
             let mut added = layout.clone();
             added.add(entry.control.id, entry.control.sizes[0]);
             let open = added != *layout && controls::fits(&added, &self.services);
             entry.button.set_sensitive(open);
+        }
+        for item in self.placed.borrow().iter() {
+            if let Some(corner) = &item.corner {
+                show_room(corner, &self.choices(item.control, item.size));
+            }
         }
     }
 
@@ -794,7 +991,26 @@ impl Editor {
             found |= shown;
         }
         self.empty.set_visible(!found);
-        self.update_gallery();
+        self.update_room();
+    }
+}
+
+/// 항목의 오른쪽 아래 모서리를 따라가는 크기 조절 손잡이
+fn corner() -> gtk::Image {
+    gtk::Image::builder()
+        .icon_name("org.buntos.ResizeCorner-symbolic")
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .css_classes(["cc-corner"])
+        .build()
+}
+
+/// 바꿀 크기가 없으면 손잡이를 흐리게 둔다
+fn show_room(corner: &gtk::Image, sizes: &[Size]) {
+    if sizes.len() > 1 {
+        corner.remove_css_class("full");
+    } else {
+        corner.add_css_class("full");
     }
 }
 

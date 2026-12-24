@@ -73,6 +73,8 @@ mod notification_policy;
 mod input_mode;
 // 화면 키보드 창 (터치 모드에서 글 칸을 누르면 뜬다)
 mod osk;
+// 하루 한 번 업데이트 확인과 알림
+mod updates;
 
 use std::rc::Rc;
 
@@ -144,6 +146,8 @@ fn main() -> glib::ExitCode {
         };
         // 배터리가 20, 10, 5 %로 내려가면 알린다
         crate::power::watch_low_battery(&services.power, &tr);
+        // 새 업데이트가 있으면 알린다
+        updates::start(&tr);
         let input_sources = InputSources::start();
         // 화면 키보드는 메뉴 막대의 입력 소스를 따른다. 컴포지터가 셸로 띄우지 않았으면 없다
         let keyboard = osk::Osk::start(app, &input_sources);

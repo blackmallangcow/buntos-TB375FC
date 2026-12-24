@@ -3,8 +3,8 @@
 SPDX-FileCopyrightText: 2026 buntOS contributors
 SPDX-License-Identifier: GPL-3.0-or-later
 
-bunt-shell 설정. 시스템 설정의 "메뉴 막대", "데스크탑 및 Dock", "모든 앱", "키보드", "배터리", "알림", "사운드"
-페이지가 바꾸고 셸이 바로 따른다. 제어 센터의 항목(control-center-layout)은 셸의 제어 항목 편집이 바꾼다.
+bunt-shell 설정. 시스템 설정의 "메뉴 막대", "데스크탑 및 Dock", "모든 앱", "키보드", "배터리", "알림", "사운드",
+"소프트웨어 업데이트" 페이지가 바꾸고 셸이 바로 따른다. 제어 센터의 항목(control-center-layout)은 셸의 제어 항목 편집이 바꾼다.
 배경화면은 공용 키(org.gnome.desktop.background picture-uri),
 방해 금지는 org.gnome.desktop.notifications show-banners를 쓴다.
 -->
@@ -173,6 +173,15 @@ bunt-shell 설정. 시스템 설정의 "메뉴 막대", "데스크탑 및 Dock",
       <default>'when-unlocked'</default>
       <summary>알림의 미리 보기 보기 (항상, 잠금 해제 시, 안 함)</summary>
       <description>never면 알림 카드에 제목과 본문 대신 "알림"만 보인다. when-unlocked는 잠금 화면에서만 숨긴다</description>
+    </key>
+    <key name="check-for-updates" type="b">
+      <default>true</default>
+      <summary>하루에 한 번 업데이트를 확인하고 알리기</summary>
+    </key>
+    <key name="notified-updates" type="s">
+      <default>''</default>
+      <summary>마지막으로 알린 업데이트의 지문</summary>
+      <description>같은 업데이트를 두 번 알리지 않게 셸이 적는다</description>
     </key>
   </schema>
   <!-- 앱마다의 알림 설정 가운데 GNOME 스키마(org.gnome.desktop.notifications.application)에 없는 것. 경로는

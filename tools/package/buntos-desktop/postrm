@@ -2,8 +2,17 @@
 # SPDX-FileCopyrightText: 2026 buntOS contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# buntos-desktop postrm: 지운 유닛을 systemd가 잊게 한다
+# buntos-desktop postrm: 지운 유닛을 systemd가 잊게 한다. 깔다 멈추면 preinst가 비켜 둔 apt-guard 설정을 되돌린다
 set -e
+
+conf=${DPKG_ROOT:-}/etc/buntos/apt-guard.conf
+case "$1" in
+abort-install | abort-upgrade)
+	if [ -e "$conf.dpkg-bak" ] && [ ! -e "$conf" ]; then
+		mv "$conf.dpkg-bak" "$conf"
+	fi
+	;;
+esac
 
 if [ "$1" = remove ] && [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
 	systemctl daemon-reload || true

@@ -14,7 +14,7 @@ use gtk4::{self as gtk, gio, prelude::*};
 use crate::{
     bluetooth::Bluetooth,
     control_editor::{self, Place},
-    control_layout::{self, Layout, Size},
+    control_layout::{self, Cell, Layout, Size},
     control_tile::{self, Requests, Tile},
     controls::{self, Control},
     extras::{self, Menu},
@@ -84,6 +84,9 @@ struct Center {
 impl Center {
     fn fill(self: &Rc<Self>) {
         let grid = control_tile::grid();
+        // 항목이 왼쪽 칸에만 있어도 네 칸 너비를 지킨다. 칸이 모자라면 항목이 남는 너비로 늘어난다
+        let row = gtk::Box::builder().can_target(false).build();
+        control_tile::attach(&grid, &row, Cell { column: 0, row: 0 }, Size::Wide);
         let shown = controls::shown(&controls::load_layout(), &self.services);
         let sizes: Vec<Size> = shown.iter().map(|(_, size)| *size).collect();
         let (cells, _) = control_layout::place(&sizes);

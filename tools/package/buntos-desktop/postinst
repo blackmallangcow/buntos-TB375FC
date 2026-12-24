@@ -9,6 +9,10 @@
 # (DPKG_ROOT, 시험)는 이 컴퓨터의 systemd를 건드리지 않는다
 set -e
 
+# 새 설정 파일이 들어갔으니 preinst가 비켜 둔 옛 판을 지운다
+if [ "$1" = configure ]; then
+	rm -f "${DPKG_ROOT:-}/etc/buntos/apt-guard.conf.dpkg-bak"
+fi
 if [ "$1" = configure ] && [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
 	systemctl daemon-reload || true
 	systemd-tmpfiles --create bunt-greeter.conf || true

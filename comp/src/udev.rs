@@ -562,10 +562,15 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
         .ok()
         .filter(|value| !value.is_empty());
     let client_env = rendering.client_env(inherited.as_deref());
-    match (&inherited, rendering.gpu_clients) {
+    match (&inherited, client_env.first()) {
         (Some(value), _) => tracing::info!("apps: {GSK_RENDERER}={value} from the session"),
-        (None, true) => tracing::info!("apps: GTK picks its GPU renderer"),
-        (None, false) => tracing::info!("apps: drawn with the CPU ({GSK_RENDERER}=cairo)"),
+        (None, None) => tracing::info!("apps: GTK picks its GPU renderer"),
+        (None, Some((_, value))) if rendering.gpu_clients => {
+            tracing::info!("apps: drawn with the GPU ({GSK_RENDERER}={value})");
+        }
+        (None, Some((_, value))) => {
+            tracing::info!("apps: drawn with the CPU ({GSK_RENDERER}={value})");
+        }
     }
     let background_effects =
         BackgroundEffectState::new::<BuntState>(&display.handle(), config.effects.blur);

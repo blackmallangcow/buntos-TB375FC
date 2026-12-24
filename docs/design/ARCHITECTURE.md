@@ -1,4 +1,4 @@
-# buntOS 설계안 v0.8.40
+# buntOS 설계안 v0.8.44
 
 - 상태: 초안 (Draft)
 - 작성일: 2026-10-27
@@ -21,6 +21,10 @@
   - v0.8.38 (2026-12-12): 7장 기본 로케일: 이미지에 `en_US`·`ko_KR`·`zh_CN`(UTF-8)이 있고 처음 켜기에서 고른다. 정하지 않은 시스템(C)과 언어를 고른 적 없는 계정은 영어로 뜬다(전에는 한국어)
   - v0.8.39 (2026-12-23): 중국어(간체) 병음 입력. 5.1·5.2절에 입력기의 후보를 화면 키보드로 넘기는 길(`bunt_ime_v1`, `bunt_osk_v1` 판 2, fcitx5 부품 `ime/`)을, 7장에 기본 입력기 fcitx5-pinyin과 클라우드 병음을 넣지 않는 것을, 9.2절에 e2e 4·11번의 병음을, 10장에 `ime/`를 적었다
   - v0.8.40 (2026-12-23): 11장에 시스템 설정에서 더한 입력 소스가 메뉴 막대와 화면 키보드에 나오지 않던 것을, 9.2절의 e2e 4·11번에 그 확인을 적었다
+  - v0.8.41 (2026-12-23): 5.5.2절에 소프트웨어 업데이트(받기와 설치, 되돌리기, 하루 한 번 확인, 보드마다 다른 것)를, 8.2절에 Mali에서 앱을 GL로 그리게 하는 것을 컴포지터가 정하는 것을, 10장에 `packagekit/`와 `bsp/README.md`를 적었다
+  - v0.8.42 (2026-12-23): 8.1절의 OOM에 사용자 서비스와 앱을 같은 차례에 두는 것을, 11장에 메모리가 모자라 세션 버스가 죽은 뒤 입력 소스 전환이 되지 않던 것을 적었다: 컴포지터가 세션 버스에 다시 붙는다
+  - v0.8.43 (2026-12-23): 6.3절과 11장에 메모리가 모자라 세션 버스가 죽은 뒤 에이전트가 화면이 잠긴 것으로 보고 모두 거절하던 것을 적었다: 데몬이 세션 버스와 접근성 버스에 다시 붙는다
+  - v0.8.44 (2026-12-24): 5.5.1·5.5.2절과 10장에 이미지에만 있어 이미 깐 기기에 가지 않던 apt 보호의 공통 설정, 세션 스크립트, 보드마다 다른 사실을 꾸러미 `buntos-desktop`에 넣은 것을 적었다. 보드 파일은 `/usr/lib/buntos/boards/<보드>.conf`가 되고 켜져 있는 커널의 보드 이름으로 고른다
   - v0.8.35 (2026-12-09): 화면 회전을 더했다. 컴포지터 API `SetOutputRotation`(모니터를 시계 방향으로 돌린 각도 0·90·180·270)과 `GetOutputs`의 `rotation`, 화면마다 기억하는 설정(`rotation`), 시스템 설정의 「회전」과 15초 「유지」 확인이다. 덮개를 닫은 채 세션이 뜰 때 입력 장치가 다 붙기 전에 잠그지 않는다(`comp/src/lid.rs`의 SETTLE)
   - v0.8.34 (2026-12-09): 컴포지터가 화면 장치를 여럿 다룬다(`comp/src/udev.rs`). 그리는 GPU는 하나이고, USB 화면 장치(DisplayLink의 EVDI 등)처럼 그리지 못하는 장치에는 주 GPU가 그린 선형 버퍼를 dmabuf로 넘긴다. 출력은 장치와 CRTC로 찾는다(CRTC 번호는 장치마다 따로다). USB 화면 장치는 주 장치로 고르지 않는다
   - v0.8.33 (2026-12-08): 11장에 메뉴를 연 채 화면이 붙거나 빠지면 셸이 눌리지 않던 것을 적었다: gtk4-layer-shell이 레이어 창을 다시 띄울 때 GTK가 메뉴를 창보다 먼저 띄우다 실패하며 입력 잡기를 남겼다. 셸이 그 직전에 메뉴를 닫는다(`shell/src/popups.rs`)
@@ -471,7 +475,7 @@ macOS 26의 화면 잠금(⌃⌘Q), 로그아웃(⇧⌘Q), 응용 프로그램 �
 | `Dpkg::Options` | `--force-confold` | 고친 설정 파일을 묻는 창에서 멈추는 것. 꾸러미의 새 판은 `.dpkg-dist`로 남는다 |
 | 훅 `DPkg::Pre-Invoke`, `DPkg::Post-Invoke` (`/etc/apt/apt.conf.d/70-buntos-guard`) | apt가 dpkg를 부르기 전에 우리 파일의 해시를 재고, 끝나면 해시, 라이브러리, 서비스 켜짐 상태, 다시 시작하지 않은 서비스를 비교해 알린다. 기록은 `/var/log/buntos-apt-guard.log`다. 패키지 매니저와 앱 스토어도 libapt를 쓰므로 함께 걸린다 | 그래도 일이 난 것을 모르고 지나가는 것 |
 
-- **공통과 보드.** 도구와 위 표는 모든 이미지에 공통이고 설정은 `/etc/buntos/apt-guard.conf`에 있다. 보드는 `/etc/buntos/apt-guard.conf.d/*.conf`에 `GUARD_HOLD+=(...)`처럼 더한다(`bsp/<보드>/mkosi.extra`). 직접 빌드한 커널과 Mesa를 쓰는 태블릿 포크는 그것과 GPU 펌웨어의 고정, Debian 커널과 부트로더 차단(`preferences.d`)을 보드 쪽에 둔다.
+- **공통과 보드.** 도구와 위 표는 모든 이미지에 공통이고 설정은 `/etc/buntos/apt-guard.conf`(저장소의 `image/apt-guard.conf`)에 있다. 설정은 2026-12-24부터 꾸러미 `buntos-desktop`의 설정 파일이라 업데이트로 간다. 그 전 이미지의 기기에는 dpkg가 모르는 옛 판이 남아 있어, 꾸러미의 preinst가 이미지가 낸 그대로인 것(해시로 가린다)을 비켜 두고 새 판을 넣는다. 기기에서 고친 것은 남기고 새 판을 `.dpkg-dist`로 둔다. 도구 `apt-guard`는 아직 이미지에만 있으므로 설정은 옛 도구도 읽을 수 있어야 한다. 보드는 `/etc/buntos/apt-guard.conf.d/*.conf`에 `GUARD_HOLD+=(...)`처럼 더한다(`bsp/<보드>/mkosi.extra`). 직접 빌드한 커널과 Mesa를 쓰는 태블릿 포크는 그것과 GPU 펌웨어의 고정, Debian 커널과 부트로더 차단(`preferences.d`)을 보드 쪽에 둔다.
 - **꾸러미가 가진 폴더와 rollback 훅(2026-12-11).** 보드는 `GUARD_MANAGED`(`꾸러미 글롭=폴더 글롭`)로 지켜 보는 경로 안의 꾸러미 폴더를 해시 비교에서 빼고(TB375FC의 커널 꾸러미 모듈 폴더), `GUARD_ROLLBACK_HOOK`으로 `rollback`이 루트를 돌리기 전에 부트 쪽을 그 스냅숏에 맞춘다(TB375FC는 루트 밖의 `boot_b`, `buntos-bootimg fit-root`). 훅이 실패하면 아무것도 바꾸지 않는다. 시험은 `tests/unit/apt-guard-test.sh`(루트 권한, 루프 장치의 btrfs).
 - **자체 컴포넌트 꾸러미가 가진 파일(2026-12-11).** 공통 설정의 `GUARD_OWNED`(꾸러미 글롭)에 든 꾸러미가 가진 파일은 지켜 보는 경로 안에 있어도 해시를 재지 않는다. 우리 저장소의 새 판을 apt가 올리는 것은 알릴 일이 아니다. apt 앞뒤 어느 쪽에서든 꾸러미 것이던 파일은 양쪽에서 빼므로, 꾸러미 이전 이미지에 처음 깔아 손으로 덮은 파일을 넘겨받을 때도 알리지 않는다. 꾸러미에 들지 않는 파일(이미지에만 덮는 `/etc/greetd/config.toml`, `/etc/xdg/foot/foot.ini`, 손으로 덮은 파일)은 그대로 지켜 본다.
 - **/home이 따로 붙은 루트의 rollback(2026-12-12).** /home이 루트 밖에서 붙었으면(TB375FC의 맨 위 서브볼륨 `@home`, `bsp/lenovo-tb375fc/README.md`의 "/home 분리" 절) `rollback`은 사용자 파일을 그대로 두고, 계정 파일(passwd, shadow, group, gshadow, 있으면 subuid·subgid)도 지금 것을 되돌린 루트로 옮긴다(`/usr/lib/buntos/accounts.sh`). 넷이 모두 멀쩡할 때만(줄마다 필드 수, root 줄) 한꺼번에 옮기고, 아니면 그날 것을 두고 그렇게 알린다. 스냅숏 뒤에 바꾼 암호나 만든 계정이 사라지지 않게 하려는 것이다. /home이 루트 안이면 전처럼 /home도 그날로 돌아간다고 알린다. 시험은 `tests/unit/accounts-test.sh`와 `tests/unit/apt-guard-test.sh`.
@@ -483,6 +487,28 @@ macOS 26의 화면 잠금(⌃⌘Q), 로그아웃(⇧⌘Q), 응용 프로그램 �
 /usr/libexec/buntos/apt-guard refresh   # 바이너리를 바꾼 뒤 buntos-runtime의 의존성을 다시 계산한다
 /usr/libexec/buntos/apt-guard install   # 고정이 풀렸을 때(dpkg -i로 고정한 꾸러미를 넣었다) 다시 건다
 ```
+
+#### 5.5.2 소프트웨어 업데이트
+
+시스템 설정 › 소프트웨어 업데이트가 받기, 설치, 되돌리기를 잇는다. 화면은 [디자인 스펙](DESIGN-SPEC.md) 9장, 코드는 `settings/src/pages/update.rs`(화면), `settings/src/updates.rs`(되돌릴 시점), `packagekit/`(PackageKit 연결. 패키지 매니저와 셸도 쓴다)다.
+
+| 일 | 누가 | 권한 |
+|---|---|---|
+| 목록 받기, 새것 찾기 | PackageKit `RefreshCache`, `GetUpdates` | 없음 |
+| 앱과 시스템 부품, buntOS 올리기 | PackageKit `UpdatePackages`. 미리 해 보아(`SIMULATE`) 지워질 것을 먼저 보인다 | 없음(PackageKit의 기본 정책 `system-update`. 자리에 앉은 사용자) |
+| 새 커널 | 켜져 있는 커널과 보드 이름이 같고 빌드 번호가 큰 `buntos-<보드>-kernel-<빌드>`를 `InstallPackages`로 깐다. 굽는 것은 꾸러미가 한다 | 관리자 인증 |
+| 되돌릴 시점 읽기 | `update-control status`(pkexec, `/usr/libexec/buntos/`) | 없음(자리에 앉은 사용자) |
+| 되돌리기 | `update-control rollback <스냅숏>`은 `apt-guard rollback`을, `previous-kernel <빌드>`는 보드의 `buntos-bootimg install`을 부른다. dpkg 잠금을 쥐고 하므로 설치와 겹치지 않는다 | 관리자 인증 |
+
+- **커널을 먼저, 나머지를 다음에 깐다.** 관리자 인증은 커널에만 있어 그래야 처음에 바로 묻는다. 둘 다 스냅숏 하나(apt-guard는 10분 안의 것을 다시 쓴다)로 되돌아간다. 커널이 실패하면 나머지도 하지 않는다.
+- **설치는 창과 상관없이 끝까지 간다.** PackageKit이 하는 일이라 창을 닫아도 되고, 다시 열면 도는 트랜잭션에 붙어 이어서 보인다. 설치 앞에 배터리(20%)와 저장 공간을 보고, 도는 동안 잠들지 않게 한다. 미리 해 보아 buntOS 꾸러미가 지워지는 때에는 하지 않는다.
+- **시점마다 그 뒤에 바뀐 것을 적는다.** 스냅숏 이름의 시각과 apt의 기록(`/var/log/apt/history.log`)을 맞대 "mpv 설치 전"처럼 보인다. 그 시점에 맞는 커널이 없으면 고르지 못한다.
+- **다시 시작할 까닭**은 도우미가 `/proc/*/maps`에서 찾는다. 시스템 서비스나 세션의 뼈대가 지워진 옛 파일을 물고 있을 때만이고, 닫았다 열면 되는 앱은 세지 않는다.
+- **하루에 한 번 셸이 확인한다**(`shell/src/updates.rs`). 목록은 PackageKit이 적어 둔 시각이 하루를 넘겼을 때만, 요금을 내는 연결이 아닐 때 받는다. 같은 업데이트는 한 번만 알린다. 혼자 설치하지는 않는다.
+- **기기마다 다른 것은 보드 폴더에 둔다**([bsp/README.md](../../bsp/README.md)). 스냅숏이 없는 루트에서는 되돌리기를, `buntos-bootimg`가 없는 보드에서는 커널을, 복구 메뉴의 키(`bsp/<보드>/board/<보드 이름>.conf`)를 적지 않은 보드에서는 그 안내를 보이지 않는다. 데스크톱 이미지의 Debian 커널은 다른 부품과 함께 올라간다.
+- **보드의 사실도 업데이트로 간다(2026-12-24).** 꾸러미 `buntos-desktop`은 아키텍처마다 하나라 모든 보드의 파일을 `/usr/lib/buntos/boards/`에 함께 담고, 도우미가 켜져 있는 커널의 보드 이름으로 자기 것만 읽는다. 커널 이름에 보드가 없으면(Debian 커널) 아무것도 읽지 않는다.
+- **하지 않는 것**: 이미지에만 있는 파일(`image/mkosi.extra`와 보드의 `mkosi.extra`)은 꾸러미가 아니라 이 길로 오지 않는다.
+- 시험은 `tests/unit/update-control-test.sh`(루트 권한, 루프 장치의 btrfs와 진짜 apt-guard·buntos-bootimg)와 각 크레이트의 단위 시험이다.
 
 ### 5.6 클립보드
 
@@ -599,7 +625,7 @@ v0 구현 (2026-10-29, 2단계 동작 경로):
 - 사람만 답하는 셸 창(관리자 인증 창 `bunt-polkit-agent`, Wi-Fi 암호 창 `bunt-secret-agent`, Bluetooth 페어링 창 `bunt-pairing-agent`. 6.5절)이 떠 있는 동안 컴포지터는 에이전트의 창 활성화, 키, 글, 포인터를 모두 거절한다.
   - 에이전트가 대신 답하거나, 사람이 칠 암호를 다른 창으로 돌리지 못하게 하기 위해서다.
   - 데몬도 이 창을 앱 목록과 스냅샷에서 빼고, 그 안의 요소를 동작 대상으로 받지 않는다. 셸은 레이어 창의 제목(접근성 이름)을 레이어 이름으로 둔다.
-- 화면이 잠긴 동안(5.4절) 컴포지터는 에이전트 전용 메서드(창 목록과 창 그림 포함)를 모두 거절한다. 데몬도 요청을 처리하기 전과 뒤에 컴포지터의 `GetLocked`를 보고, 잠겼으면 스냅샷과 모든 동작을 SCREEN_LOCKED(-32003)로 거절한다. 처리하는 사이에 잠겼으면 읽은 것(트리, diff, 스크린샷)을 돌려주지 않는다. 세션 버스에 붙지 못하거나, 컴포지터가 버스에 없거나, 답이 늦는 것처럼 잠긴 상태를 알 수 없으면 잠긴 것으로 본다(앱의 트리는 접근성 버스로 읽히고, 컴포지터의 D-Bus만 멈추고 화면은 잠겨 있을 수 있다). `GetLocked`를 모르는 옛 컴포지터(화면 잠금이 없다)만 잠기지 않은 것으로 본다. 잠금 화면(창 제목 `bunt-lock`)은 앱 목록과 스냅샷에서 빠지고 동작 대상도 되지 않는다.
+- 화면이 잠긴 동안(5.4절) 컴포지터는 에이전트 전용 메서드(창 목록과 창 그림 포함)를 모두 거절한다. 데몬도 요청을 처리하기 전과 뒤에 컴포지터의 `GetLocked`를 보고, 잠겼으면 스냅샷과 모든 동작을 SCREEN_LOCKED(-32003)로 거절한다. 처리하는 사이에 잠겼으면 읽은 것(트리, diff, 스크린샷)을 돌려주지 않는다. 세션 버스에 붙지 못하거나, 컴포지터가 버스에 없거나, 답이 늦는 것처럼 잠긴 상태를 알 수 없으면 잠긴 것으로 본다(앱의 트리는 접근성 버스로 읽히고, 컴포지터의 D-Bus만 멈추고 화면은 잠겨 있을 수 있다). 세션 버스가 끊겼으면 다음 요청에서 다시 붙고, 컴포지터가 버스에 돌아오기를 3초까지 기다린 뒤에 본다. `GetLocked`를 모르는 옛 컴포지터(화면 잠금이 없다)만 잠기지 않은 것으로 본다. 잠금 화면(창 제목 `bunt-lock`)은 앱 목록과 스냅샷에서 빠지고 동작 대상도 되지 않는다.
 - 글 치기(`TypeText`):
   - 포커스를 가진 앱이 글 입력(text-input-v3)을 켜 두었으면 입력기가 확정하듯 글을 통째로 넣는다. Wayland 메시지는 4KB를 넘지 못하므로 2KB씩 나눠 확정한다.
   - 한글·이모지도 되고, 입력기가 한글 모드여도 글이 바뀌지 않는다. 키로 치면 한글 모드에서 "hello world"가 "되ㅣㅐ재"로 바뀌었다.
@@ -674,7 +700,7 @@ v0 구현 (2026-11-17, 사람과 AI가 함께 쓰기):
   - 6.4절의 동작 규칙(포커스 없는 글 넣기, 대상 확인 입력, ref 없는 키의 규칙, 답의 첫 줄, 새 오류)을 따른다.
   - 동작을 시작할 때 `ReportAgentActivity`를, 접근성 동작의 대상에 `ShowAgentTarget`을 보낸다.
   - 멈춘 동안에는 접근성 동작도 PAUSED로 거절한다.
-  - ref는 앱의 프로세스에 묶여, 앱이 끝나거나 다시 뜨면 TARGET_GONE이다.
+  - ref는 앱의 프로세스에 묶여, 앱이 끝나거나 다시 뜨면 TARGET_GONE이다. 접근성 버스가 다시 뜨면 버스 이름을 처음부터 다시 나눠 주므로 옛 ref를 모두 버리고(모르는 ref라고 답한다) 번호는 이어서 매긴다.
 - **셸 (`shell/src/agent_control.rs`):** 메뉴 막대의 AI 표시와 사람만 답하는 AI 제어 창(6.5절, [디자인 스펙](DESIGN-SPEC.md) 5.2절과 8장).
 - **태블릿 이슈 #1(TB375FC에서 11-05~11-16 관찰) 고침:**
   - P0: Value를 `Properties.GetAll` 대신 속성마다 `Get`으로 읽는다. at-spi2-core 2.62의 `impl_prop_GetAll`(droute.c)은 getter가 실패해도 항목을 닫아, Firefox가 값을 모르는 막대(NaN)에서 libdbus abort로 끝났다. 시험 VM에서 옛 데몬으로 재현했고, 새 데몬은 GetAll 0번에 Firefox가 끝나지 않았다. 다른 접근성 클라이언트를 위한 at-spi2-core 업스트림 고침은 따로다.
@@ -945,7 +971,7 @@ v0 구현 (2026-10-29, 접근 정책):
 |---|---|
 | 스왑 | 디스크의 스왑 파일 `/swap/swapfile`. 처음 켤 때 `buntos-swapfile.service`(`/usr/libexec/buntos/swapfile`)가 RAM의 절반을 GiB로 반올림한 크기(2~8 GiB, `/etc/buntos/swap.conf`의 `SIZE_GIB`로 바꾸고 0이면 없다)로 만들고 `swap-swapfile.swap`이 켠다. 남는 공간이 크기 + 4 GiB보다 적으면 만들지 않는다. 루트가 btrfs면 `/swap`은 따로 된 서브볼륨이라 루트의 스냅숏(5.5.1절)에 들어가지 않고, 켜진 스왑 파일이 스냅숏을 막지 않는다. 스왑이 없으면 앱의 익명 메모리와 GPU 버퍼를 내보낼 곳이 없어, 메모리가 모자랄 때 커널이 프로그램 파일만 버렸다가 다시 읽기를 되풀이한다(11장, TB375FC 2026-11-22) |
 | 메모리 압축 | zram(zstd) 스왑. 크기는 RAM 대비 비율로 설정(TOML). 커널이 갖추면 디스크 스왑보다 앞에 둔다(TB375FC 커널에는 아직 없다) |
-| OOM | systemd-oomd + PSI(메모리 압력) 기반. 커널 OOM killer 이전에 우선순위 낮은 slice부터 정리. TB375FC 커널에는 아직 PSI가 없어 커널 OOM killer만 있다 |
+| OOM | systemd-oomd + PSI(메모리 압력) 기반. 커널 OOM killer 이전에 우선순위 낮은 slice부터 정리. TB375FC 커널에는 아직 PSI가 없어 커널 OOM killer만 있다. 커널이 메모리를 가장 많이 쓰는 것부터 끝내도록 사용자의 systemd와 그 서비스(세션 버스, 소리 서버, D-Bus로 뜬 앱)의 `oom_score_adj`를 앱과 같은 0으로 둔다(`user@.service.d/10-buntos-oom.conf`, `user.conf.d/10-buntos-oom.conf`). systemd의 기본값(100, 200)이면 몇 MB를 쓰는 세션 버스가 1 GB를 쓰는 앱보다 먼저 끝난다 |
 | cgroup v2 slice | `interactive.slice`(포그라운드 앱, 최우선) / `agent.slice`(MemoryHigh 상한) / `hosting.slice`(사용자 서버) / `background.slice` |
 | CPU (big.LITTLE) | EAS 스케줄러 + uclamp: 포그라운드 앱과 컴포지터 렌더 스레드는 `cpu.uclamp.min` 상향, 백그라운드는 하향 |
 | 저장장치 | btrfs 압축(zstd), noatime, 스냅샷 보존 개수 상한 |
@@ -958,7 +984,8 @@ v0 구현 (2026-10-29, 접근 정책):
 - dmabuf 제로카피 경로 우선: 컴포지터가 GPU로 그리면 linux-dmabuf v5를 연다. 기본 피드백은 컴포지터가 그리는 GPU의 렌더 노드(EGL이 알리는 장치. 화면 장치와 GPU가 다른 SoC에서는 Mesa kmsro가 짝지은 GPU, 예: mediatek-drm과 Panthor)와 렌더러가 텍스처로 읽는 형식이다. 앱 버퍼는 만들 때 렌더러로 가져와 보고, 가져온 텍스처를 그릴 때 다시 쓴다(복사 없음)
 - 앱의 그리기 방식은 컴포지터가 자기 GL 렌더러를 보고 정한다(`comp/src/gpu.rs`). 렌더러는 화면 GPU에 EGL을 만들어 봐야 알기 때문이다
   - CPU 렌더러(llvmpipe, softpipe, SwiftShader): 띄우는 프로그램과 D-Bus 활성화·systemd 사용자 환경(prepare의 `dbus-update-activation-environment --systemd`)에 `GSK_RENDERER=cairo`를 주고 linux-dmabuf를 열지 않는다. GTK의 GL·Vulkan은 소프트웨어 래스터라이저에서 메모리를 몇 배 쓴다(시스템 설정이 GL로 475MB, cairo로 102~164MB, [개발 환경](../dev/environment.md) 7장)
-  - GPU: GTK가 Vulkan이나 GL을 골라 dmabuf로 보낸다. linux-dmabuf를 열지 못하면(렌더 노드나 렌더러가 읽는 형식이 없다) CPU 렌더러처럼 다룬다
+  - Arm Mali(Mesa Panfrost): 띄우는 프로그램에 `GSK_RENDERER=gl`을 준다. 그냥 두면 GTK가 PanVK(Vulkan)를 고른다. 2026-12-23까지는 보드 프로필이 이미지의 세션 스크립트에 넣었는데, 꾸러미 업데이트가 그 줄을 지웠다
+  - 그 밖의 GPU: GTK가 Vulkan이나 GL을 골라 dmabuf로 보낸다. linux-dmabuf를 열지 못하면(렌더 노드나 렌더러가 읽는 형식이 없다) CPU 렌더러처럼 다룬다
   - 가상 GPU(virgl): 앱이 virgl 드라이버로 그리므로 GPU로 다룬다. 호스트가 CPU로 그리면(`virgl (llvmpipe …)`) 프레임 수만 CPU 렌더러처럼 줄인다(60Hz, 뒤의 창 30Hz)
   - 세션이 정한 `GSK_RENDERER`는 그대로 물려준다(시험할 때)
 - 흐림(유리, [디자인 스펙](DESIGN-SPEC.md) 2.2절): 셸 유리와 앱이 ext-background-effect-v1로 요청한 영역만 흐리고, 아래 장면이 흐릴 곳에 닿게 바뀐 프레임에만 다시 흐린다. 흐려 둔 결과는 표면과 화면마다 둔다
@@ -1088,7 +1115,7 @@ buntOS/
   docs/dev/               개발 환경 안내
   image/                  mkosi 이미지 레시피 (공통 + 아키텍처별 오버레이)
   image/foot/             고쳐 빌드하는 foot(터미널)의 패치, 빌드 스크립트, 설정 (5.3절)
-  bsp/
+  bsp/                    기기마다 다른 것. 새 보드가 갖출 것은 bsp/README.md
     x86_64-generic/       커널 설정 조각, 부트 설정, board.toml
     qemu-aarch64/
                           태블릿 BSP(lenovo-tb375fc 등)는 태블릿 포크에 둔다(1.1절)
@@ -1097,6 +1124,7 @@ buntOS/
   shell/                  bunt-shell (Rust)
   settings/               bunt-settings, 시스템 설정 앱 (Rust)
   packages/               bunt-packages, 패키지 매니저 (Rust)
+  packagekit/             PackageKit 연결 bunt-packagekit (Rust). 패키지 매니저, 시스템 설정, 셸이 같이 쓴다
   agent/                  buntd-agent, bunt CLI, MCP 어댑터 (Rust)
   ime/                    fcitx5의 UI 부품 buntosk (C++). 입력기의 후보를 화면 키보드로 보낸다
   face/engine/            얼굴 인식 엔진 buntos-face-engine (C++, libcamera, OpenCV의 YuNet·SFace). 얼굴 확인 서비스가 일마다 자식 프로세스로 띄운다
@@ -1116,7 +1144,7 @@ buntOS/
 
 - 이미지 빌드 도구: mkosi (Debian 지원, 아키텍처별 빌드, UKI 생성)
   - 루트는 내용에 맞춘 작은 btrfs로 만들고(`Minimize=guess`), 처음 켤 때 systemd-repart(`/usr/lib/repart.d/10-root.conf`)가 파티션을, systemd-growfs-root(GPT 속성 59)가 파일 시스템을 디스크 끝까지 늘린다. 16G 디스크에서 5.4G가 15.4G가 되었고 둘을 합쳐 0.1초 남짓 걸렸다. 전에는 루트에 여유가 거의 없어 VM에 앱 하나(Claude 데스크톱 앱)를 설치하자 디스크가 찼다
-- 패키지 형식: 자체 컴포넌트도 .deb로 패키징하여 일반 Debian 패키지와 같은 경로로 배포/업데이트. 바뀐 곳(2026-12-11): 꾸러미로 만들어 이미지가 dpkg로 깐다. `tools/image/stage.sh`가 이미지 안 경로 그대로 모으고, `tools/package/build.sh`가 `tools/package/files.list`대로 `buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`으로 나눈다. 판은 `<작업 공간 판>+r<커밋 수>.g<커밋>`이고 넷은 같은 판으로 서로 기대어(`= 판`) 함께 올라간다. 라이브러리 의존성은 바이너리를 링크한 환경에서 `dpkg-shlibdeps`로 잰다(빌드 VM은 그 컴퓨터, CI는 `cargo-debian.sh --exec`, 얼굴 엔진과 foot은 그 빌드 컨테이너). 같은 입력이면 같은 .deb가 나온다(파일 시각은 커밋 시각, 권한은 0755/0644). Debian 꾸러미의 설정 파일과 같은 경로인 둘(`/etc/greetd/config.toml`, `/etc/xdg/foot/foot.ini`)은 두 꾸러미가 한 파일을 가질 수 없어 이미지에만 덮는다. 바뀐 곳(2026-12-11, 첫 apt 발행 전): Rust 프로그램이 안에 담는 외부 크레이트의 저작권 표시와 라이선스 원문을 꾸러미마다 `/usr/share/doc/<꾸러미>/THIRD-PARTY-LICENSES`로 넣는다. `stage.sh`가 바이너리를 만든 크레이트마다 cargo-about(MIT OR Apache-2.0, 판 고정)으로 뽑고(`tools/package/licenses.py`, 받을 라이선스는 `tools/package/about.toml`, 그 밖이면 빌드가 멈춘다) `build.sh`가 꾸러미마다 합친다(같은 원문은 한 번). 원문은 크레이트가 낸 파일 그대로라, 크레이트에 저작권 줄이나 원문 파일이 없으면 고지에도 없다. 저장소로 내는 것은 바뀐 곳(2026-12-11): 포크의 GitHub Release 위에 둔 apt 평평한 저장소다(처음 계획은 GitHub Pages였다). 색인 Release `apt` 하나와 발행마다 꾸러미 Release `pkg-<UTC 날짜>-<시각>`(그 꾸러미를 만든 커밋에 단 태그)이고, 기기 원천은 `URIs: https://github.com/<저장소>/releases/download/`, `Suites: apt/`다. 빌드 VM이 색인을 만들고(`tools/repo/build.py`, 키 없음) 사람의 맥이 Ed25519 부키로 서명해(`sign.sh`) `gh`로 올린다(`publish.sh`). 갈래마다 세 판을 남긴다. 쓰는 법은 `docs/dev/apt-repo.md`, 시험은 `tools/repo/test.sh`(가짜 gh와 진짜 apt-ftparchive·gpg·apt-get), 설계는 설치기·복구 설계안 7.1a절이다. 시험은 `tools/package/test.sh`(빌드 없이 대역 ELF로 진짜 stage·build를 돌리고 `dpkg --root`로 깔기·올리기·지우기)
+- 패키지 형식: 자체 컴포넌트도 .deb로 패키징하여 일반 Debian 패키지와 같은 경로로 배포/업데이트. 바뀐 곳(2026-12-11): 꾸러미로 만들어 이미지가 dpkg로 깐다. `tools/image/stage.sh`가 이미지 안 경로 그대로 모으고, `tools/package/build.sh`가 `tools/package/files.list`대로 `buntos-desktop`, `buntos-agent`, `buntos-face`, `buntos-foot`으로 나눈다. 판은 `<작업 공간 판>+r<커밋 수>.g<커밋>`이고 넷은 같은 판으로 서로 기대어(`= 판`) 함께 올라간다. 라이브러리 의존성은 바이너리를 링크한 환경에서 `dpkg-shlibdeps`로 잰다(빌드 VM은 그 컴퓨터, CI는 `cargo-debian.sh --exec`, 얼굴 엔진과 foot은 그 빌드 컨테이너). 같은 입력이면 같은 .deb가 나온다(파일 시각은 커밋 시각, 권한은 0755/0644). Debian 꾸러미의 설정 파일과 같은 경로인 둘(`/etc/greetd/config.toml`, `/etc/xdg/foot/foot.ini`)은 두 꾸러미가 한 파일을 가질 수 없어 이미지에만 덮는다. 바뀐 곳(2026-12-24): 세션 스크립트(`/usr/libexec/buntos/session`)도 `buntos-desktop`에 든다. 그래서 이보다 옛 판의 `buntos-desktop`을 위에 깔면 dpkg가 이 파일을 지워 로그인한 뒤 세션이 뜨지 않는다. 앞 상태로는 판을 내리지 않고 스냅숏으로 돌아간다. 바뀐 곳(2026-12-11, 첫 apt 발행 전): Rust 프로그램이 안에 담는 외부 크레이트의 저작권 표시와 라이선스 원문을 꾸러미마다 `/usr/share/doc/<꾸러미>/THIRD-PARTY-LICENSES`로 넣는다. `stage.sh`가 바이너리를 만든 크레이트마다 cargo-about(MIT OR Apache-2.0, 판 고정)으로 뽑고(`tools/package/licenses.py`, 받을 라이선스는 `tools/package/about.toml`, 그 밖이면 빌드가 멈춘다) `build.sh`가 꾸러미마다 합친다(같은 원문은 한 번). 원문은 크레이트가 낸 파일 그대로라, 크레이트에 저작권 줄이나 원문 파일이 없으면 고지에도 없다. 저장소로 내는 것은 바뀐 곳(2026-12-11): 포크의 GitHub Release 위에 둔 apt 평평한 저장소다(처음 계획은 GitHub Pages였다). 색인 Release `apt` 하나와 발행마다 꾸러미 Release `pkg-<UTC 날짜>-<시각>`(그 꾸러미를 만든 커밋에 단 태그)이고, 기기 원천은 `URIs: https://github.com/<저장소>/releases/download/`, `Suites: apt/`다. 빌드 VM이 색인을 만들고(`tools/repo/build.py`, 키 없음) 사람의 맥이 Ed25519 부키로 서명해(`sign.sh`) `gh`로 올린다(`publish.sh`). 갈래마다 세 판을 남긴다. 쓰는 법은 `docs/dev/apt-repo.md`, 시험은 `tools/repo/test.sh`(가짜 gh와 진짜 apt-ftparchive·gpg·apt-get), 설계는 설치기·복구 설계안 7.1a절이다. 시험은 `tools/package/test.sh`(빌드 없이 대역 ELF로 진짜 stage·build를 돌리고 `dpkg --root`로 깔기·올리기·지우기)
 - 패키지 미러: snapshot.debian.org의 특정 시점으로 고정하고, 주 1회 갱신 PR(e2e 통과 시 병합)로 올린다. forky 정식 릴리스 전의 공개 빌드에는 "보안 지원 없음"을 표시한다(ADR-004)
 - Rust 툴체인: `rust-toolchain.toml`로 고정하고 Debian rustc에 의존하지 않는다(ADR-004)
 - 라이선스 표기: 파일마다 SPDX 헤더를 달고, 헤더를 달 수 없는 파일은 `REUSE.toml`로 표기한다(D10)
@@ -1546,6 +1574,20 @@ Phase 2는 Phase 3~5와 병행한다. Phase 3~5의 종료 조건은 QEMU(양 아
   - 까닭: 셸(`shell/src/input_source.rs`)은 목록을 fcitx5가 뜰 때와, 지금 입력 소스가 아는 목록에 없을 때만 읽었다. 더하기만 해서는 지금 입력 소스가 그대로다. fcitx5 컨트롤러의 `InputMethodGroupsChanged` 신호는 적혀 있기만 하고 보내는 곳이 없다(5.1.7, 5.1.16, 5.1.22, 5.1.25의 소스와 5.1.7의 버스로 확인)
   - 고침: fcitx5가 목록을 바꿀 때마다 새로 쓰는 `~/.config/fcitx5/profile`을 보고, 쓰이면 fcitx5에게 목록을 다시 묻는다. 더하기, 빼기, 차례 바꾸기가 0.2초 안에 따라온다(실제 fcitx5 5.1.19로 확인). 단축키(⌃스페이스)는 컴포지터가 누를 때마다 목록을 읽어 전부터 갔다
   - e2e가 못 본 까닭: 도우미가 병음을 입력기에 바로 골라 셸이 그때 목록을 다시 읽었다. 이제 메뉴(4번)와 지구본 키(11번)로 간다
+- 메모리가 모자랐던 뒤로 입력 소스가 바뀌지 않던 것 (2026-12-23, 태블릿에서 사람이 알림): 짧게 누른 Caps Lock은 입력 소스 대신 Caps Lock을 켰고 ⌃스페이스는 아무 일도 하지 않았다
+  - 까닭: RAM과 스왑이 다 차 커널이 세션 버스(dbus-daemon)를 끝냈다. systemd가 버스를 다시 띄웠고 셸과 fcitx5도 다시 떴지만, 컴포지터는 시작할 때 한 번만 버스에 붙어 다시 로그인할 때까지 끊긴 연결을 썼다. 입력 소스 전환뿐 아니라 셸·시스템 설정과 컴포지터 사이의 신호와 호출이 모두 끊겼다. Caps Lock은 입력 소스를 읽지 못한 것을 입력 소스가 하나뿐인 것으로 보아 켜졌다
+  - 고침(`comp/src/dbus.rs`의 `stay_on_bus`): 연결이 끊기면 0.2초 뒤부터 간격을 늘리며(30초까지) 다시 붙어 이름과 객체를 되살린다. 셸은 이름이 다시 보이면 값을 새로 읽는다. 끊긴 동안의 신호와 누른 키는 버린다. 나중에 몰아서 하면 입력 소스가 엉뚱하게 바뀐다
+  - 고침(Caps Lock): 입력기에 묻지 못하면 아무 일도 하지 않는다. 컴포지터가 입력기를 띄우지 않는 세션에서는 묻지 않고 바로 Caps Lock을 켜고 끈다
+  - 고침(8.1절): 사용자 서비스의 `oom_score_adj`를 앱과 같게 둔다. 앱의 값을 올리는 쪽은 SSH로 돌린 작업에는 닿지 않아 고르지 않았다
+  - 확인: 진짜 버스를 SIGKILL로 끝냈다 다시 띄우는 시험과 Caps Lock 시험을 더했다. systemd 컨테이너(Ubuntu 26.04, 메모리 한도 1.2 GB)에서 150 MB짜리 작업 아홉을 돌리면 전에는 세션 버스가 끝났고, 고친 뒤에는 그 작업만 끝났다. 같은 컨테이너에서 세션 버스를 끝내면 컴포지터의 D-Bus 서비스가 약 0.2초 뒤에 돌아왔다
+  - 남은 것: TB375FC에서 확인하기
+- 세션 버스가 죽은 뒤로 에이전트가 화면이 잠겼다며 모두 거절하던 것 (2026-12-23, 바로 위의 것을 고치다 코드에서 찾았다)
+  - 까닭: `buntd-agent`는 세션 버스에 한 번만 붙었다. 끊긴 연결로는 컴포지터에 잠겼는지 물을 수 없어 잠긴 것으로 보았다. 데몬이 끝날 때까지 그대로였다
+  - 고침(`agent/src/bin/buntd-agent.rs`의 `session_bus`·`a11y`): 요청을 받을 때 연결이 끊겼으면 다시 붙는다. 컴포지터는 버스보다 0.2초쯤 늦게 돌아오므로 그 이름이 보이기를 3초까지 기다린다. 잠겼는지 끝내 모르면 전처럼 거절한다
+  - 고침(ref): 새 접근성 버스에서는 옛 이름(`:1.3` 등)이 다른 앱의 것이 된다. 옛 ref와 지난 트리를 버리고 번호를 이어서 매긴다. 그대로 두면 옛 이름에 묶인 pid가 남아, 그 이름을 받은 앱의 새 ref가 모두 TARGET_GONE이 된다. pid를 알 수 없던 앱의 옛 ref는 다른 앱을 가리킬 수 있다
+  - 바꾸지 않은 것: 사람과 AI가 함께 쓸 때의 규칙(6.3절). AI 멈춤은 컴포지터가 가져 버스가 죽어도 남고, AI가 마지막으로 다룬 창은 pid와 제목으로 남는다
+  - 확인: 진짜 버스를 SIGKILL로 끝냈다 다시 띄우는 시험을 더했다. systemd 컨테이너(Ubuntu 26.04)에서 진짜 at-spi2-core와 GTK4 앱으로 보면, 세션 버스를 끝낸 뒤 전에는 계속 잠겼다고 거절했고 고친 뒤에는 바로 보낸 요청이 0.3초 만에 답을 받았다. 컴포지터는 GetLocked에만 답하는 것으로 대신했다
+  - 남은 것: TB375FC에서 확인하기
 
 데스크톱 라인의 다음 작업 (2026-11-01, 제품 라인을 나눈 뒤 아래 목록보다 먼저 한다)
 
@@ -1565,7 +1607,7 @@ Phase 2는 Phase 3~5와 병행한다. Phase 3~5의 종료 조건은 QEMU(양 아
 3. 단축키 화면의 남은 것: ⌃⌘⎋(기록 중단)와 기록 중에 연 ⇧⌘5 막대의 중단 단추(단축키 표와 e2e 6번의 단축키 수를 함께 고친다), 화면 기록의 옵션(마이크, 마우스 클릭 보기, 마우스 포인터 보기)과 여러 화면 기록, 하드웨어 부호기(VA-API, 기기의 V4L2). 부호기가 실시간을 따라오지 못하면 프레임을 버려 영상이 그만큼 짧아진다(시각을 붙여 넘기려면 gstreamer-rs의 appsrc 도우미가 필요하다). 기록을 시작할 때의 폴더·파일 만들기와 부호기 띄우기를 기록 스레드로 옮긴다(지금은 컴포지터 스레드에서 몇 ms 걸린다). 최소화 효과의 창 그림자와 ⇧를 누른 채 느리게 보기, 윈도우를 응용 프로그램 아이콘으로 최소화([디자인 스펙](DESIGN-SPEC.md) 15장). ⇧⌘5의 선택 영역, 최소화된 윈도우 애니메이션, 화면 기록은 2026-10-31에 넣었다
 4. x86-64 CI의 남은 것: main에서 언제 돌릴지 정한다(지금은 손으로만. 하루 한 번이면 한 달 450~570분). 레시피의 `getty@tty1` 마스크를 systemd 259 이상에서도 빌드되게 바꾼다(마스크를 `mkosi.finalize`로 옮기거나 드롭인 조건, [개발 환경](../dev/environment.md) 7장). x86-64 그래픽 세션과 CI e2e는 2026-10-31에 넣었다
 5. GPU 경로 확인과 bunt-comp 기본기의 남은 것: 하드웨어 GPU에서 linux-dmabuf와 GTK의 GL·Vulkan 렌더러를 확인한다(virgl과 렌더 루프·dmabuf 기다리기는 2026-10-31에 넣고 확인했다). 앱 버퍼의 직접 스캔아웃과 표면마다의 피드백, 시스템 설정 사이드바의 흐림 요청을 더한다. Vulkan(`mesa-vulkan-drivers`)과 영상 가속(VA-API) 드라이버를 이미지에 넣을지 정한다(지금은 GL뿐이라 GTK가 늘 GL로 그리고, x86-64 PC의 Firefox는 영상을 CPU로 푼다). 창 그림을 GPU에서 줄여 보낸다. smithay 0.7에서 찾은 문제 둘(dmabuf 평면 검사의 u32 넘침, 끊긴 앱의 기본 피드백이 남는 것)을 올려 보낸다. 화면 장치와 GPU가 다른 SoC(대상 기기)에서 KMS가 있는 장치를 고르는 것은 실기기 2c·2e 단계에서 한다. 시스템 모니터(Resources)는 Mali(panthor)의 GPU 사용량을 읽지 않으므로 DRM fdinfo(`drm-engine-*`)로 읽게 올려 보낸다
-6. 세션의 남은 것: 쓰지 않으면 잠그기와 잠금 화면 설정, 빠른 사용자 전환(5.4절), 컴포지터의 ptrace 막기(이미지의 Yama `ptrace_scope`), 메뉴의 단축키 기호, 세션 스크립트가 부르는 프로그램(`systemd-cat`, `bunt-comp`)의 절대 경로, 버스 데몬이 끝난 뒤의 셸(지금은 GLib의 exit-on-close로 끝나고 컴포지터가 다시 띄우지 않는다. 공유 연결의 exit-on-close를 끄고 버스가 돌아오면 다시 붙거나, 컴포지터가 셸을 다시 띄운다)
+6. 세션의 남은 것: 쓰지 않으면 잠그기와 잠금 화면 설정, 빠른 사용자 전환(5.4절), 컴포지터의 ptrace 막기(이미지의 Yama `ptrace_scope`), 메뉴의 단축키 기호, 세션 스크립트가 부르는 프로그램(`systemd-cat`, `bunt-comp`)의 절대 경로
 7. 시스템 서비스 에이전트의 남은 것: 실제 Bluetooth 기기(또는 Bumble 가상 컨트롤러)로 페어링 창 확인, 새 802.1X(회사·학교) 연결 시트, 알림 배너 쌓기, 앱별 알림 설정의 하위 화면, 잠금 화면의 알림 미리 보기
 8. 데스크탑 항목의 남은 것: 다른 앱에서 끌어 온 파일 받기(옮기기·복사), 항목을 폴더 위에 놓아 옮기기, 화살표 키로 고르기와 이름 첫 글자로 찾기, 훑어보기(스페이스), 복사하기·붙여넣기, 복제, 정보 가져오기, 실행 취소, 이름 밖의 정리 기준과 보기 옵션(아이콘 크기, 격자 간격), 스택, 화면이 여럿일 때(지금은 첫 화면만). 스크린샷의 기본 저장 위치를 macOS처럼 데스크탑으로 바꿀지 정한다(지금은 사진 폴더, [디자인 스펙](DESIGN-SPEC.md) 11장). 데스크탑 항목과 드래그해 여러 항목 선택은 2026-10-31에 넣었다
 9. 메모리·프레임 기준선 기록 (Phase 1 종료 조건). ADR-001의 Qt6 시제품을 만들어 GTK4 시제품(bunt-shell v0, bunt-settings v0)과 비교 측정한다

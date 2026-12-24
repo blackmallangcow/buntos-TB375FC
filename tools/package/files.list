@@ -6,7 +6,7 @@
 # tools/package/build.sh는 모은 파일이 정확히 한 줄에만 맞아야 하고, 줄마다 맞는 파일이 하나는 있어야 꾸러미를 만든다.
 # 꾸러미 자리의 -는 꾸러미에 넣지 않고 이미지에만 덮는 파일이다. Debian 꾸러미가 같은 경로를 설정 파일(conffile)로 가져
 # 꾸러미로는 덮을 수 없다(dpkg가 두 꾸러미의 같은 파일을 받지 않는다). 그 꾸러미의 판 올리기는 --force-confold가 이것을
-# 남긴다. 이 둘을 일상 업데이트로 바꾸려면 greetd의 --config나 XDG 설정 경로로 옮긴다(설계안 7.1a절)
+# 남긴다. 이 둘을 업데이트로 바꾸려면 greetd의 --config나 XDG 설정 경로로 옮긴다(설계안 7.1a절)
 
 # 데스크톱: 컴포지터, 셸, 시스템 설정, 패키지 매니저, 로그인·잠금 화면과 그 설정, 테마, 배경화면, 소리, 아이콘
 buntos-desktop /usr/bin/bunt-comp
@@ -17,11 +17,22 @@ buntos-desktop /usr/bin/bunt-greeter
 buntos-desktop /usr/bin/bunt-lock
 buntos-desktop /usr/libexec/buntos/buntd-setup
 buntos-desktop /usr/libexec/buntos/greeter-session
+buntos-desktop /usr/libexec/buntos/session
 buntos-desktop /usr/libexec/buntos/first-run
+# 시스템 설정 › 소프트웨어 업데이트의 되돌리기 도우미와 그 polkit 동작
+buntos-desktop /usr/libexec/buntos/update-control
+buntos-desktop /usr/share/polkit-1/actions/org.buntos.update.policy
+# 보드마다 다른 사실(bsp/<보드>/board). 모든 보드의 것이 함께 가고, 도우미가 켜져 있는 커널의 보드 이름으로 고른다
+buntos-desktop /usr/lib/buntos/boards/*.conf
+# apt 보호의 공통 설정(image/apt-guard.conf). 이미 깐 기기에 남은 옛 판은 preinst가 넘겨받는다
+buntos-desktop /etc/buntos/apt-guard.conf
 buntos-desktop /etc/buntos/greeter.toml
 buntos-desktop /usr/lib/systemd/system/buntd-setup.service
 buntos-desktop /usr/lib/systemd/system/buntos-account.service
 buntos-desktop /usr/lib/systemd/system/greetd.service.d/buntos.conf
+# 메모리가 모자랄 때 세션 버스 같은 사용자 서비스가 앱보다 먼저 끝나지 않게 한다
+buntos-desktop /usr/lib/systemd/system/user@.service.d/10-buntos-oom.conf
+buntos-desktop /usr/lib/systemd/user.conf.d/10-buntos-oom.conf
 buntos-desktop /usr/lib/tmpfiles.d/bunt-greeter.conf
 buntos-desktop /usr/share/dbus-1/system-services/org.buntos.Setup1.service
 buntos-desktop /usr/share/dbus-1/system.d/org.buntos.Setup1.conf

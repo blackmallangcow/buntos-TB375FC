@@ -31,6 +31,8 @@ mod wifi;
 mod notifications;
 mod sound;
 mod trackpad;
+// 받기와 설치(PackageKit), 되돌리기(apt-guard)
+mod update;
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -67,11 +69,12 @@ pub enum Page {
     About,
     Sound,
     Notifications,
+    Update,
 }
 
 impl Page {
     /// 왼쪽 목록에 놓는 순서. 알림과 사운드는 macOS처럼 디스플레이 다음 묶음이다. 모든 앱은 macOS의 Spotlight 자리다
-    pub const ALL: [Page; 21] = [
+    pub const ALL: [Page; 22] = [
         Page::Wifi,
         Page::Bluetooth,
         Page::Network,
@@ -93,6 +96,7 @@ impl Page {
         Page::Agent,
         Page::Users,
         Page::About,
+        Page::Update,
     ];
 
     /// 명령줄과 .desktop 파일의 동작에서 쓰는 이름. 셸 메뉴가 `bunt-settings <이름>`으로 연다
@@ -119,6 +123,7 @@ impl Page {
             Self::About => "about",
             Self::Sound => "sound",
             Self::Notifications => "notifications",
+            Self::Update => "update",
         }
     }
 
@@ -150,6 +155,7 @@ impl Page {
             Self::About => "page-about",
             Self::Sound => "page-sound",
             Self::Notifications => "page-notifications",
+            Self::Update => "page-update",
         }
     }
 
@@ -183,6 +189,7 @@ impl Page {
             Self::About => "computer-symbolic",
             Self::Sound => "audio-volume-high-symbolic",
             Self::Notifications => "preferences-system-notifications-symbolic",
+            Self::Update => "software-update-available-symbolic",
         }
     }
 
@@ -195,9 +202,12 @@ impl Page {
             Self::Wallpaper => Tint::Cyan,
             Self::DefaultApps | Self::Users => Tint::Blue,
             Self::Agent | Self::Sound => Tint::Pink,
-            Self::Keyboard | Self::Mouse | Self::Trackpad | Self::DateTime | Self::About => {
-                Tint::Gray
-            }
+            Self::Keyboard
+            | Self::Mouse
+            | Self::Trackpad
+            | Self::DateTime
+            | Self::About
+            | Self::Update => Tint::Gray,
             Self::Language => Tint::Indigo,
             Self::Notifications => Tint::Red,
         }
@@ -222,7 +232,7 @@ impl Page {
             | Self::DateTime
             | Self::DefaultApps => 3,
             Self::Agent | Self::Users => 4,
-            Self::About => 5,
+            Self::About | Self::Update => 5,
         }
     }
 
@@ -249,6 +259,7 @@ impl Page {
             Self::About => about::build(context),
             Self::Sound => sound::build(context),
             Self::Notifications => notifications::build(context),
+            Self::Update => update::build(context),
         }
     }
 }

@@ -11,6 +11,8 @@ mod first_run_face;
 mod network_manager;
 mod pages;
 mod system;
+// 소프트웨어 업데이트: 되돌릴 시점과 커널, 그 뒤에 바뀐 것
+mod updates;
 mod widgets;
 mod window;
 // 포인터 모드와 터치 모드(컴포지터가 정한다). 터치 모드에서 목록 줄과 스위치의 누를 영역을 넓힌다
@@ -28,7 +30,8 @@ use crate::{
 
 const APP_ID: &str = "org.buntos.Settings";
 /// 공통 디자인 토큰(theme/tokens.css)과 모든 앱의 창 단추(theme/gtk4-apps.css) 다음에 이 앱의 CSS.
-/// 사용자 및 그룹, AI 에이전트, 사운드, 알림 페이지, 얼굴 인식과 키보드 단축키 시트의 CSS는 따로 둔다
+/// 사용자 및 그룹, AI 에이전트, 사운드, 알림, 소프트웨어 업데이트 페이지, 얼굴 인식과 키보드 단축키 시트의 CSS는 따로
+/// 둔다
 const STYLE: &str = concat!(
     include_str!("../../theme/tokens.css"),
     include_str!("../../theme/gtk4-apps.css"),
@@ -38,9 +41,11 @@ const STYLE: &str = concat!(
     include_str!("../data/shortcuts.css"),
     include_str!("../data/sound.css"),
     include_str!("../data/notifications.css"),
-    include_str!("../data/face.css")
+    include_str!("../data/face.css"),
+    include_str!("../data/update.css")
 );
-/// 페이지가 많은 문자열은 따로 둔다 (사용자 및 그룹, AI 에이전트, 키보드 단축키, 사운드, 알림, 얼굴 인식)
+/// 페이지가 많은 문자열은 따로 둔다 (사용자 및 그룹, AI 에이전트, 키보드 단축키, 사운드, 알림, 얼굴 인식,
+/// 소프트웨어 업데이트)
 const TRANSLATIONS: &Sources = &[
     (
         "ko",
@@ -52,6 +57,7 @@ const TRANSLATIONS: &Sources = &[
             include_str!("../../i18n/ko/bunt-settings-sound.ftl"),
             include_str!("../../i18n/ko/bunt-settings-notifications.ftl"),
             include_str!("../../i18n/ko/bunt-settings-face.ftl"),
+            include_str!("../../i18n/ko/bunt-settings-update.ftl"),
         ),
     ),
     (
@@ -64,6 +70,7 @@ const TRANSLATIONS: &Sources = &[
             include_str!("../../i18n/en/bunt-settings-sound.ftl"),
             include_str!("../../i18n/en/bunt-settings-notifications.ftl"),
             include_str!("../../i18n/en/bunt-settings-face.ftl"),
+            include_str!("../../i18n/en/bunt-settings-update.ftl"),
         ),
     ),
     (
@@ -76,6 +83,7 @@ const TRANSLATIONS: &Sources = &[
             include_str!("../../i18n/zh-Hans/bunt-settings-sound.ftl"),
             include_str!("../../i18n/zh-Hans/bunt-settings-notifications.ftl"),
             include_str!("../../i18n/zh-Hans/bunt-settings-face.ftl"),
+            include_str!("../../i18n/zh-Hans/bunt-settings-update.ftl"),
         ),
     ),
 ];

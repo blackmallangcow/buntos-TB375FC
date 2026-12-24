@@ -25,6 +25,7 @@ pub enum Tint {
     Gray,
     Graphite,
     Red,
+    Orange,
 }
 
 impl Tint {
@@ -38,15 +39,17 @@ impl Tint {
             Self::Gray => "tint-gray",
             Self::Graphite => "tint-graphite",
             Self::Red => "tint-red",
+            Self::Orange => "tint-orange",
         }
     }
 }
 
-/// 배지 크기: 사이드바(20), 페이지 머리(32), 큰 그림(64)
+/// 배지 크기: 사이드바(20), 페이지 머리와 행(32), 지금 상태를 알리는 카드(48), 큰 그림(64)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BadgeSize {
     Small,
     Medium,
+    Hero,
     Large,
 }
 
@@ -56,6 +59,7 @@ impl BadgeSize {
         match self {
             Self::Small => (20, 14),
             Self::Medium => (32, 20),
+            Self::Hero => (48, 29),
             Self::Large => (64, 40),
         }
     }
@@ -64,6 +68,7 @@ impl BadgeSize {
         match self {
             Self::Small => "small",
             Self::Medium => "medium",
+            Self::Hero => "hero",
             Self::Large => "large",
         }
     }
@@ -643,6 +648,15 @@ impl Sheet {
         line.append(&entry);
         self.content.append(&line);
         entry
+    }
+
+    /// 취소와 확인 사이에 단추를 하나 더 놓는다
+    pub fn add_button(&self, label: &str) -> gtk::Button {
+        let button = gtk::Button::with_label(label);
+        if let Some(buttons) = self.confirm.parent() {
+            button.insert_before(&buttons, Some(&self.confirm));
+        }
+        button
     }
 
     pub fn present(&self) {
