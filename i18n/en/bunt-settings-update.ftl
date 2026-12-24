@@ -12,12 +12,15 @@ update-available = Updates are available
 update-needs-restart = Requires a restart after installing
 update-now = Update Now
 update-none = Your system is up to date
+# While updates for apps and system components remain
+update-none-buntos = buntOS is up to date
 update-last-check = Last checked: { $when }
 update-check = Check Now
 update-check-again = Check Again
 update-check-failed = Couldn’t check for updates
 update-install-failed = Couldn’t install the updates
 update-kernel-failed = Couldn’t install the kernel
+update-parts-failed = Couldn’t update apps and system components
 update-retry = Try Again
 update-broken = Can’t update yet
 update-broken-description = The packages in the repository don’t match each other, and updating now would remove buntOS. Check again in a few days.
@@ -30,13 +33,18 @@ update-downloading = Downloading…
 update-installing = Installing…
 update-kernel-downloading = Downloading the kernel…
 update-kernel-installing = Installing the kernel…
+update-parts-downloading = Downloading apps and system components…
+update-parts-installing = Installing apps and system components…
 update-progress-size = { $percent }% of { $size }
 update-progress-percent = { $percent }%
 update-keep-power = Don’t turn off the power until this finishes.
 
-# Bottom of the card: what changes
-update-buntos-description = Desktop, System Settings, AI agents
+# What changes
+# When only the package with this device’s files is missing
+update-buntos-device = System files for this device
 update-parts-title = Apps and System Components
+update-parts-now = Update
+update-parts-broken = The packages in the repository don’t match each other yet. Check again in a few days.
 update-parts-count = { $count ->
     [one] 1 item
    *[other] { $count } items
