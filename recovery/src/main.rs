@@ -52,8 +52,7 @@ usage: buntos-recovery menu --entry auto|manual|bootloader|factory [--action PAT
        buntos-recovery clear-recovery MISC
        buntos-recovery share DIR [--listen ADDR] [--model NAME]
        buntos-recovery install [--action PATH]
-       buntos-recovery gpt status|apply DISK --from NAME --new NAME --gib N [--sector BYTES]
-       buntos-recovery gpt save DISK FRONT BACK [--sector BYTES]
+       buntos-recovery gpt status|apply DISK --from NAME --new NAME --gib N
        buntos-recovery volume DEVICE
        buntos-recovery logical map SUPER PARTITION NAME
        buntos-recovery logical unmap NAME
@@ -541,33 +540,21 @@ fn read_progress(path: &str) -> f32 {
     }
 }
 
-fn gpt_tool(what: &str, disk: &str, rest: &[&str]) -> Result<(), String> {
-    let (files, opts) = match (what, rest) {
-        ("save", [front, back, o @ ..]) => (Some((front, back)), o),
-        ("status" | "apply", o) => (None, o),
+fn gpt_tool(what: &str, disk: &str, opts: &[&str]) -> Result<(), String> {
+    let write = match what {
+        "status" => false,
+        "apply" => true,
         _ => return Err(USAGE.into()),
     };
-    let number = |key: &str, default: Option<u64>| match opt(opts, key)? {
-        Some(v) => v
-            .parse::<u64>()
-            .map_err(|_| format!("{key} {v}: not a number")),
-        None => default.ok_or_else(|| format!("{key} is missing")),
-    };
-    let write = what == "apply";
-    let d = gpt::FileDisk::open(Path::new(disk), number("--sector", Some(512))?, write)
-        .map_err(|e| format!("{disk}: {e}"))?;
-    if let Some((front, back)) = files {
-        let (f, b) = gpt::save(&d)?;
-        return [(front, f), (back, b)]
-            .into_iter()
-            .try_for_each(|(p, data)| std::fs::write(p, data).map_err(|e| format!("{p}: {e}")));
-    }
+    let gib = opt(opts, "--gib")?.ok_or("--gib is missing")?;
+    let gib: u64 = gib
+        .parse()
+        .map_err(|_| format!("--gib {gib}: not a number"))?;
+    let d = gpt::FileDisk::open(Path::new(disk), 512, write).map_err(|e| format!("{disk}: {e}"))?;
     let want = gpt::Want {
         from: opt(opts, "--from")?.ok_or("--from is missing")?,
         new: opt(opts, "--new")?.ok_or("--new is missing")?,
-        bytes: number("--gib", None)?
-            .checked_mul(1 << 30)
-            .ok_or("--gib is too large")?,
+        bytes: gib.checked_mul(1 << 30).ok_or("--gib is too large")?,
     };
     let guid = gpt::random_guid().map_err(|e| format!("urandom: {e}"))?;
     let state = gpt::assess(&d, want, guid)?;
@@ -646,26 +633,36 @@ fn usb_link_up() -> bool {
 
 // --- 미리 보기 ------------------------------------------------------------------------------------------------------
 
-/// 설치 화면의 견본(시안의 값)
-fn preview_install(screen: &str) -> Option<(install::Installer, ui::Anim)> {
+/// 설치 화면의 견본. 사실을 주지 않으면 시안의 값이다
+fn preview_install(
+    screen: &str,
+    facts: Option<install::Facts>,
+) -> Option<(install::Installer, ui::Anim)> {
     use install::{Screen as S, Step};
     const GIB: u64 = 1 << 30;
     let (mut i, _) = install::Installer::new(Duration::ZERO);
-    i.facts = install::Facts {
+    let held = if facts.is_some() { 0.0 } else { 0.4 };
+    i.facts = facts.unwrap_or_else(|| install::Facts {
         model: "TB375FC".into(),
         android: true,
         android_now: 116_190_576_640,
         android_after: 116_190_576_640 - 80 * GIB,
         root: 80 * GIB,
+        request: link::Request::parse("1.0.6", "1070000000", &"0".repeat(64)).ok(),
+        offset: 640_000_000,
         ..install::Facts::default()
-    };
-    i.request = link::Request::parse("1.0.6", "1070000000", &"0".repeat(64)).ok();
-    i.received = 640_000_000;
+    });
+    i.request.clone_from(&i.facts.request);
+    i.received = i.facts.offset;
     let mut anim = ui::Anim::default();
     i.screen = match screen {
         "wait" => S::Wait,
+        "linked" => {
+            anim.link_up = true;
+            S::Wait
+        }
         "confirm" => {
-            anim.hold = 0.4;
+            anim.hold = held;
             S::Confirm { held_since: None }
         }
         "progress" => S::Working {
@@ -697,8 +694,13 @@ fn preview(screen: &str, out: &str, size: Option<&str>, facts: Option<&str>) -> 
         None => (ui::DESIGN_W as usize, ui::DESIGN_H as usize),
     };
     if let Some(name) = screen.strip_prefix("install-") {
+        let facts = facts
+            .map(|p| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}")))
+            .transpose()?
+            .map(|text| install::Facts::parse(&text))
+            .transpose()?;
         let (i, anim) =
-            preview_install(name).ok_or_else(|| format!("unknown screen {screen:?}"))?;
+            preview_install(name, facts).ok_or_else(|| format!("unknown screen {screen:?}"))?;
         let mut c = canvas::Canvas::new(w, h);
         ui::draw_install(&mut c, &mut font::Fonts::load()?, &i, anim);
         return std::fs::write(out, png::encode(&c)).map_err(|e| format!("{out}: {e}"));
@@ -750,7 +752,7 @@ fn preview(screen: &str, out: &str, size: Option<&str>, facts: Option<&str>) -> 
         }
         _ => {
             return Err(format!(
-                "unknown screen {screen:?}: menu menu-manual menu-bootloader confirm working export export-waiting terminal error install-wait install-confirm install-progress install-paused install-error"
+                "unknown screen {screen:?}: menu menu-manual menu-bootloader confirm working export export-waiting terminal error install-wait install-linked install-confirm install-progress install-paused install-error"
             ));
         }
     }

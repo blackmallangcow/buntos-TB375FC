@@ -24,17 +24,16 @@
 #   install/request   받을 이미지(version=, size=, sha256=)
 #   install/image     받은 만큼. 크기가 곧 받은 자리다
 #   images/<판>, firmware/   공장 초기화가 쓰는 배치 그대로(bsp/lenovo-tb375fc/README.md의 "공장 초기화")
-# 시험(install-action-test.sh)은 BUNTOS_INSTALL_* 값으로 자리를 바꾼다.
+# 시험은 bsp/lenovo-tb375fc/initramfs/install-test/run.py(QEMU)다.
 # shellcheck disable=SC3043 # busybox sh는 local을 안다
 set -u
 
-export PATH="${BUNTOS_INSTALL_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
-RUN=${BUNTOS_INSTALL_RUN:-/run/buntos}
-LIB=${BUNTOS_INSTALL_LIB:-/usr/lib/buntos}
-TOOL=${BUNTOS_INSTALL_BIN:-buntos-recovery}
-RECOVERY_ACTION=${BUNTOS_INSTALL_RECOVERY_ACTION:-/usr/libexec/buntos/recovery-action}
-KMSG=${BUNTOS_INSTALL_KMSG:-/dev/kmsg}
-MISC=${BUNTOS_INSTALL_MISC:-}
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+RUN=/run/buntos
+LIB=/usr/lib/buntos
+TOOL=buntos-recovery
+RECOVERY_ACTION=/usr/libexec/buntos/recovery-action
+KMSG=/dev/kmsg
 DIR=$RUN/install
 TOP=$DIR/top
 PROGRESS=${INSTALL_PROGRESS:-$DIR/progress}
@@ -293,7 +292,7 @@ do_probe() {
 	local v size have
 	echo "model=$(info "$RUN/recovery.env" model)"
 	echo "board=$(cat "$LIB/board")"
-	if [ -n "$(board android-partition)" ] && [ -e "${MISC:-$(part misc)}" ]; then echo android=1; fi
+	if [ -n "$(board android-partition)" ] && [ -e "$(part misc)" ]; then echo android=1; fi
 	if ours; then
 		top_mount
 		echo "disk=$(disk_of "$root")"
@@ -376,6 +375,14 @@ do_prepare() {
 	say "ready to receive $v ($size bytes)"
 }
 
+# 받은 것을 풀지 못했다. 다시 풀어도 같을 것이므로 지운다. 다시 시도하면 처음부터 받고, 컴퓨터는 다른 이미지를 보낼 수도 있다
+reject() {
+	purge "$TOP/images/.incoming"
+	purge "$TOP/install/image"
+	sync
+	die "$*"
+}
+
 do_unpack() {
 	local v size inc=$TOP/images/.incoming img=$TOP/install/image i rc why=''
 	open_ours
@@ -399,16 +406,11 @@ do_unpack() {
 		echo $? >"$DIR/zstd.rc"
 	} | btrfs receive --chroot "$inc" >"$DIR/receive.err" 2>&1
 	rc=$?
-	if grep -q "checksum mismatch" "$DIR/feed.err"; then
-		purge "$inc"
-		purge "$img"
-		sync
-		die "the received image is damaged; it will be received again"
-	fi
-	[ "$rc" = 0 ] || die "btrfs receive: $(tail -n 1 "$DIR/receive.err")"
-	[ "$(cat "$DIR/zstd.rc")" = 0 ] || die "zstd: $(tail -n 1 "$DIR/zstd.err")"
-	[ "$(cat "$DIR/feed.rc")" = 0 ] || die "$(tail -n 1 "$DIR/feed.err" | sed 's/^buntos-recovery: //')"
-	image_ok "$inc/$v" "$v" || die "images/$v: ${why:-no such image in the file}"
+	! grep -q "checksum mismatch" "$DIR/feed.err" || reject "the received image is damaged"
+	[ "$rc" = 0 ] || reject "btrfs receive: $(tail -n 1 "$DIR/receive.err")"
+	[ "$(cat "$DIR/zstd.rc")" = 0 ] || reject "zstd: $(tail -n 1 "$DIR/zstd.err")"
+	[ "$(cat "$DIR/feed.rc")" = 0 ] || reject "$(tail -n 1 "$DIR/feed.err" | sed 's/^buntos-recovery: //')"
+	image_ok "$inc/$v" "$v" || reject "images/$v: ${why:-no such image in the file}"
 	# 받은 읽기 전용 서브볼륨은 다른 디렉터리로 옮길 수 없다. 읽기 전용 스냅숏을 뜨면 이름이 한 번에 생긴다
 	"$TOOL" snapshot "$inc/$v" "$TOP/images" "$v" >&2 || die "cannot name images/$v"
 	purge "$inc"

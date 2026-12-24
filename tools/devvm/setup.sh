@@ -18,6 +18,8 @@ packages=(
 	apt-utils
 	# 이미지 부팅(QEMU, UEFI 펌웨어)과 x86-64 교차 빌드(binfmt)
 	qemu-system-arm qemu-system-x86 qemu-utils qemu-efi-aarch64 ovmf qemu-user-binfmt swtpm swtpm-tools virtiofsd
+	# 설치 모드 시험(bsp/lenovo-tb375fc/initramfs/install-test)의 컴퓨터 쪽
+	fastboot
 	# 3D 가상 GPU(virtio-gpu-gl, virglrenderer)와 화면 없는 GL 화면(egl-headless). tools/image/vmctl.sh의 VMCTL_GPU=virgl
 	qemu-system-modules-opengl
 	# 자체 컴포넌트(Rust) 빌드. 툴체인은 rust-toolchain.toml에 고정한 버전을 rustup으로 받는다
