@@ -315,6 +315,7 @@ row.hero-row {
 .settings-window button.suggested-action:disabled,
 .sheet button.suggested-action:disabled {
   opacity: 0.5;
+  color: var(--accent-fg);
 }
 
 .settings-window button.destructive-action,

@@ -5,8 +5,8 @@
 # 자체 컴포넌트 꾸러미(tools/image/stage.sh, tools/package/build.sh, 꾸러미 스크립트)의 시험(2026-12-11). Rust·얼굴 엔진·foot
 # 빌드 없이 돈다: 저장소를 임시 디렉터리에 베끼고 무거운 빌드만 대역(이 컴퓨터의 /usr/bin/true를 베낀 ELF)으로 바꾼 뒤,
 # 진짜 stage.sh와 build.sh를 돌린다. 의존성은 진짜 dpkg-shlibdeps로 잰다.
-# 1) 만들기: 꾸러미 넷과 이미지에만 덮는 트리가 모은 파일을 빠짐없이 한 번씩 나누는지, 이미지의 mkosi.extra와 겹치지
-#    않는지, control(판, 같은 판 의존, 라이브러리 의존 합치기), 권한·소유자, conffiles, md5sums, 외부 크레이트 고지(바뀐 곳,
+# 1) 만들기: 꾸러미 다섯(공통 넷과 보드 하나)과 이미지에만 덮는 트리가 모은 파일을 빠짐없이 한 번씩 나누는지, 이미지에 덮는
+#    트리(mkosi.extra)의 파일이 모두 같은 내용으로 꾸러미에 있는지, control(판, 같은 판 의존, 라이브러리 의존 합치기), 권한·소유자, conffiles, md5sums, 외부 크레이트 고지(바뀐 곳,
 #    2026-12-11: cargo-about 대역으로 산출물마다 재료를 뽑고, 꾸러미마다 같은 원문은 한 번으로 합친다)
 # 2) 같은 입력이면 같은 .deb(파일 시각과 권한, umask가 달라도)
 # 3) 판: git 커밋 수, 바뀐 파일(+dirty), 얕은 클론(+shallow), BUNTOS_PACKAGE_VERSION, 잘못된 판, git 없는 트리
@@ -15,7 +15,7 @@
 #    cargo-about 깔기(작업 공간에서 한 번, 공유 cargo 대상 폴더 없이)와 그 실패
 # 5) dpkg로 깔기·올리기·지우기(통합, dpkg --root … --force-script-chrootless): Debian foot 돌리기(새로 깔 때, 꾸러미 이전의
 #    로컬 돌리기를 넘겨받을 때, Debian foot을 올릴 때, 지울 때, 처음 깔다 멈출 때, 다른 꾸러미가 돌리고 있을 때)
-#    이미지에만 있던 apt-guard.conf와 세션 스크립트 넘겨받기(옛 판, 손으로 넣은 새 판, 고친 판, 올리다 멈출 때)
+#    이미지에만 있던 파일 넘겨받기(옛 판, 손으로 넣은 새 판, 고친 판, 올리다 멈출 때), 기본 앱 목록 돌리기, 새 유닛 켜기
 # 6) 설정 맞대기: apt-guard의 GUARD_OWNED가 꾸러미 목록과 같고, 이미지에만 덮는 파일은 apt-guard가 지켜 본다
 # root가 아니어도 돈다(다른 루트에 까는 시험이라 --force-not-root). 필요한 것: dpkg-dev(dpkg-shlibdeps), git, python3.
 # 사용법: tools/package/test.sh
@@ -25,7 +25,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-for t in dpkg-deb dpkg dpkg-divert dpkg-shlibdeps git python3 tar cmp; do
+for t in dpkg-deb dpkg dpkg-divert dpkg-shlibdeps git python3 tar cmp systemctl; do
 	command -v "$t" >/dev/null || { echo "$t이 없다" >&2; exit 1; }
 done
 work=$(mktemp -d)
@@ -195,7 +195,7 @@ stage() {
 		BUNTOS_SHLIBDEPS_EXEC='' "$fake/tools/image/stage.sh" "$st" "$sh") >"$work/stage.out" 2>&1 ||
 		{ cat "$work/stage.out"; return 1; }
 }
-pkgbuild() { "$fake/tools/package/build.sh" --stage "$work/stage" --shlibs "$work/shlibs" --arch "$arch" "$@"; }
+pkgbuild() { "$fake/tools/package/build.sh" --stage "$work/stage" --shlibs "$work/shlibs" --arch "$arch" --board "$fake/bsp/lenovo-tb375fc" "$@"; }
 # 꾸러미 안의 파일 경로(폴더 빼고)
 deb_files() { dpkg-deb --fsys-tarfile "$1" | tar -t | sed -n 's|^\./|/|; /[^/]$/p' | sort; }
 field() { dpkg-deb -f "$1" "$2"; }
@@ -217,33 +217,47 @@ check "한 크레이트의 산출물은 같은 재료, cdylib은 lib<이름>.so�
 	 grep -q "dep-pam-buntos-face 0.1.0" "$work/shlibs/usr/lib/$(uname -m)-linux-gnu/security/pam_buntos_face.so.licenses.json"'
 pkgbuild --out "$work/out1" --image-only "$work/io1" >"$work/build.out" 2>&1 || { cat "$work/build.out"; exit 1; }
 ver=$base+r1.g$(sha)
-names=(buntos-agent buntos-desktop buntos-face buntos-foot)
-check "꾸러미 넷이 <이름>_<판>_<아키텍처>.deb로 나온다(판 $ver)" \
+names=(buntos-agent buntos-desktop buntos-face buntos-foot buntos-tb375fc-board)
+# 꾸러미의 control·copyright가 있는 폴더
+meta() { if [[ $1 == *-board ]]; then echo "$fake/bsp/lenovo-tb375fc/package"; else echo "$fake/tools/package/$1"; fi; }
+check "꾸러미 다섯이 <이름>_<판>_<아키텍처>.deb로 나온다(판 $ver)" \
 	'[[ $(cd "$work/out1" && ls) == "$(for n in "${names[@]}"; do echo "${n}_${ver}_$arch.deb"; done)" ]]'
-check "만든 꾸러미 경로를 한 줄씩 낸다" '[[ $(grep -c "\.deb$" "$work/build.out") == 4 ]]'
+check "만든 꾸러미 경로를 한 줄씩 낸다" '[[ $(grep -c "\.deb$" "$work/build.out") == 5 ]]'
 deb() { echo "$work/out1/${1}_${ver}_$arch.deb"; }
 # out1에 든 foot(아래에서 새 판을 모으면 stage의 것은 바뀐다)
 cp "$work/stage/usr/bin/foot" "$work/foot.v1"
 
-# 모은 파일 = 꾸러미 넷(build.sh가 얹는 문서 copyright·THIRD-PARTY-LICENSES 빼고) + 이미지에만 덮는 것, 겹침 없이.
+# 모은 파일과 보드 파일 = 꾸러미 다섯(build.sh가 얹는 문서 copyright·THIRD-PARTY-LICENSES 빼고) + 이미지에만 덮는 것, 겹침 없이.
 # 바뀐 곳(2026-12-11): 외부 크레이트 고지도 문서로 뺀다
-(cd "$work/stage" && find . \( -type f -o -type l \) -printf '/%P\n' | sort) >"$work/staged"
+for d in "$work/stage" "$fake/bsp/lenovo-tb375fc/mkosi.extra"; do
+	(cd "$d" && find . \( -type f -o -type l \) -printf '/%P\n')
+done | sort >"$work/staged"
 for n in "${names[@]}"; do
 	deb_files "$(deb "$n")" | grep -vxE "/usr/share/doc/$n/(copyright|THIRD-PARTY-LICENSES)" >"$work/files.$n"
 done
 (cd "$work/io1" && find . -type f -printf '/%P\n' | sort) >"$work/files.image-only"
 check "모은 파일이 꾸러미와 이미지 트리에 빠짐없이 한 번씩 든다" \
 	'cmp -s "$work/staged" <(sort "$work"/files.*) && [[ -z $(sort "$work"/files.* | uniq -d) ]]'
-check "이미지에만 덮는 것은 Debian 설정 파일과 같은 경로인 둘이다" \
-	'[[ $(cat "$work/files.image-only") == $(printf "/etc/greetd/config.toml\n/etc/xdg/foot/foot.ini") ]]'
+check "이미지에만 덮는 것은 Debian 설정 파일과 같은 경로인 넷이다" \
+	'[[ $(cat "$work/files.image-only") == $(printf "%s\n" /etc/greetd/config.toml /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/xdg/foot/foot.ini) ]]'
 check "자리 맞추기: bunt-comp는 desktop, bunt는 agent, 얼굴 엔진은 face, foot은 foot" \
 	'grep -qx /usr/bin/bunt-comp "$work/files.buntos-desktop" && grep -qx /usr/bin/bunt "$work/files.buntos-agent" &&
 	 grep -qx /usr/libexec/buntos/buntos-face-engine "$work/files.buntos-face" && [[ $(cat "$work/files.buntos-foot") == /usr/bin/foot ]]'
-# 이미지의 덮을 트리(mkosi.extra)는 꾸러미를 깐 뒤에 복사되므로 겹치면 dpkg가 모르는 사이에 꾸러미 파일을 덮는다
-mapfile -t extra_dirs < <(find "$repo/image" "$repo/bsp" -maxdepth 2 -name mkosi.extra -type d)
-overlap=$(for d in "${extra_dirs[@]}"; do (cd "$d" && find . \( -type f -o -type l \) -printf '/%P\n'); done | sort -u |
-	comm -12 - <(sort -u "$work"/files.*))
-check "이미지와 보드의 mkosi.extra(${#extra_dirs[@]}곳)와 겹치는 파일이 없다" '[[ -z $overlap ]] || { echo "$overlap"; false; }'
+# 이미지의 덮을 트리(mkosi.extra)는 꾸러미를 깐 뒤에 복사된다. 꾸러미에 없는 파일은 이미 깐 기기에 새 판이 가지 않고, 꾸러미와
+# 다른 파일은 dpkg가 모르는 사이에 꾸러미 파일을 덮는다. 새로 넣은 파일을 잊으면 여기서 걸린다
+extra_in_packages() {
+	local d rel n unpacked=$work/unpacked
+	rm -rf "$unpacked" && mkdir "$unpacked"
+	for n in "${names[@]}"; do dpkg-deb -x "$(deb "$n")" "$unpacked"; done
+	cp -a "$work/io1/." "$unpacked/"
+	for d in "$repo/image/mkosi.extra" "$repo"/bsp/*/mkosi.extra; do
+		while read -r rel; do
+			cmp -s "$d/$rel" "$unpacked/$rel" || { echo "$d/$rel 이 꾸러미에 없거나 다르다"; return 1; }
+			[[ $(stat -c %a "$d/$rel") == "$(stat -c %a "$unpacked/$rel")" ]] || { echo "$d/$rel 의 권한이 꾸러미와 다르다"; return 1; }
+		done < <(cd "$d" && find . \( -type f -o -type l \) -printf '%P\n')
+	done
+}
+check "이미지와 보드의 mkosi.extra 파일은 모두 같은 내용과 권한으로 꾸러미에 있다" 'extra_in_packages'
 
 check "control: 이름, 판, 아키텍처, 지은이, Source와 꾸러미별 값" \
 	'for n in "${names[@]}"; do d=$(deb "$n");
@@ -294,10 +308,15 @@ check "md5sums가 파일마다 한 줄이고 맞다" \
 	'for n in "${names[@]}"; do ctrl "$n"; rm -rf "$work/x"; mkdir "$work/x"; dpkg-deb -x "$(deb "$n")" "$work/x";
 	   docs=$(find "$work/x/usr/share/doc/$n" -type f | wc -l);
 	   [[ $(wc -l <"$work/ctrl/md5sums") == $(($(wc -l <"$work/files.$n") + docs)) ]] && (cd "$work/x" && md5sum --quiet -c "$work/ctrl/md5sums") || return 1; done'
-check "꾸러미 스크립트: foot은 preinst·postrm, desktop은 셋 다, face는 postinst·postrm, agent는 없다(0755)" \
-	'ctrl buntos-foot && [[ -x $work/ctrl/preinst && -x $work/ctrl/postrm && ! -e $work/ctrl/postinst ]] &&
-	 ctrl buntos-desktop && [[ -x $work/ctrl/preinst && -x $work/ctrl/postinst && -x $work/ctrl/postrm ]] && ctrl buntos-face && [[ -x $work/ctrl/postinst ]] &&
-	 ctrl buntos-agent && [[ ! -e $work/ctrl/preinst && ! -e $work/ctrl/postinst && ! -e $work/ctrl/postrm ]]'
+scripts_of() { ctrl "$1" && (cd "$work/ctrl" && find . -type f -perm 0755 -printf '%P\n' | sort | paste -sd' '); }
+check "꾸러미 스크립트: 켤 유닛이나 넘겨받을 설정이 있는 agent·desktop·보드는 셋 다, foot은 preinst·postrm, face는 postinst·postrm" \
+	'for n in buntos-agent buntos-desktop buntos-tb375fc-board; do [[ $(scripts_of "$n") == "postinst postrm preinst" ]] || return 1; done &&
+	 [[ $(scripts_of buntos-foot) == "postrm preinst" && $(scripts_of buntos-face) == "postinst postrm" ]]'
+check "꾸러미 스크립트에 채우지 않은 자리(@…@)가 없다" \
+	'for n in "${names[@]}"; do ctrl "$n"; ! grep -nE "@[A-Za-z]+@" "$work"/ctrl/{pre,post}{inst,rm} 2>/dev/null || return 1; done'
+check "보드 꾸러미: 커널과 같은 보드 이름이고 desktop에 같은 판으로 기댄다" \
+	'[[ $(field "$(deb buntos-tb375fc-board)" Depends) == "buntos-desktop (= $ver)" ]] &&
+	 [[ -e $fake/kernel/tb375fc/package.sh ]] && grep -q "buntos-tb375fc-kernel" "$fake/kernel/tb375fc/package.sh"'
 check "copyright가 /usr/share/doc/<꾸러미>/에 있다" \
 	'for n in "${names[@]}"; do deb_files "$(deb "$n")" | grep -qx "/usr/share/doc/$n/copyright" || return 1; done'
 # copyright의 Files: 글롭(* 빼고)마다 그 꾸러미에 맞는 파일이 있어야 한다(모델 이름이 바뀌면 라이선스 줄이 헛돈다)
@@ -311,15 +330,15 @@ copyright_globs_hit() {
 				[[ ${f#/} == $g ]] && hit=1
 			done <"$work/files.$n"
 			[[ -n $hit ]] || { echo "$n: $g"; return 1; }
-		done < <(sed -n 's/^Files: //p' "$fake/tools/package/$n/copyright" | tr ' ' '\n' | grep -vx '\*')
+		done < <(sed -n 's/^Files: //p' "$(meta "$n")/copyright" | tr ' ' '\n' | grep -vx '\*')
 	done
 }
 check "copyright의 Files: 글롭마다 꾸러미에 맞는 파일이 있다" 'copyright_globs_hit'
 # 외부 크레이트 고지(바뀐 곳, 2026-12-11)
 notice() { dpkg-deb --fsys-tarfile "$(deb "$1")" | tar -xO "./usr/share/doc/$1/THIRD-PARTY-LICENSES"; }
-check "Rust 프로그램이 든 꾸러미 셋에 THIRD-PARTY-LICENSES(0644)가 있고 foot에는 없다" \
+check "Rust 프로그램이 든 꾸러미 셋에 THIRD-PARTY-LICENSES(0644)가 있고 foot과 보드에는 없다" \
 	'for n in buntos-desktop buntos-agent buntos-face; do grep -q "^-rw-r--r-- .* ./usr/share/doc/$n/THIRD-PARTY-LICENSES$" "$work/list" || return 1; done &&
-	 ! grep -q "/usr/share/doc/buntos-foot/THIRD-PARTY-LICENSES" "$work/list"'
+	 ! grep -qE "/usr/share/doc/buntos-(foot|tb375fc-board)/THIRD-PARTY-LICENSES" "$work/list"'
 check "같은 원문은 꾸러미에 한 번, 그 크레이트들은 모두(desktop: 크레이트 다섯과 shared·shared-b)" \
 	'notice buntos-desktop >"$work/n.desktop" &&
 	 [[ $(grep -c "^MIT shared text$" "$work/n.desktop") == 1 && $(grep -o "shared 1\.0\.0" "$work/n.desktop" | wc -l) == 1 &&
@@ -357,7 +376,7 @@ check "얕은 클론은 r0에 +shallow" \
 	'[[ $(verof "$work/shallow/tools/package/build.sh" --stage "$work/stage" --shlibs "$work/shlibs" --arch "$arch") == "$base+r0.g$(sha)+shallow" ]]'
 check "BUNTOS_PACKAGE_VERSION을 그대로 쓴다" '[[ $(BUNTOS_PACKAGE_VERSION=1.2.3+x verof pkgbuild) == 1.2.3+x ]]'
 check "--out을 먼저 비워 지난 판의 .deb가 남지 않는다(mkosi가 한 꾸러미의 두 판을 보지 않게)" \
-	'[[ $(ls "$work/v" | wc -l) == 4 && -z $(ls "$work/v" | grep -v "_1.2.3+x_") ]]'
+	'[[ $(ls "$work/v" | wc -l) == 5 && -z $(ls "$work/v" | grep -v "_1.2.3+x_") ]]'
 check "Debian 판 꼴이 아닌 판(빈칸, 에포크, 개정)은 막는다" \
 	'for v in "1.0 x" 1:2.0 1.0-1 x1.0; do BUNTOS_PACKAGE_VERSION=$v fails "Debian 판 꼴이 아니다" pkgbuild --out "$work/v" || return 1; done'
 mkdir -p "$work/nogit/tools"
@@ -438,13 +457,30 @@ python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); m["packages"].ap
 check "두 크레이트가 같은 이름의 산출물을 만들면 멈춘다" 'FAKE_METADATA=$work/metadata.twin.json fails "하나로 정하지 못했다" lic bunt /usr/bin/bunt'
 check "이미지 안 경로가 절대 경로가 아니거나 ..가 들면 멈춘다" \
 	'fails "경로가 이상하다" lic bunt usr/bin/bunt && fails "경로가 이상하다" lic bunt /usr/../bunt'
+# 보드 꾸러미와 꾸러미 스크립트의 공통 토막
+cp -a "$fake/bsp/lenovo-tb375fc" "$work/board"
+bad_board() { fails "$1" "$fake/tools/package/build.sh" --stage "$work/stage" --shlibs "$work/shlibs" --arch "$arch" \
+	--out "$work/v" --image-only "$work/vio" --board "$work/board"; }
+mkdir -p "$work/board/mkosi.extra/usr/bin" && echo x >"$work/board/mkosi.extra/usr/bin/bunt"
+check "보드 파일이 공통 꾸러미의 파일과 겹치면 멈춘다" 'bad_board "보드 꾸러미와 공통 꾸러미에 함께"'
+rm -r "$work/board/mkosi.extra/usr/bin"
+echo "$(printf x | sha256sum | cut -c1-64) /etc/nothere.conf" >>"$work/board/package/takeover"
+check "넘겨받는다고 적은 설정 파일이 꾸러미에 없으면 멈춘다" 'bad_board "/etc/nothere.conf 이 꾸러미에 없다"'
+echo "123 /etc/apt/preferences.d/buntos.pref" >"$work/board/package/takeover"
+check "넘겨받기 표의 꼴이 다르면 멈춘다" 'bad_board "takeover 줄이"'
+cp "$fake/bsp/lenovo-tb375fc/package/takeover" "$work/board/package/takeover"
+printf '#!/bin/sh\nexit 0\n' >"$work/board/package/postinst"
+check "공통 토막이 필요한 꾸러미의 스크립트에 끼울 줄이 없으면 멈춘다" 'bad_board "#@common@ 줄이 없다"'
+rm "$work/board/package/postinst"
+cp "$work/board/board/tb375fc.conf" "$work/board/board/other.conf"
+check "보드 이름을 하나로 정하지 못하면 멈춘다" 'bad_board "하나 있어야 한다"'
 check "이미지에만 덮는 파일이 있는데 --image-only가 없다" 'fails "--image-only가 없다" pkgbuild --out "$work/v"'
 mkdir -p "$work/empty"
 check "빈 트리" 'fails "파일이 없다" "$fake/tools/package/build.sh" --stage "$work/empty" --shlibs "$work/shlibs" --arch "$arch" --out "$work/v"'
 check "아키텍처는 arm64나 amd64" 'fails "--arch" pkgbuild --out "$work/v" --image-only "$work/vio" --arch i386'
 echo "buntos-agent /usr/bin/bunt-gone" >>"$fake/tools/package/files.list"
 pkgbuild --out "$work/out1" --image-only "$work/io1" >/dev/null 2>&1 || true
-check "같은 --out으로 실패해도 그 안의 꾸러미를 지우지 않는다(나누기가 끝나야 --out을 비운다)" '[[ $(ls "$work/out1" | wc -l) == 4 ]]'
+check "같은 --out으로 실패해도 그 안의 꾸러미를 지우지 않는다(나누기가 끝나야 --out을 비운다)" '[[ $(ls "$work/out1" | wc -l) == 5 ]]'
 restore
 
 echo "== dpkg로 깔기·올리기·지우기"
@@ -490,7 +526,7 @@ debs=("$work"/out1/*.deb)
 fresh_root
 dpkgr -i "$work/foot_1.deb"
 dpkgr -i "${debs[@]}"
-check "새 루트(Debian foot 다음)에 넷을 깐다" \
+check "새 루트(Debian foot 다음)에 다섯을 깐다" \
 	'[[ $rc == 0 ]] && for n in "${names[@]}"; do [[ $(status "$n") == "install ok installed" ]] || return 1; done || { cat "$work/dpkg.out"; false; }'
 check "/usr/bin/foot은 우리 것, Debian 것은 .dpkg-dist, 돌리기는 buntos-foot의 것" \
 	'cmp -s "$r/usr/bin/foot" "$work/foot.v1" && grep -qx "debian foot 1" "$r/usr/bin/foot.dpkg-dist" && [[ $(owner) == buntos-foot ]]'
@@ -513,12 +549,12 @@ check "새 판으로 올린다(r3), 파일이 새 것이 된다" \
 	'[[ $rc == 0 && $(dpkg-query --root="$r" -W -f "\${Version}" buntos-desktop) == "$ver4" ]] && grep -aq "bunt-comp 2" "$r/usr/bin/bunt-comp" &&
 	 grep -aq "buntos foot 2" "$r/usr/bin/foot" && grep -qx "debian foot 2" "$r/usr/bin/foot.dpkg-dist" && [[ $(owner) == buntos-foot ]]'
 check "올려도 .dpkg-new·.dpkg-old 따위가 남지 않는다" '[[ -z $(find "$r" -name "*.dpkg-new" -o -name "*.dpkg-old" -o -name "*.dpkg-tmp") ]]'
-dpkgr -r buntos-desktop buntos-agent buntos-face buntos-foot
-check "넷을 지우면 Debian foot이 /usr/bin/foot으로 돌아오고 돌리기가 없다" \
+dpkgr -r "${names[@]}"
+check "다섯을 지우면 Debian foot이 /usr/bin/foot으로 돌아오고 돌리기가 없다" \
 	'[[ $rc == 0 && -z $(owner) && ! -e $r/usr/bin/foot.dpkg-dist ]] && grep -qx "debian foot 2" "$r/usr/bin/foot"'
 check "지우면 우리 파일이 없고 설정 파일만 남는다(rc)" \
 	'[[ ! -e $r/usr/bin/bunt-comp && ! -e $r/usr/libexec/buntos/buntos-face-engine && -e $r/etc/buntos/greeter.toml && $(status buntos-desktop) == "deinstall ok config-files" ]]'
-dpkgr -P buntos-desktop buntos-agent buntos-face buntos-foot
+dpkgr -P "${names[@]}"
 check "다 지우면(purge) 설정 파일도 없다" '[[ $rc == 0 && ! -e $r/etc/buntos/greeter.toml && ! -e $r/etc/pam.d/buntos-face ]]'
 
 # 꾸러미 이전의 이미지: Debian foot 위에 이미지 트리가 우리 foot을 덮고 apt-guard install이 로컬 돌리기를 걸었다
@@ -535,12 +571,12 @@ check "꾸러미 이전 이미지: 로컬 돌리기를 넘겨받아 깐다" \
 	'[[ $rc == 0 && $(owner) == buntos-foot ]] && cmp -s "$r/usr/bin/foot" "$work/foot.v1" && [[ ! -e $r/usr/bin/foot.dpkg-dist ]]'
 dpkgr -i "$work/foot_2.deb"
 check "그 뒤 Debian foot을 올리면 .dpkg-dist로 받는다" '[[ $rc == 0 ]] && grep -qx "debian foot 2" "$r/usr/bin/foot.dpkg-dist" && cmp -s "$r/usr/bin/foot" "$work/foot.v1"'
-dpkgr -r buntos-desktop buntos-foot
+dpkgr -r buntos-tb375fc-board buntos-desktop buntos-foot
 check "buntos-foot을 지우면 Debian foot이 돌아온다" '[[ $rc == 0 && -z $(owner) ]] && grep -qx "debian foot 2" "$r/usr/bin/foot"'
 
 old_image
 dpkgr -i "${debs[@]}"
-dpkgr -r buntos-desktop buntos-foot
+dpkgr -r buntos-tb375fc-board buntos-desktop buntos-foot
 check "Debian foot을 올리기 전에 buntos-foot을 지우면 되돌릴 것이 없어 다시 깔라고 알린다" \
 	'[[ $rc == 0 && -z $(owner) && ! -e $r/usr/bin/foot ]] && grep -q "reinstall foot" "$work/dpkg.out"'
 
@@ -632,6 +668,69 @@ check "판을 올리다 멈추면 옛 설정과 세션 스크립트가 돌아온
 	'[[ $rc != 0 && $(cat "$r$g_conf") == shipped && $(cat "$r/usr/libexec/buntos/session") == "old session" && -z $(leftovers) ]] ||
 	 { cat "$work/dpkg.out"; leftovers; false; }'
 
+# 이미지에 덮던 파일(mkosi.extra) 전부 넘겨받기: 1.0.5까지의 이미지처럼 그 파일들이 dpkg가 모르는 채 있고 기본 앱 목록에 로컬
+# 돌리기가 걸린 루트에, 그 뒤로 설정 파일이 모두 바뀐 판을 깐다
+apps=/usr/share/applications/mimeapps.list
+apps_owner() { dpkg-divert --root="$r" --listpackage "$apps"; }
+extra_conf=() # 이미지에만 있던 설정 파일(지금 판의 해시가 넘겨받기 표에 있어야 한다)
+while read -r f; do
+	[[ $f == /etc/pam.d/sudo || $f == /etc/pam.d/sudo-i ]] || extra_conf+=("$f")
+done < <(for d in image bsp/lenovo-tb375fc; do (cd "$repo/$d/mkosi.extra" && find ./etc -type f -printf '/%P\n' | sed 's|^/|/etc/|'); done)
+desktop_like 4.2 "" "rm -r etc/apt etc/pam.d etc/xdg etc/buntos/apt-guard.conf usr/libexec/buntos usr/lib/buntos usr/lib/systemd usr/sbin usr/local \
+	usr/share/applications/mimeapps.list DEBIAN/*inst DEBIAN/postrm; grep greeter DEBIAN/conffiles >c; mv c DEBIAN/conffiles"
+next_debs() {
+	local n d f
+	for n in "${names[@]}"; do
+		d=$work/next.$n
+		rm -rf "$d"
+		dpkg-deb -R "$(deb "$n")" "$d"
+		for f in "${extra_conf[@]}"; do
+			[[ ! -f $d$f ]] || echo "# next" >>"$d$f"
+		done
+		dpkg-deb --root-owner-group --build "$d" "$work/next_$n.deb" >/dev/null
+	done
+}
+next_debs
+overlay_image() {
+	fresh_root
+	dpkgr -i "$work/dlike_4.2.deb"
+	cp -a "$repo/image/mkosi.extra/." "$repo/bsp/lenovo-tb375fc/mkosi.extra/." "$r/"
+	dpkg-divert --root="$r" --quiet --local --no-rename --divert "$apps.dpkg-dist" --add "$apps"
+}
+overlay_image
+# 사용자가 고친 설정, 이 기기에 아직 없는 유닛 셋, 꺼 둔 유닛
+echo "# mine" >>"$r/etc/xdg/fcitx5/profile"
+rm "$r/usr/lib/systemd/system/buntos-power-profile.service" "$r/usr/lib/systemd/system/swap-swapfile.swap" \
+	"$r/usr/lib/systemd/user/buntos-auto-brightness.service"
+echo "disable buntos-power-profile.service" >"$r/usr/lib/systemd/system-preset/00-off.preset"
+up "$work"/next_*.deb
+check "옛 이미지의 파일을 모두 넘겨받아 깐다(공통과 보드)" \
+	'[[ $rc == 0 ]] && for n in "${names[@]}"; do [[ $(status "$n") == "install ok installed" ]] || return 1; done || { cat "$work/dpkg.out"; false; }'
+check "이미지가 낸 그대로인 설정 파일 ${#extra_conf[@]}개는 새 판이 되고, 고친 하나만 남는다" \
+	'for f in "${extra_conf[@]}"; do
+	   if [[ $f == /etc/xdg/fcitx5/profile ]]; then [[ $(tail -n 1 "$r$f") == "# mine" && $(tail -n 1 "$r$f.dpkg-dist") == "# next" ]];
+	   else [[ $(tail -n 1 "$r$f") == "# next" ]]; fi || { echo "$f"; return 1; }; done; [[ $(leftovers) == "$r/etc/xdg/fcitx5/profile.dpkg-dist" ]]'
+check "기본 앱 목록의 로컬 돌리기를 buntos-desktop이 넘겨받고 파일은 제자리다" \
+	'[[ $(apps_owner) == buntos-desktop ]] && cmp -s "$r$apps" "$repo/image/mkosi.extra$apps"'
+wants() { find "$r/etc/systemd" -name "$1" 2>/dev/null; }
+check "새로 온 유닛은 프리셋대로 켠다(사용자 유닛도), 프리셋이 끈 것은 켜지 않는다" \
+	'[[ -n $(wants swap-swapfile.swap) && $(wants buntos-auto-brightness.service) == "$r/etc/systemd/user/"* && -z $(wants buntos-power-profile.service) ]]'
+check "전부터 있던 유닛은 꺼져 있어도 켜지 않는다" '[[ -z $(wants buntos-bluetooth.service) && -z $(wants buntos-wifi-boot-kick.service) ]]'
+check "새 유닛을 적어 둔 파일이 남지 않는다" '[[ -z $(find "$r/var/lib/buntos" -name "new-units.*" 2>/dev/null) ]]'
+rm -r "$r/etc/systemd"
+up "$work"/next_*.deb
+check "같은 유닛을 다시 켜지 않는다(사용자가 끈 뒤 판을 올릴 때)" '[[ $rc == 0 && -z $(wants "*.s*") ]]'
+dpkgr -r "${names[@]}"
+check "지우면 기본 앱 목록의 돌리기를 푼다" '[[ $rc == 0 && -z $(apps_owner) && ! -e $r$apps ]] || { cat "$work/dpkg.out"; false; }'
+overlay_image
+dpkg --root="$r" --force-script-chrootless --force-not-root --force-depends --log=/dev/null -P buntos-desktop >/dev/null 2>&1
+dpkgr -i "$work/clash2.deb"
+up "$work/next_buntos-desktop.deb"
+check "처음 깔다 멈추면 설정 파일과 로컬 돌리기가 그대로다" \
+	'[[ $rc != 0 && $(apps_owner) == LOCAL && -z $(leftovers) && ! -e $r/var/lib/buntos/new-units.buntos-desktop ]] &&
+	 cmp -s "$r$apps" "$repo/image/mkosi.extra$apps" && cmp -s "$r/etc/pam.d/bunt-lock" "$repo/image/mkosi.extra/etc/pam.d/bunt-lock" ||
+	 { cat "$work/dpkg.out"; leftovers; false; }'
+
 echo "== 진짜 작업 공간의 외부 크레이트 고지(REAL_CARGO_ABOUT)"
 if [[ -n ${REAL_CARGO_ABOUT:-} ]]; then
 	mapfile -t real < <(sed -n '/^rust=(/,/^)/p' "$repo/tools/image/stage.sh" | awk '$1 !~ /^(#|rust=|\))/ { print $1; print $2 }' |
@@ -650,9 +749,10 @@ fi
 echo "== 설정 맞대기"
 conf=$repo/image/apt-guard.conf
 owned=$(bash -c '. "$1"; printf "%s\n" "${GUARD_OWNED[@]}"' _ "$conf" | sort)
-check "apt-guard의 GUARD_OWNED가 꾸러미 목록과 같다" '[[ $owned == "$(printf "%s\n" "${names[@]}")" ]]'
+check "apt-guard의 GUARD_OWNED가 꾸러미 목록과 같다(보드 꾸러미는 buntos-*-board)" \
+	'[[ $owned == "$(printf "%s\n" "${names[@]/#buntos-tb375fc-board/buntos-*-board}" | sort)" ]]'
 divert=$(bash -c '. "$1"; printf "%s\n" "${GUARD_DIVERT[@]}"' _ "$conf")
-check "GUARD_DIVERT는 꾸러미가 가진 경로를 돌리지 않는다(buntos-foot이 돌린다)" \
+check "GUARD_DIVERT는 꾸러미가 가진 경로를 돌리지 않는다(그 꾸러미가 돌린다)" \
 	'[[ -z $(comm -12 <(sort <<<"$divert") <(sort -u "$work"/files.buntos-*)) ]]'
 paths=$(bash -c 'cd / && . "$1"; printf "%s\n" "${GUARD_PATHS[@]}"' _ "$conf")
 check "보드 파일은 켜져 있는 커널의 보드 이름으로 찾을 수 있는 이름이다(bsp/*/board/<보드>.conf)" \

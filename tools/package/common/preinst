@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 이미지가 낸 그대로인 설정 파일은 비켜 두어 새 판이 들어가게 한다. 전에는 이미지에만 있던 파일이라 이미 깐 기기에는
+# dpkg가 모르는 옛 판이 남아 있고, 그대로 두면 dpkg는 사용자가 고친 설정 파일로 보아 새 판을 .dpkg-dist로만 둔다. 고친 파일은
+# 남긴다. 비켜 둔 것은 postinst가 지우고, 깔다 멈추면 postrm이 되돌린다. 한 번 넘겨받은 뒤의 판 올리기는 dpkg가 한다.
+# 이 기기에 아직 없는 유닛은 적어 두어 postinst가 켜게 한다. 적힌 채 남은 것(풀고 나서 멈춘 때)은 지우지 않고 잇는다
+case "$1" in
+install | upgrade)
+	owned=$(dpkg-query -W -f '${Conffiles}\n' @PACKAGE@ 2>/dev/null) || owned=
+	while read -r sum name; do
+		conf=${DPKG_ROOT:-}$name
+		if [ -z "$name" ] || [ ! -f "$conf" ]; then
+			continue
+		fi
+		# 이 꾸러미가 이미 깐 적이 있는 설정 파일. 풀기만 한 것은 해시 자리에 newconffile이 적힌다
+		if printf '%s\n' "$owned" | grep -Eq "^ $name [0-9a-f]{32}"; then
+			continue
+		fi
+		if [ "$(sha256sum <"$conf" | cut -c1-64)" = "$sum" ]; then
+			mv "$conf" "$conf.dpkg-bak"
+		fi
+	done <<'SHIPPED'
+@TAKEOVER@
+SHIPPED
+	new=${DPKG_ROOT:-}/var/lib/buntos/new-units.@PACKAGE@
+	for unit in @UNITS@; do
+		if [ ! -e "${DPKG_ROOT:-}/usr/lib/systemd/$unit" ]; then
+			mkdir -p "${new%/*}"
+			echo "$unit" >>"$new"
+		fi
+	done
+	;;
+esac

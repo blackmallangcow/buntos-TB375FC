@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 buntOS contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 사용자가 설치한 것의 목록과 지우기. 이미지에 든 패키지(/usr/share/buntos/base-packages)와 다른 패키지가 필요해서
-//! 들어온 패키지(apt의 자동 설치 표시)는 보이지 않는다: 시스템의 일부를 지우지 않게 하고, 의존성은 패키지 관리자의 일로
-//! 둔다.
+//! 사용자가 설치한 것의 목록과 지우기. 이미지에 든 패키지(/usr/share/buntos/base-packages), 업데이트로 들어온 buntOS의
+//! 패키지, 다른 패키지가 필요해서 들어온 패키지(apt의 자동 설치 표시)는 보이지 않는다: 시스템의 일부를 지우지 않게 하고,
+//! 의존성은 패키지 관리자의 일로 둔다.
 //!
 //! 이 파일의 목록 함수는 명령을 실행하고 파일을 읽으므로 주 스레드에서 부르지 않는다
 
@@ -17,7 +17,7 @@ use std::{
 use crate::{
     appimage, flatpak,
     package::DesktopEntry,
-    packagekit::{self, FLAG_SIMULATE, Failure, Plan, Watch},
+    packagekit::{self, FLAG_SIMULATE, Failure, Plan, Watch, updates::is_buntos},
 };
 
 const BASE_PACKAGES: &str = "/usr/share/buntos/base-packages";
@@ -75,7 +75,7 @@ pub fn parse_dpkg_list(text: &str) -> Vec<DpkgLine> {
         .collect()
 }
 
-/// 사용자가 고른 패키지: 이미지에 없고 자동으로 들어오지 않은 것. 이름에 붙은 :arch는 떼고 비교한다
+/// 사용자가 고른 패키지: 이미지에도 buntOS에도 없고 자동으로 들어오지 않은 것. 이름에 붙은 :arch는 떼고 비교한다
 pub fn user_packages(
     all: Vec<DpkgLine>,
     base: &HashSet<String>,
@@ -84,7 +84,7 @@ pub fn user_packages(
     all.into_iter()
         .filter(|line| {
             let name = plain_name(&line.name);
-            !base.contains(name) && !automatic.contains(name)
+            !base.contains(name) && !is_buntos(name) && !automatic.contains(name)
         })
         .collect()
 }
@@ -457,6 +457,9 @@ mod tests {
                 line("libfoo1"),
                 line("wine:i386"),
                 line("libc6:arm64"),
+                // 이미지가 나온 뒤에 생긴 보드 꾸러미와 새 커널
+                line("buntos-tb375fc-board"),
+                line("buntos-tb375fc-kernel-395"),
             ],
             &set(&["nautilus", "libc6"]),
             &set(&["libfoo1"]),

@@ -17,7 +17,7 @@ use std::{
 use bunt_i18n::{FluentArgs, Translations};
 use bunt_packagekit::{
     self as packagekit, Failure, Watch,
-    updates::{self, Kernel, KernelRelease, Updates},
+    updates::{self, Batch, BoardOffers, KernelRelease, Updates},
 };
 use gtk4::{gio, glib, prelude::*};
 
@@ -92,23 +92,23 @@ impl Checker {
             ..Watch::default()
         };
         packagekit::refresh_cache(&watch).await?;
-        let updates = updates::sort(&packagekit::get_updates(&watch).await?);
-        let kernel = match running_kernel() {
-            Some(running) => updates::newer_kernel(&running, &watch).await?,
-            None => None,
-        };
+        let mut updates = updates::sort(&packagekit::get_updates(&watch).await?);
         // 하면 안 되는 업데이트는 알리지 않는다
-        if updates.removes_buntos() || (updates.is_empty() && kernel.is_none()) {
+        if updates.parts_break_buntos() {
+            updates.parts = Batch::default();
+        }
+        let board = match running_kernel() {
+            Some(running) => updates::board_offers(&running.board, Some(&running), &watch).await?,
+            None => BoardOffers::default(),
+        };
+        if updates == Updates::default() && board == BoardOffers::default() {
             return Ok(());
         }
-        let fingerprint = fingerprint(&updates, kernel.as_ref());
+        let fingerprint = fingerprint(&updates, &board);
         if self.settings.string(NOTIFIED_KEY) == fingerprint {
             return Ok(());
         }
-        match self
-            .notify(&summary(&self.tr, &updates, kernel.as_ref()))
-            .await
-        {
+        match self.notify(&summary(&self.tr, &updates, &board)).await {
             Ok(()) => {
                 let _ = self.settings.set_string(NOTIFIED_KEY, &fingerprint);
             }
@@ -179,41 +179,50 @@ fn running_kernel() -> Option<KernelRelease> {
 }
 
 /// 같은 업데이트인지 견줄 짧은 글
-fn fingerprint(updates: &Updates, kernel: Option<&Kernel>) -> String {
-    let mut ids: Vec<&str> = updates.ids.iter().map(String::as_str).collect();
-    ids.extend(kernel.map(|kernel| kernel.id.as_str()));
+fn fingerprint(updates: &Updates, board: &BoardOffers) -> String {
+    let mut ids: Vec<&str> = [&updates.buntos, &updates.parts]
+        .into_iter()
+        .flat_map(|batch| &batch.ids)
+        .chain(board.kernel.as_ref().map(|kernel| &kernel.id))
+        .chain(&board.support)
+        .map(String::as_str)
+        .collect();
     ids.sort_unstable();
     glib::compute_checksum_for_string(glib::ChecksumType::Sha256, ids.join("\n"))
         .map(Into::into)
         .unwrap_or_default()
 }
 
-/// "buntOS, 커널 #395, 앱과 시스템 부품 10개(보안 고침 3개)"
-fn summary(tr: &Translations, updates: &Updates, kernel: Option<&Kernel>) -> String {
-    let mut parts = Vec::new();
+/// "buntOS 1.0.6, 커널 #395, 앱과 시스템 부품 10개(보안 고침 3개)"
+fn summary(tr: &Translations, updates: &Updates, board: &BoardOffers) -> String {
+    let mut names = Vec::new();
     let mut args = FluentArgs::new();
-    if updates.buntos.is_some() {
-        parts.push("buntOS".to_owned());
+    if let Some(version) = updates.version() {
+        let (number, _build) = updates::split_version(version);
+        names.push(format!("buntOS {number}"));
+    } else if !updates.buntos.is_empty() || board.support.is_some() {
+        names.push("buntOS".to_owned());
     }
-    if let Some(kernel) = kernel {
+    if let Some(kernel) = &board.kernel {
         // 번호는 이름이라 자릿수를 나누지 않는다
         args.set("build", kernel.build.to_string());
-        parts.push(tr.get_with("updates-kernel", &args));
+        names.push(tr.get_with("updates-kernel", &args));
     }
-    args.set("count", updates.packages.len());
-    args.set("security", updates.security_count());
-    if updates.security_count() > 0 {
-        parts.push(tr.get_with("updates-packages-security", &args));
-    } else if !updates.packages.is_empty() {
-        parts.push(tr.get_with("updates-packages", &args));
+    let parts = &updates.parts;
+    args.set("count", parts.packages.len());
+    args.set("security", parts.security_count());
+    if parts.security_count() > 0 {
+        names.push(tr.get_with("updates-packages-security", &args));
+    } else if !parts.packages.is_empty() {
+        names.push(tr.get_with("updates-packages", &args));
     }
-    parts.join(&tr.get("updates-separator"))
+    names.join(&tr.get("updates-separator"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bunt_packagekit::{PackageLine, info};
+    use bunt_packagekit::{PackageLine, info, updates::Kernel};
 
     fn updates(lines: &[(u32, &str)]) -> Updates {
         let lines: Vec<PackageLine> = lines
@@ -227,10 +236,20 @@ mod tests {
         updates::sort(&lines)
     }
 
-    fn kernel(build: u32) -> Kernel {
-        Kernel {
-            build,
-            id: format!("buntos-tb375fc-kernel-{build};7.2.12-{build};arm64;buntos"),
+    fn kernel(build: u32) -> BoardOffers {
+        BoardOffers {
+            kernel: Some(Kernel {
+                build,
+                id: format!("buntos-tb375fc-kernel-{build};7.2.12-{build};arm64;buntos"),
+            }),
+            support: None,
+        }
+    }
+
+    fn support() -> BoardOffers {
+        BoardOffers {
+            kernel: None,
+            support: Some("buntos-tb375fc-board;1.0.6+r1020.gabc;arm64;buntos".to_owned()),
         }
     }
 
@@ -245,33 +264,33 @@ mod tests {
     fn the_same_updates_have_the_same_fingerprint() {
         let bash = (info::NORMAL, "bash;5.3-4;arm64;debian");
         let openssl = (info::SECURITY, "openssl;3.6-2;arm64;debian");
-        let first = fingerprint(&updates(&[bash, openssl]), None);
+        let none = BoardOffers::default();
+        let first = fingerprint(&updates(&[bash, openssl]), &none);
         // 서비스가 다른 차례로 줘도 같다
-        assert_eq!(first, fingerprint(&updates(&[openssl, bash]), None));
-        assert_ne!(first, fingerprint(&updates(&[bash]), None));
-        assert_ne!(
-            first,
-            fingerprint(&updates(&[bash, openssl]), Some(&kernel(395)))
-        );
+        assert_eq!(first, fingerprint(&updates(&[openssl, bash]), &none));
+        assert_ne!(first, fingerprint(&updates(&[bash]), &none));
+        for board in [kernel(395), support()] {
+            assert_ne!(first, fingerprint(&updates(&[bash, openssl]), &board));
+        }
     }
 
     #[test]
     fn the_notification_says_what_is_new() {
         let tr = Translations::from_source("ko", include_str!("../../i18n/ko/bunt-shell.ftl"));
         let many = updates(&[
-            (info::NORMAL, "buntos-desktop;0.1.0+r1020.gabc;arm64;buntos"),
+            (info::NORMAL, "buntos-desktop;1.0.6+r1020.gabc;arm64;buntos"),
             (info::NORMAL, "bash;5.3-4;arm64;debian"),
             (info::SECURITY, "openssl;3.6-2;arm64;debian"),
         ]);
         assert_eq!(
-            summary(&tr, &many, Some(&kernel(1395))),
-            "buntOS, 커널 #1395, 앱과 시스템 부품 2개(보안 고침 1개)"
+            summary(&tr, &many, &kernel(1395)),
+            "buntOS 1.0.6, 커널 #1395, 앱과 시스템 부품 2개(보안 고침 1개)"
         );
         let one = updates(&[(info::NORMAL, "bash;5.3-4;arm64;debian")]);
-        assert_eq!(summary(&tr, &one, None), "앱과 시스템 부품 1개");
-        assert_eq!(
-            summary(&tr, &Updates::default(), Some(&kernel(395))),
-            "커널 #395"
-        );
+        let none = BoardOffers::default();
+        assert_eq!(summary(&tr, &one, &none), "앱과 시스템 부품 1개");
+        let nothing = Updates::default();
+        assert_eq!(summary(&tr, &nothing, &kernel(395)), "커널 #395");
+        assert_eq!(summary(&tr, &nothing, &support()), "buntOS");
     }
 }

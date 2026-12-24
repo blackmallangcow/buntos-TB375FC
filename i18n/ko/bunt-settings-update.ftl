@@ -12,12 +12,15 @@ update-available = 업데이트가 있습니다
 update-needs-restart = 설치한 뒤 다시 시작해야 합니다
 update-now = 지금 업데이트
 update-none = 최신 상태입니다
+# 앱과 시스템 부품의 업데이트는 남아 있을 때
+update-none-buntos = buntOS는 최신 상태입니다
 update-last-check = 마지막 확인: { $when }
 update-check = 지금 확인
 update-check-again = 다시 확인
 update-check-failed = 업데이트를 확인하지 못했습니다
 update-install-failed = 업데이트를 설치하지 못했습니다
 update-kernel-failed = 커널을 설치하지 못했습니다
+update-parts-failed = 앱과 시스템 부품을 업데이트하지 못했습니다
 update-retry = 다시 시도
 update-broken = 아직 업데이트할 수 없습니다
 update-broken-description = 저장소의 패키지가 서로 맞지 않아, 지금 업데이트하면 buntOS가 지워집니다. 며칠 뒤에 다시 확인하십시오.
@@ -30,13 +33,18 @@ update-downloading = 내려받는 중…
 update-installing = 설치하는 중…
 update-kernel-downloading = 커널을 내려받는 중…
 update-kernel-installing = 커널을 설치하는 중…
+update-parts-downloading = 앱과 시스템 부품을 내려받는 중…
+update-parts-installing = 앱과 시스템 부품을 설치하는 중…
 update-progress-size = { $size } 중 { $percent }%
 update-progress-percent = { $percent }%
 update-keep-power = 끝날 때까지 전원을 끄지 마십시오.
 
-# 카드 아래쪽: 바뀌는 것
-update-buntos-description = 화면, 시스템 설정, AI 에이전트
+# 바뀌는 것
+# 이 기기의 파일을 담은 꾸러미만 빠져 있을 때
+update-buntos-device = 이 기기용 시스템 파일
 update-parts-title = 앱과 시스템 부품
+update-parts-now = 업데이트
+update-parts-broken = 저장소의 패키지가 아직 서로 맞지 않습니다. 며칠 뒤에 다시 확인하십시오.
 update-parts-count = { $count }개
 update-parts-security = { $count }개 · 보안 고침 { $security }개 포함
 update-details = 자세히…

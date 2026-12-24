@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 이 꾸러미가 넘겨받는 설정 파일. 꼴과 뜻은 tools/package/buntos-desktop/takeover와 같다
+54454ddb07b64c9a4cf4081aed4c05e727e64a863826f0b4c58e45058932a531 /etc/apt/preferences.d/70-buntos-tb375fc
+0a2d0a624abad97cd2a1259dca7689426febd6092cd4f8a54eaefab994f5c651 /etc/apt/preferences.d/buntos.pref
+e094c9c4ddbe7c3d3ad1f4995202e13e6761f0cd57ad6120992972d8da092f65 /etc/apt/sources.list.d/buntos.sources
+f517cfafe08960a8f29d560883dde21eb77ca91be0c82bff23048c22e70b191f /etc/buntos/apt-guard.conf.d/50-tb375fc.conf
+6822542ddc4c1b1c358b674f9a7674cd907e6007687c2d8a37ffcc1c9caa1ee9 /etc/buntos/apt-guard.conf.d/50-tb375fc.conf
+989575722f576a463419ec38f251ca144c019b7b3a8b4b69b8a92f40e2191246 /etc/buntos/apt-guard.conf.d/50-tb375fc.conf

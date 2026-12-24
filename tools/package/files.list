@@ -6,7 +6,8 @@
 # tools/package/build.sh는 모은 파일이 정확히 한 줄에만 맞아야 하고, 줄마다 맞는 파일이 하나는 있어야 꾸러미를 만든다.
 # 꾸러미 자리의 -는 꾸러미에 넣지 않고 이미지에만 덮는 파일이다. Debian 꾸러미가 같은 경로를 설정 파일(conffile)로 가져
 # 꾸러미로는 덮을 수 없다(dpkg가 두 꾸러미의 같은 파일을 받지 않는다). 그 꾸러미의 판 올리기는 --force-confold가 이것을
-# 남긴다. 이 둘을 업데이트로 바꾸려면 greetd의 --config나 XDG 설정 경로로 옮긴다(설계안 7.1a절)
+# 남긴다. 업데이트로 바꾸려면 greetd의 --config나 XDG 설정 경로로 옮긴다(설계안 7.1a절)
+# 보드 파일(bsp/<보드>/mkosi.extra)은 여기 적지 않는다. 통째로 그 보드의 꾸러미가 된다(build.sh --board)
 
 # 데스크톱: 컴포지터, 셸, 시스템 설정, 패키지 매니저, 로그인·잠금 화면과 그 설정, 테마, 배경화면, 소리, 아이콘
 buntos-desktop /usr/bin/bunt-comp
@@ -49,6 +50,39 @@ buntos-desktop /usr/share/icons/hicolor/scalable/apps/*.svg
 buntos-desktop /usr/lib/*-linux-gnu/fcitx5/libbuntosk.so
 buntos-desktop /usr/share/fcitx5/addon/buntosk.conf
 - /etc/greetd/config.toml
+# 이미지에 덮는 공통 파일(image/mkosi.extra)도 꾸러미가 가진다. 이미지에만 두면 이미 깐 기기에는 새 판이 가지 않는다
+buntos-desktop /etc/apt/apt.conf.d/70-buntos-guard
+buntos-desktop /usr/libexec/buntos/apt-guard
+buntos-desktop /usr/sbin/policy-rc.d
+buntos-desktop /usr/lib/buntos/accounts.sh
+buntos-desktop /usr/libexec/buntos/user-dirs
+buntos-desktop /usr/libexec/buntos/swapfile
+buntos-desktop /usr/lib/systemd/system/buntos-swapfile.service
+buntos-desktop /usr/lib/systemd/system/swap-swapfile.swap
+buntos-desktop /usr/lib/systemd/system/buntos-vm-sleep.service
+buntos-desktop /usr/share/buntos/vm-sleep.conf
+buntos-desktop /usr/lib/systemd/system/systemd-timesyncd.service.d/10-buntos.conf
+buntos-desktop /usr/lib/systemd/system-preset/20-buntos-network.preset
+buntos-desktop /usr/lib/repart.d/10-root.conf
+buntos-desktop /usr/lib/environment.d/70-buntos-games.conf
+buntos-desktop /usr/share/buntos/flathub.flatpakrepo
+buntos-desktop /usr/share/glib-2.0/schemas/90_buntos.gschema.override
+buntos-desktop /usr/share/polkit-1/rules.d/49-buntos-packagekit.rules
+buntos-desktop /usr/share/xdg-desktop-portal/buntos-portals.conf
+# 기본 앱 목록. 같은 경로를 가진 Debian 꾸러미가 있어 preinst가 그쪽 것을 돌린다
+buntos-desktop /usr/share/applications/mimeapps.list
+# Debian 꾸러미의 .desktop을 메뉴에서 가리는 것. /usr/local/share가 먼저 읽힌다
+buntos-desktop /usr/local/share/applications/*.desktop
+# 잠금 화면과 관리자 인증의 PAM 서비스. polkitd의 것은 /usr/lib/pam.d에 있어 겹치지 않는다. sudo의 둘은 sudo 꾸러미의 설정
+# 파일이다
+buntos-desktop /etc/pam.d/bunt-lock
+buntos-desktop /etc/pam.d/polkit-1
+- /etc/pam.d/sudo
+- /etc/pam.d/sudo-i
+# 입력기 fcitx5의 기본 설정과 후보 창 테마
+buntos-desktop /etc/xdg/fcitx5/*
+buntos-desktop /usr/share/fcitx5/themes/buntos/*
+buntos-desktop /usr/share/fcitx5/themes/buntos-dark/*
 
 # AI 에이전트: 데몬, CLI, 사용자 유닛, 접근 정책 도우미와 그 polkit 동작
 buntos-agent /usr/bin/buntd-agent

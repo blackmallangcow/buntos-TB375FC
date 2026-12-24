@@ -4,7 +4,10 @@
 //! 소프트웨어 업데이트 페이지의 문구. 꾸러미, 스냅숏, 트랜잭션 같은 말 대신 무엇이 바뀌었고 무엇을 하는 중인지로 적는다
 
 use bunt_i18n::{FluentArgs, Translations};
-use bunt_packagekit::{self as packagekit, Failure, status, updates::KernelRelease};
+use bunt_packagekit::{
+    self as packagekit, Failure, status,
+    updates::{Batch, KernelRelease, split_version},
+};
 use gtk4::{glib, prelude::*};
 
 use super::{Job, Task};
@@ -15,6 +18,8 @@ use crate::{
 
 /// 바뀐 것에 이름을 적는 개수. 더 많으면 수만 적는다
 const NAMED_CHANGES: usize = 2;
+/// 1.0.5까지 꾸러미의 판에 있던 번호. buntOS의 번호가 아니라서 보이지 않는다
+const UNNUMBERED: &str = "0.1.0";
 
 pub fn count(tr: &Translations, id: &str, count: usize) -> String {
     let mut args = FluentArgs::new();
@@ -38,6 +43,32 @@ pub fn kernel_change(tr: &Translations, from: Option<&KernelRelease>, to: u32) -
     };
     args.set("from", from.build.to_string());
     tr.get_with("update-kernel-change", &args)
+}
+
+/// "1.0.5 → 1.0.6". 번호가 같으면 빌드로 가른다: "1.0.6 (r1020 → r1031)"
+pub fn version_change(from: Option<&str>, to: &str) -> String {
+    let (number, build) = split_version(to);
+    match from.map(split_version) {
+        Some((old, _)) if old == UNNUMBERED => number.to_owned(),
+        Some((old, _)) if old != number => format!("{old} → {number}"),
+        Some((_, old)) if old != build => format!("{number} ({old} → {build})"),
+        _ => number.to_owned(),
+    }
+}
+
+/// "370개 · 보안 고침 12개 포함 · 1.2 GB"
+pub fn parts(tr: &Translations, parts: &Batch, size: Option<u64>) -> String {
+    let mut args = FluentArgs::new();
+    args.set("count", parts.packages.len());
+    args.set("security", parts.security_count());
+    let text = match parts.security_count() {
+        0 => tr.get_with("update-parts-count", &args),
+        _ => tr.get_with("update-parts-security", &args),
+    };
+    match size {
+        Some(size) if size > 0 => format!("{text} · {}", glib::format_size(size)),
+        _ => text,
+    }
 }
 
 pub fn size(tr: &Translations, id: &str, size: u64) -> String {
@@ -64,43 +95,42 @@ pub fn job_title(job: &Job) -> &'static str {
     match job.task {
         Task::Check => "update-checking",
         Task::Other => "update-waiting",
-        Task::Update { .. } | Task::Kernel { .. } => {
-            let kernel = matches!(job.task, Task::Kernel { .. });
-            match job.progress.status {
-                status::WAITING_FOR_LOCK => "update-waiting",
-                status::WAITING_FOR_AUTH => "update-authorizing",
-                status::DOWNLOAD if kernel => "update-kernel-downloading",
-                status::DOWNLOAD => "update-downloading",
-                status::INSTALL
-                | status::UPDATE
-                | status::COMMIT
-                | status::REMOVE
-                | status::CLEANUP => {
-                    if kernel {
-                        "update-kernel-installing"
-                    } else {
-                        "update-installing"
-                    }
-                }
-                _ => "update-preparing",
-            }
-        }
+        Task::Buntos { .. } | Task::Kernel { .. } | Task::Parts { .. } => match job.progress.status
+        {
+            status::WAITING_FOR_LOCK => "update-waiting",
+            status::WAITING_FOR_AUTH => "update-authorizing",
+            status::DOWNLOAD => match job.task {
+                Task::Kernel { .. } => "update-kernel-downloading",
+                Task::Parts { .. } => "update-parts-downloading",
+                _ => "update-downloading",
+            },
+            status::INSTALL
+            | status::UPDATE
+            | status::COMMIT
+            | status::REMOVE
+            | status::CLEANUP => match job.task {
+                Task::Kernel { .. } => "update-kernel-installing",
+                Task::Parts { .. } => "update-parts-installing",
+                _ => "update-installing",
+            },
+            _ => "update-preparing",
+        },
     }
 }
 
 /// 제목 아래 줄: "84 MB 중 42%"
 pub fn job_detail(tr: &Translations, job: &Job) -> Option<String> {
     match job_title(job) {
-        "update-downloading" | "update-kernel-downloading" => {}
-        "update-installing" | "update-kernel-installing" => {
+        "update-downloading" | "update-kernel-downloading" | "update-parts-downloading" => {}
+        "update-installing" | "update-kernel-installing" | "update-parts-installing" => {
             return Some(tr.get("update-keep-power"));
         }
         _ => return None,
     }
     let mut args = FluentArgs::new();
     args.set("percent", job.progress.percentage?);
-    match job.task {
-        Task::Update { size: Some(size) } | Task::Kernel { size: Some(size) } if size > 0 => {
+    match job.task.size() {
+        Some(size) if size > 0 => {
             args.set("size", glib::format_size(size).to_string());
             Some(tr.get_with("update-progress-size", &args))
         }
@@ -284,7 +314,7 @@ fn day_id(now: &glib::DateTime, time: &glib::DateTime) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use bunt_packagekit::{Cancel, Progress};
+    use bunt_packagekit::{Cancel, PackageLine, Progress, info, updates::sort};
 
     use super::*;
     use crate::updates::RecoveryKey;
@@ -305,6 +335,14 @@ mod tests {
                 can_cancel: false,
             },
             cancel: Cancel::default(),
+        }
+    }
+
+    fn line(info: u32, id: &str) -> PackageLine {
+        PackageLine {
+            info,
+            id: id.to_owned(),
+            summary: String::new(),
         }
     }
 
@@ -330,14 +368,45 @@ mod tests {
     }
 
     #[test]
+    fn a_new_version_is_named_by_its_number() {
+        let new = "1.0.6+r1020.gabc";
+        for (from, text) in [
+            (Some("1.0.5+r1002.gdef"), "1.0.5 → 1.0.6"),
+            (Some("1.0.6+r1010.gdef"), "1.0.6 (r1010 → r1020)"),
+            (Some("0.1.0+r1002.gdef"), "1.0.6"),
+            (None, "1.0.6"),
+        ] {
+            assert_eq!(version_change(from, new), text);
+        }
+    }
+
+    #[test]
+    fn parts_are_counted_not_named() {
+        let tr = korean();
+        let mut batch = sort(&[
+            line(info::NORMAL, "bash;5.3-4;arm64;debian"),
+            line(info::NORMAL, "nano;9;arm64;debian"),
+        ])
+        .parts;
+        assert_eq!(parts(&tr, &batch, None), "2개");
+        batch.packages[0].security = true;
+        let size = 1_200_000_000;
+        assert_eq!(
+            parts(&tr, &batch, Some(size)),
+            format!("2개 · 보안 고침 1개 포함 · {}", glib::format_size(size))
+        );
+    }
+
+    #[test]
     fn a_job_says_what_it_is_doing() {
         let tr = korean();
         let text = |job: &Job| (tr.get(job_title(job)), job_detail(&tr, job));
         let size = Some(84_000_000);
         let expected = format!("{} 중 42%", glib::format_size(84_000_000));
         for (task, title) in [
-            (Task::Update { size }, "내려받는 중…"),
+            (Task::Buntos { size }, "내려받는 중…"),
             (Task::Kernel { size }, "커널을 내려받는 중…"),
+            (Task::Parts { size }, "앱과 시스템 부품을 내려받는 중…"),
         ] {
             assert_eq!(
                 text(&job(task, status::DOWNLOAD, Some(42))),
@@ -348,7 +417,7 @@ mod tests {
         assert_eq!(
             job_detail(
                 &tr,
-                &job(Task::Update { size: None }, status::DOWNLOAD, Some(42))
+                &job(Task::Buntos { size: None }, status::DOWNLOAD, Some(42))
             ),
             Some("42%".to_owned())
         );

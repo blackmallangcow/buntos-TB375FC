@@ -12,12 +12,15 @@ update-available = 有可用更新
 update-needs-restart = 安装后需要重新启动
 update-now = 立即更新
 update-none = 已是最新版本
+# 앱과 시스템 부품의 업데이트는 남아 있을 때
+update-none-buntos = buntOS 已是最新版本
 update-last-check = 上次检查：{ $when }
 update-check = 立即检查
 update-check-again = 重新检查
 update-check-failed = 无法检查更新
 update-install-failed = 无法安装更新
 update-kernel-failed = 无法安装内核
+update-parts-failed = 无法更新应用和系统组件
 update-retry = 重试
 update-broken = 暂时无法更新
 update-broken-description = 软件源中的软件包互不匹配，现在更新会移除 buntOS。请过几天再检查。
@@ -30,13 +33,18 @@ update-downloading = 正在下载…
 update-installing = 正在安装…
 update-kernel-downloading = 正在下载内核…
 update-kernel-installing = 正在安装内核…
+update-parts-downloading = 正在下载应用和系统组件…
+update-parts-installing = 正在安装应用和系统组件…
 update-progress-size = { $size } 的 { $percent }%
 update-progress-percent = { $percent }%
 update-keep-power = 完成之前请勿关闭电源。
 
 # 卡片下部：会改变的内容
-update-buntos-description = 桌面、系统设置、AI 智能体
+# 기기 파일의 꾸러미가 아직 없어 buntOS의 새 판과 따로 깔 때
+update-buntos-device = 此设备的系统文件
 update-parts-title = 应用和系统组件
+update-parts-now = 更新
+update-parts-broken = 软件源中的软件包尚未互相匹配。请过几天再检查。
 update-parts-count = { $count } 个
 update-parts-security = { $count } 个 · 包括 { $security } 个安全修复
 update-details = 详细信息…

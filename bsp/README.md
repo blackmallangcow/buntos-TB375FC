@@ -13,7 +13,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 | 무엇 | 보드가 두는 것 | 없으면 |
 |---|---|---|
-| buntOS의 새 판 | 저장소 원천 `/etc/apt/sources.list.d/buntos.sources`, 고정 `/etc/apt/preferences.d/buntos.pref`, 공개 키(틀은 `tools/repo/client/`) | Debian 꾸러미만 받는다 |
+| buntOS의 새 판 | 아래의 보드 꾸러미. 저장소 원천 `/etc/apt/sources.list.d/buntos.sources`, 고정 `/etc/apt/preferences.d/buntos.pref`, 공개 키(틀은 `tools/repo/client/`) | Debian 꾸러미만 받는다 |
 | 이전 상태로 되돌리기 | btrfs 서브볼륨인 루트. 보드가 고치거나 지켜야 할 파일은 `/etc/buntos/apt-guard.conf.d/<보드>.conf` | 되돌리기 줄이 없다 |
 | 새 커널 | 커널 판 `<커널 판>-<보드>-<빌드 번호>`(예: `7.2.12-tb375fc-393`), 꾸러미 `buntos-<보드>-kernel-<빌드 번호>`, 아래의 `buntos-bootimg` | 커널 줄이 없다. Debian 커널을 쓰는 보드에서는 다른 부품과 함께 올라간다 |
 | 켜지지 않을 때의 안내 | `board/<보드 이름>.conf`의 `recovery-key` | 안내를 하지 않는다 |
@@ -53,6 +53,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 커널 꾸러미가 깔릴 때 새 커널을 굽는 것은 그 꾸러미의 일이다(TB375FC는 `kernel/tb375fc/package.sh`가 만든 postinst가 `buntos-bootimg kernel-installed`를 부른다).
 
-## 업데이트로 오지 않는 것
+## 보드 꾸러미
 
-`bsp/<보드>/mkosi.extra`의 파일은 꾸러미가 아니라 이미지에 들어 있다. 고치면 새 이미지를 굽거나 기기에 손으로 넣어야 한다.
+`bsp/<보드>/package/`가 있으면 `bsp/<보드>/mkosi.extra`의 파일이 모두 꾸러미 `buntos-<보드 이름>-board`에 담겨 업데이트로 간다. 이 꾸러미 없이 나온 이미지를 쓰는 기기에는 소프트웨어 업데이트가 켜져 있는 커널의 보드 이름으로 찾아 한 번 깐다. 폴더가 없으면 파일은 이미지에만 들어가고, 고치면 새 이미지를 굽거나 기기에 손으로 넣어야 한다.
+
+| `package/`의 파일 | 내용 |
+|---|---|
+| `control` | 꾸러미의 머리글. 같은 판의 `buntos-desktop`에 기댄다(`= @VERSION@`). 이름, 판, 아키텍처는 빌드가 적는다 |
+| `copyright` | 라이선스 고지 |
+| `takeover` | 지금까지 이미지로 나간 /etc 설정 파일의 경로와 SHA-256. 기기의 것이 이 가운데 하나면 새 판으로 바꾸고, 아니면 사용자가 고친 것으로 보고 남긴다. 꾸러미로 처음 나갈 때의 이미지까지만 적으면 되고, 그 뒤는 dpkg가 안다 |

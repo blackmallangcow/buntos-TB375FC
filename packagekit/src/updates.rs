@@ -1,24 +1,36 @@
 // SPDX-FileCopyrightText: 2026 buntOS contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 업데이트 목록을 사람에게 보일 것으로 가른다: buntOS 자체 컴포넌트, 나머지 패키지, 커널.
+//! 업데이트 목록을 사람에게 보일 것으로 가른다: buntOS, 나머지 패키지(앱과 시스템 부품), 커널.
 //!
-//! 자체 컴포넌트 넷은 늘 같은 판으로 함께 나오므로(tools/package) 하나로 센다. 커널은 빌드마다 꾸러미 이름이
-//! 달라(`buntos-<보드>-kernel-<빌드>`) apt의 업데이트에 오지 않는다. 이름으로 찾아 지금 것보다 새 빌드가 있는지 본다.
-//! 커널 꾸러미를 깔면 부트 이미지를 굽는 일까지 꾸러미가 하고(buntos-bootimg), 깔 때는 사람이 고른다(설치기·복구
-//! 설계안 7.2절)
+//! buntOS와 나머지는 따로 설치한다. 나머지는 Debian의 것이라 한 번에 수백 개가 바뀌기도 하고 저장소가 며칠씩 서로 맞지
+//! 않기도 하는데, 그것이 buntOS의 새 판을 막지 않게 한다.
+//!
+//! buntOS 저장소의 패키지는 모두 이름이 `buntos-`로 시작하고(보드의 apt 고정이 그것만 받는다) 같은 판으로 함께 나오므로
+//! 하나로 센다. 커널은 빌드마다 꾸러미 이름이 달라(`buntos-<보드>-kernel-<빌드>`) apt의 업데이트에 오지 않는다. 이름으로 찾아
+//! 지금 것보다 새 빌드가 있는지 본다. 커널 꾸러미를 깔면 부트 이미지를 굽는 일까지 꾸러미가 하고(buntos-bootimg), 깔 때는
+//! 사람이 고른다(설치기·복구 설계안 7.2절). 보드 파일의 꾸러미(`buntos-<보드>-board`)도 그것 없이 나온 이미지에서는 apt의
+//! 업데이트에 오지 않으므로 이름으로 찾아 한 번 깐다
 
 use crate::{Failure, PackageLine, Watch, info};
 
-/// 자체 컴포넌트 꾸러미 (tools/package)
-pub const COMPONENTS: [&str; 4] = [
-    "buntos-desktop",
-    "buntos-agent",
-    "buntos-face",
-    "buntos-foot",
-];
+/// buntOS 저장소의 꾸러미 이름은 이것으로 시작한다
+const PREFIX: &str = "buntos-";
+/// 화면과 셸. buntOS의 판은 이 꾸러미의 판이다
+pub const DESKTOP: &str = "buntos-desktop";
 /// 세션이 쓰는 라이브러리를 의존성으로 잡아 둔 꾸러미 (apt-guard). 이것이 지워지면 다음 로그인에 화면이 뜨지 않을 수 있다
 const RUNTIME: &str = "buntos-runtime";
+
+/// buntOS의 꾸러미인가. 커널도 그렇다
+pub fn is_buntos(name: &str) -> bool {
+    name.starts_with(PREFIX)
+}
+
+/// 커널 꾸러미(`buntos-<보드>-kernel-<빌드>`)면 빌드 번호
+pub fn kernel_build(name: &str) -> Option<u32> {
+    let (_board, build) = name.strip_prefix(PREFIX)?.split_once("-kernel-")?;
+    parse_build(build)
+}
 
 /// 업데이트할 패키지 하나
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,29 +40,26 @@ pub struct Update {
     pub security: bool,
 }
 
-/// 지금 할 수 있는 업데이트
+/// 한 번에 설치할 것
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Updates {
-    /// buntOS 자체 컴포넌트의 새 판
-    pub buntos: Option<String>,
-    /// 나머지 패키지 (이름 차례)
+pub struct Batch {
+    /// 새 판이 나온 패키지 (이름 차례)
     pub packages: Vec<Update>,
-    /// 업데이트하면서 지우는 패키지 (이름 차례)
+    /// 설치하면서 지우는 패키지 (이름 차례)
     pub removals: Vec<String>,
-    /// update_packages에 넘길 패키지 ID
+    /// update_packages에 넘길 패키지 ID. 새로 깔리거나 지워지는 것은 apt가 정하므로 넣지 않는다
     pub ids: Vec<String>,
 }
 
-impl Updates {
+impl Batch {
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }
 
-    /// 미리 해 보니 지운다는 패키지를 더한다. 목록을 읽은 뒤 바뀐 것이 있으면 목록에는 없다
-    pub fn add_removals(&mut self, lines: &[PackageLine]) {
-        self.removals.extend(crate::plan(lines).remove);
-        self.removals.sort();
-        self.removals.dedup();
+    /// 미리 해 본 결과에서 지우는 패키지를 옮긴다. 업데이트 목록은 모두 한꺼번에 할 때의 것이라 이 묶음만 할 때와 다르다
+    pub fn set_removals(&mut self, simulated: &[PackageLine]) {
+        self.removals = crate::plan(simulated).remove;
+        self.tidy();
     }
 
     pub fn security_count(&self) -> usize {
@@ -60,18 +69,54 @@ impl Updates {
             .count()
     }
 
-    /// 업데이트하면 buntOS가 지워지는가. 저장소의 패키지가 서로 맞지 않을 때(Debian이 라이브러리를 갈아타는 며칠)
-    /// 생길 수 있고, 그때는 하지 않는다
-    pub fn removes_buntos(&self) -> bool {
-        self.removals
-            .iter()
-            .any(|name| name == RUNTIME || COMPONENTS.contains(&name.as_str()))
+    fn tidy(&mut self) {
+        self.packages.sort_by(|a, b| a.name.cmp(&b.name));
+        self.packages.dedup();
+        self.removals.sort();
+        self.removals.dedup();
     }
 }
 
-/// get_updates의 줄을 가른다
+/// 지금 할 수 있는 업데이트
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Updates {
+    pub buntos: Batch,
+    /// 앱과 시스템 부품: buntOS가 아닌 패키지 모두
+    pub parts: Batch,
+}
+
+impl Updates {
+    /// 새 buntOS의 판
+    pub fn version(&self) -> Option<&str> {
+        let mut packages = self.buntos.packages.iter();
+        packages
+            .find(|update| update.name == DESKTOP)
+            .map(|update| update.version.as_str())
+    }
+
+    /// buntOS의 새 판이 이 기기의 패키지와 맞지 않아, 설치하면 buntOS가 지워지는가
+    pub fn buntos_is_broken(&self) -> bool {
+        self.buntos
+            .removals
+            .iter()
+            .any(|name| name == DESKTOP || name == RUNTIME)
+    }
+
+    /// 앱과 시스템 부품을 설치하면 buntOS의 것이 지워지는가. Debian이 라이브러리를 갈아타는 며칠 동안 그럴 수 있고,
+    /// 그때는 하지 않는다. 옛 커널은 지워도 된다
+    pub fn parts_break_buntos(&self) -> bool {
+        self.parts
+            .removals
+            .iter()
+            .any(|name| is_buntos(name) && kernel_build(name).is_none())
+    }
+}
+
+/// get_updates의 줄을 가른다. 딸려서 새로 깔리는 것(INSTALL)은 세지 않고, 막힌 것(BLOCKED)과 낮은 판으로 바꾸는
+/// 것(DOWNGRADE)은 PackageKit도 하지 않는다
 pub fn sort(lines: &[PackageLine]) -> Updates {
     let mut updates = Updates::default();
+    let mut removals = Vec::new();
     for line in lines {
         match line.info {
             info::LOW
@@ -80,39 +125,39 @@ pub fn sort(lines: &[PackageLine]) -> Updates {
             | info::BUGFIX
             | info::IMPORTANT
             | info::SECURITY
-            | info::CRITICAL
-            | info::INSTALL
-            | info::INSTALLING => {
-                if COMPONENTS.contains(&line.name()) {
-                    updates.buntos = Some(line.version().to_owned());
+            | info::CRITICAL => {
+                let batch = if is_buntos(line.name()) {
+                    &mut updates.buntos
                 } else {
-                    updates.packages.push(Update {
-                        name: line.name().to_owned(),
-                        version: line.version().to_owned(),
-                        security: line.info == info::SECURITY,
-                    });
-                }
+                    &mut updates.parts
+                };
+                batch.packages.push(Update {
+                    name: line.name().to_owned(),
+                    version: line.version().to_owned(),
+                    security: line.info == info::SECURITY,
+                });
+                batch.ids.push(line.id.clone());
             }
             info::REMOVE | info::REMOVING | info::OBSOLETE | info::OBSOLETING => {
-                updates.removals.push(line.name().to_owned());
+                removals.push(line.name().to_owned());
             }
-            // 막힌 것(BLOCKED)과 낮은 판으로 바꾸는 것(DOWNGRADE)은 PackageKit도 하지 않는다
-            _ => continue,
+            _ => {}
         }
-        updates.ids.push(line.id.clone());
     }
-    updates.packages.sort_by(|a, b| a.name.cmp(&b.name));
-    updates.packages.dedup();
-    updates.removals.sort();
-    updates.removals.dedup();
+    // 지워지는 것은 거의 늘 Debian이 라이브러리를 갈아타서다
+    if !updates.parts.is_empty() {
+        updates.parts.removals = removals;
+    }
+    updates.buntos.tidy();
+    updates.parts.tidy();
     updates
 }
 
-/// 자체 컴포넌트의 판에서 사람에게 보일 부분. `0.1.0+r1020.g1a2b3c4d5e6f`의 뒤는 커밋이라 뗀다
-pub fn short_version(version: &str) -> &str {
-    version
-        .split_once(".g")
-        .map_or(version, |(version, _commit)| version)
+/// buntOS의 판을 사람이 부르는 번호와 빌드로 가른다: `1.0.6+r1020.g1a2b3c4d5e6f`는 1.0.6과 r1020이다. 뒤는 커밋이다
+pub fn split_version(version: &str) -> (&str, &str) {
+    let (number, rest) = version.split_once('+').unwrap_or((version, ""));
+    let build = rest.split_once('.').map_or(rest, |(build, _commit)| build);
+    (number, build)
 }
 
 /// 빌드 번호가 붙은 우리 커널. 이름은 `<커널 판>-<보드>-<빌드>`(예: 7.2.12-tb375fc-393)다
@@ -139,11 +184,6 @@ impl KernelRelease {
             build,
         })
     }
-
-    /// 이 보드의 커널 꾸러미 이름에서 빌드 번호를 뺀 앞부분
-    fn package_prefix(&self) -> String {
-        format!("buntos-{}-kernel-", self.board)
-    }
 }
 
 fn parse_build(text: &str) -> Option<u32> {
@@ -161,29 +201,52 @@ pub struct Kernel {
     pub id: String,
 }
 
-/// 저장소에서 지금 커널보다 새 빌드를 찾는다. 가장 새것 하나다
-pub async fn newer_kernel(
-    current: &KernelRelease,
-    watch: &Watch,
-) -> Result<Option<Kernel>, Failure> {
-    let lines = crate::search_names(&current.package_prefix(), watch).await?;
-    Ok(newest_kernel(&lines, current))
+/// 이 보드의 것 가운데 이름으로 찾아야 하는 것
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BoardOffers {
+    /// 지금 것보다 새 커널
+    pub kernel: Option<Kernel>,
+    /// 보드 파일의 꾸러미(`buntos-<보드>-board`)가 아직 없으면 그 패키지 ID. install_packages로 한 번 깔면 그 뒤로는
+    /// 업데이트에 온다. buntos-desktop은 보드를 가리지 않아 이것에 기댈 수 없다
+    pub support: Option<String>,
 }
 
-/// 이미 깐 것(INSTALLED)은 고르지 않는다. 깔았다가 이전 커널로 돌아온 것이고, 그 커널은 되돌리기에 남아 있다
+/// 저장소에서 이 보드의 새 커널과 아직 없는 보드 꾸러미를 찾는다. 커널을 따로 다루지 않는 기기면 kernel이 None이다
+pub async fn board_offers(
+    board: &str,
+    kernel: Option<&KernelRelease>,
+    watch: &Watch,
+) -> Result<BoardOffers, Failure> {
+    let lines = crate::search_names(&format!("{PREFIX}{board}-"), watch).await?;
+    Ok(BoardOffers {
+        kernel: kernel.and_then(|current| newest_kernel(&lines, current)),
+        support: missing_support(&lines, board),
+    })
+}
+
+/// 가장 새 빌드 하나. 이미 깐 것(INSTALLED)은 고르지 않는다. 깔았다가 이전 커널로 돌아온 것이고, 그 커널은 되돌리기에 남아
+/// 있다
 fn newest_kernel(lines: &[PackageLine], current: &KernelRelease) -> Option<Kernel> {
-    let prefix = current.package_prefix();
+    let prefix = format!("{PREFIX}{}-", current.board);
     lines
         .iter()
-        .filter(|line| line.info == info::AVAILABLE)
+        .filter(|line| line.info == info::AVAILABLE && line.name().starts_with(&prefix))
         .filter_map(|line| {
-            let build = parse_build(line.name().strip_prefix(&prefix)?)?;
+            let build = kernel_build(line.name())?;
             (build > current.build).then(|| Kernel {
                 build,
                 id: line.id.clone(),
             })
         })
         .max_by_key(|kernel| kernel.build)
+}
+
+fn missing_support(lines: &[PackageLine], board: &str) -> Option<String> {
+    let name = format!("{PREFIX}{board}-board");
+    let mut found = lines.iter().filter(|line| line.name() == name);
+    let line = found.next()?;
+    let installed = line.info == info::INSTALLED || found.any(|line| line.info == info::INSTALLED);
+    (!installed).then(|| line.id.clone())
 }
 
 #[cfg(test)]
@@ -199,10 +262,14 @@ mod tests {
     }
 
     #[test]
-    fn our_components_count_as_one() {
+    fn buntos_and_the_rest_are_installed_apart() {
         let updates = sort(&[
-            line(info::NORMAL, "buntos-desktop;0.1.0+r1020.gabc;arm64;buntos"),
-            line(info::NORMAL, "buntos-agent;0.1.0+r1020.gabc;arm64;buntos"),
+            line(info::NORMAL, "buntos-desktop;1.0.6+r1020.gabc;arm64;buntos"),
+            line(info::NORMAL, "buntos-agent;1.0.6+r1020.gabc;arm64;buntos"),
+            line(
+                info::NORMAL,
+                "buntos-tb375fc-board;1.0.6+r1020.gabc;arm64;buntos",
+            ),
             line(info::SECURITY, "openssl;3.6-2;arm64;debian"),
             line(info::NORMAL, "bash;5.3-4;arm64;debian"),
             line(info::INSTALL, "libnew;1;arm64;debian"),
@@ -210,48 +277,86 @@ mod tests {
             line(info::BLOCKED, "stuck;2;arm64;debian"),
             line(info::DOWNGRADE, "older;1;arm64;debian"),
         ]);
-        assert_eq!(updates.buntos.as_deref(), Some("0.1.0+r1020.gabc"));
-        let names: Vec<&str> = updates.packages.iter().map(|u| u.name.as_str()).collect();
-        assert_eq!(names, ["bash", "libnew", "openssl"]);
-        assert_eq!(updates.security_count(), 1);
-        assert_eq!(updates.removals, ["libold"]);
-        // 막힌 것과 낮은 판은 부탁하지 않는다
-        assert_eq!(updates.ids.len(), 6);
-        assert!(!updates.removes_buntos());
+        let names = |batch: &Batch| -> Vec<String> {
+            batch.packages.iter().map(|u| u.name.clone()).collect()
+        };
+        assert_eq!(updates.version(), Some("1.0.6+r1020.gabc"));
+        assert_eq!(
+            names(&updates.buntos),
+            ["buntos-agent", "buntos-desktop", "buntos-tb375fc-board"]
+        );
+        assert_eq!(updates.buntos.ids.len(), 3);
+        assert_eq!(names(&updates.parts), ["bash", "openssl"]);
+        assert_eq!(updates.parts.security_count(), 1);
+        assert_eq!(updates.parts.removals, ["libold"]);
+        // 딸려 오는 것은 apt가 정하고, 막힌 것과 낮은 판은 하지 않는다
+        assert_eq!(
+            updates.parts.ids,
+            ["openssl;3.6-2;arm64;debian", "bash;5.3-4;arm64;debian"]
+        );
+        assert!(!updates.buntos_is_broken() && !updates.parts_break_buntos());
     }
 
     #[test]
-    fn blocked_updates_alone_are_nothing_to_do() {
-        assert!(sort(&[line(info::BLOCKED, "stuck;2;arm64;debian")]).is_empty());
-    }
-
-    #[test]
-    fn an_update_that_removes_buntos_is_noticed() {
-        for name in ["buntos-desktop", "buntos-runtime"] {
-            let updates = sort(&[line(info::REMOVE, &format!("{name};1;arm64;installed"))]);
-            assert!(updates.removes_buntos(), "{name}");
+    fn nothing_new_is_nothing_to_do() {
+        for lines in [
+            vec![line(info::BLOCKED, "stuck;2;arm64;debian")],
+            // buntOS의 새 판이 부르는 것뿐이면 부품의 업데이트가 아니다
+            vec![
+                line(info::NORMAL, "buntos-desktop;1.0.6+r1020.gabc;arm64;buntos"),
+                line(info::INSTALL, "libnew;1;arm64;debian"),
+                line(info::REMOVE, "libold;1;arm64;installed"),
+            ],
+        ] {
+            assert!(sort(&lines).parts.is_empty());
         }
     }
 
     #[test]
-    fn a_rehearsal_can_add_removals() {
-        let mut updates = sort(&[
-            line(info::NORMAL, "bash;5.3-4;arm64;debian"),
-            line(info::REMOVE, "libold;1;arm64;installed"),
-        ]);
-        updates.add_removals(&[
-            line(info::UPDATING, "bash;5.3-4;arm64;debian"),
-            line(info::REMOVING, "libold;1;arm64;installed"),
-            line(info::REMOVING, "buntos-runtime;1;arm64;installed"),
-        ]);
-        assert_eq!(updates.removals, ["buntos-runtime", "libold"]);
-        assert!(updates.removes_buntos());
+    fn an_update_that_removes_buntos_is_noticed() {
+        let bash = line(info::NORMAL, "bash;5.3-4;arm64;debian");
+        for (name, broken) in [
+            ("buntos-desktop", true),
+            ("buntos-runtime", true),
+            ("buntos-mesa", true),
+            ("buntos-tb375fc-kernel-391", false),
+            ("libold", false),
+        ] {
+            let removed = |info| line(info, &format!("{name};1;arm64;installed"));
+            let listed = sort(&[bash.clone(), removed(info::REMOVE)]);
+            let mut simulated = sort(std::slice::from_ref(&bash));
+            simulated.parts.set_removals(&[
+                line(info::UPDATING, "bash;5.3-4;arm64;debian"),
+                removed(info::REMOVING),
+            ]);
+            for updates in [listed, simulated] {
+                assert_eq!(updates.parts.removals, [name]);
+                assert_eq!(updates.parts_break_buntos(), broken, "{name}");
+                assert!(!updates.buntos_is_broken());
+            }
+        }
+        // buntOS의 새 판이 제 꾸러미 하나를 없애는 것은 막지 않는다
+        let ours = line(info::NORMAL, "buntos-desktop;1.0.6;arm64;buntos");
+        for (name, broken) in [("buntos-runtime", true), ("buntos-foot", false)] {
+            let mut updates = sort(std::slice::from_ref(&ours));
+            updates
+                .buntos
+                .set_removals(&[line(info::REMOVING, &format!("{name};1;arm64;installed"))]);
+            assert_eq!(updates.buntos_is_broken(), broken, "{name}");
+        }
     }
 
     #[test]
-    fn versions_lose_their_commit() {
-        assert_eq!(short_version("0.1.0+r1020.g1a2b3c4d5e6f"), "0.1.0+r1020");
-        assert_eq!(short_version("5.3-4"), "5.3-4");
+    fn versions_have_a_number_and_a_build() {
+        assert_eq!(
+            split_version("1.0.6+r1020.g1a2b3c4d5e6f"),
+            ("1.0.6", "r1020")
+        );
+        assert_eq!(
+            split_version("1.0.6+r1020.g1a2b3c4d5e6f+dirty"),
+            ("1.0.6", "r1020")
+        );
+        assert_eq!(split_version("1.0.6"), ("1.0.6", ""));
     }
 
     #[test]
@@ -310,5 +415,23 @@ mod tests {
             "buntos-tb375fc-kernel-395;7.2.12-395;arm64;installed",
         )];
         assert_eq!(newest_kernel(&installed, &current), None);
+    }
+
+    #[test]
+    fn the_board_package_is_offered_until_it_is_installed() {
+        let id = "buntos-tb375fc-board;1.0.6+r1020.gabc;arm64;buntos";
+        let kernel = "buntos-tb375fc-kernel-395;7.2.12-395;arm64;buntos";
+        let available = [line(info::AVAILABLE, kernel), line(info::AVAILABLE, id)];
+        assert_eq!(missing_support(&available, "tb375fc").as_deref(), Some(id));
+        assert_eq!(missing_support(&available, "tb371fc"), None);
+        assert_eq!(missing_support(&available[..1], "tb375fc"), None);
+        let installed = [
+            line(info::AVAILABLE, id),
+            line(
+                info::INSTALLED,
+                "buntos-tb375fc-board;1.0.5;arm64;installed",
+            ),
+        ];
+        assert_eq!(missing_support(&installed, "tb375fc"), None);
     }
 }

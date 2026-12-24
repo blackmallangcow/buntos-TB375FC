@@ -7,7 +7,7 @@
 
 use std::{collections::BTreeSet, ffi::OsStr, io::Read as _, path::Path};
 
-use bunt_packagekit::updates::{COMPONENTS, KernelRelease};
+use bunt_packagekit::updates::{DESKTOP, KernelRelease, is_buntos, kernel_build};
 use gtk4::{gio, glib, prelude::*};
 
 const HELPER: &str = "/usr/libexec/buntos/update-control";
@@ -203,6 +203,19 @@ pub async fn system() -> Result<System, HelperError> {
     helper(&["status"]).await.map(|text| System::parse(&text))
 }
 
+/// 깔려 있는 buntOS의 판
+pub async fn installed_version() -> Option<String> {
+    let process = gio::Subprocess::newv(
+        &["dpkg-query", "--show", "--showformat=${Version}", DESKTOP].map(OsStr::new),
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+    )
+    .ok()?;
+    let (stdout, _) = process.communicate_utf8_future(None).await.ok()?;
+    stdout
+        .map(|text| text.trim().to_owned())
+        .filter(|version| !version.is_empty())
+}
+
 /// 다음 부팅부터 그 시점으로 돌린다. 관리자 인증을 묻는다
 pub async fn roll_back(point: &Point) -> Result<(), HelperError> {
     helper(&["rollback", &point.name]).await.map(|_| ())
@@ -353,7 +366,7 @@ fn merge<'a>(history: impl Iterator<Item = &'a Change>) -> Changes {
             changes.kernel = changes.kernel.max(Some(build));
             return true;
         }
-        let component = COMPONENTS.contains(&name.as_str());
+        let component = is_buntos(name);
         changes.buntos |= component;
         component
     };
@@ -365,12 +378,6 @@ fn merge<'a>(history: impl Iterator<Item = &'a Change>) -> Changes {
     changes.upgraded = upgraded.len();
     changes.removed = removed.into_iter().collect();
     changes
-}
-
-/// 커널 꾸러미(buntos-<보드>-kernel-<빌드>)면 빌드 번호
-fn kernel_build(package: &str) -> Option<u32> {
-    let (_board, build) = package.strip_prefix("buntos-")?.split_once("-kernel-")?;
-    build.parse().ok()
 }
 
 #[cfg(test)]
@@ -477,12 +484,12 @@ Start-Date: 2026-12-11  19:21:50
 Commandline: packagekit role='update-packages'
 Requested-By: user (1000)
 Install: libnew1:arm64 (1.0-1, automatic)
-Upgrade: buntos-desktop:arm64 (0.1.0+r1000.gaaa, 0.1.0+r1020.gbbb), openssl:arm64 (3.6-1, 3.6-2), bash:arm64 (5.3-3, 5.3-4)
+Upgrade: buntos-desktop:arm64 (1.0.5+r1000.gaaa, 1.0.6+r1020.gbbb), openssl:arm64 (3.6-1, 3.6-2), bash:arm64 (5.3-3, 5.3-4)
 Remove: libold1:arm64 (0.9-1)
 End-Date: 2026-12-11  19:23:02
 
 Start-Date: 2026-12-12  09:30:05
-Install: buntos-tb375fc-kernel-395:arm64 (7.2.12-395), mpv:arm64 (0.40-1), cmus:arm64 (2.12)
+Install: buntos-tb375fc-kernel-395:arm64 (7.2.12-395), buntos-tb375fc-board:arm64 (1.0.6+r1020.gbbb), mpv:arm64 (0.40-1), cmus:arm64 (2.12)
 Upgrade: openssl:arm64 (3.6-2, 3.6-3)
 End-Date: 2026-12-12  09:31:00
 
@@ -520,7 +527,7 @@ End-Date: 2026-12-12  10:00:03
         assert_eq!(
             changes_after(&second, None, &history),
             Changes {
-                buntos: false,
+                buntos: true,
                 kernel: Some(395),
                 installed: vec!["mpv".to_owned()],
                 upgraded: 1,

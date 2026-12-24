@@ -5,6 +5,8 @@ Comment: Built from the buntOS source tree (tools/package/build.sh). The
  version (+r<count>.g<commit>). The Rust programs also include
  third-party crates; their copyright notices and licenses are in
  THIRD-PARTY-LICENSES next to this file.
+ /usr/share/buntos/flathub.flatpakrepo is the repository file that Flathub
+ publishes at https://dl.flathub.org/repo/flathub.flatpakrepo, unmodified.
 
 Files: *
 Copyright: 2026 buntOS contributors

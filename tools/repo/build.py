@@ -20,8 +20,9 @@ tools/repo/publish.sh가 맥의 gh로 한다.
   (/usr/share/doc/<꾸러미>/THIRD-PARTY-LICENSES)가 있어야 한다. 같은 이름·판·아키텍처인데 바이트가 다르면,
   또는 같은 갈래(이름 끝의 -<숫자>를 뗀 이름. 커널 꾸러미 buntos-tb375fc-kernel-<n>이 한 갈래)에서 이미 낸 판보다
   낮으면 멈춘다
-- 같은 판 묶음: buntos-* 꾸러미에 (= 판)으로 기대면 그 판이 이번 것이나 지난 색인에 있어야 한다(넷 중 하나만 내는
-  실수를 막는다). (= 판)으로 이어진 새 꾸러미 묶음의 내용이 갈래의 가장 새 판과 모두 같으면 그 묶음은 내지 않는다.
+- 같은 판 묶음: buntos-* 꾸러미에 (= 판)으로 기대면 그 판이 이번 것이나 지난 색인에 있어야 하고, 새 판이 나오는
+  꾸러미에 (= 판)으로 기대던 꾸러미도 새 판이 함께 있어야 한다(묶음에서 하나를 빠뜨리는 실수를 막는다). 뒤엣것이
+  빠지면 그 꾸러미를 깐 기기에서 apt가 새 판을 미루거나 그 꾸러미를 지운다. (= 판)으로 이어진 새 꾸러미 묶음의 내용이 갈래의 가장 새 판과 모두 같으면 그 묶음은 내지 않는다.
   내용은 판 글자와 파일 시각을 뺀 해시로 보고, 다음 발행이 꾸러미를 받지 않고 비교하도록 Packages에
   Buntos-Content 필드로 적는다. 낼 것이 없으면 3으로 끝난다(--refresh면 꾸러미는 그대로 두고 Release의 날짜만 새로
   한다. Valid-Until이 지나기 전에 다시 서명할 때)
@@ -392,6 +393,21 @@ def unmet(pool, debs, known):
     return out
 
 
+def left_behind(prev, new):
+    """새 판이 나오는 꾸러미에 (= 판)으로 기대는데 제 새 판은 없는 지난 꾸러미. 갈래마다 가장 새 판만 본다."""
+    fresh = {d.family for d in new}
+    names = {(d.name, d.arch) for d in new}
+    fams = {}
+    for d in prev:
+        fams.setdefault(d.family, []).append(d)
+    tops = [newest(debs) for fam, debs in sorted(fams.items()) if fam not in fresh]
+    return [
+        d
+        for d in tops
+        if any(op == "=" and (n, d.arch) in names for alts in relations(d.fields) for n, op, _ in alts)
+    ]
+
+
 def describe(problems):
     return "\n  ".join(
         f"{d.label} → " + " | ".join(f"{n} ({op} {w})" if op else n for n, op, w in alts) for d, alts in problems
@@ -550,7 +566,7 @@ def build(a, out, now, work):
         e.filename = f"{tag}/{e.deb_name}"
         new.append(e)
 
-    # 같은 판 묶음이 다 있는지(넷 중 일부만 주는 실수)
+    # 같은 판 묶음이 다 있는지(일부만 주는 실수)
     missing = [(d, alts) for d, alts in unmet(prev + new, new, prev + new) if any(op == "=" for _, op, _ in alts)]
     if missing:
         die("같은 판으로 기대는 꾸러미가 빠졌다:\n  " + describe(missing))
@@ -561,6 +577,10 @@ def build(a, out, now, work):
         if same and version_cmp(d.version, newest(same).version) <= 0:
             top = newest(same)
             die(f"{d.label}가 이미 낸 {top.name} {top.version}보다 낮다")
+
+    left = left_behind(prev, new)
+    if left:
+        die("새 판에 같은 판으로 기댈 꾸러미가 빠졌다: " + ", ".join(d.label for d in left))
 
     # 내용이 갈래의 가장 새 판과 모두 같은 묶음은 내지 않는다
     publish = []

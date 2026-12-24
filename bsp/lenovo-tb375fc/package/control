@@ -1,0 +1,7 @@
+Section: admin
+Priority: optional
+Depends: buntos-desktop (= @VERSION@)
+Description: buntOS support files for the Lenovo TB375FC
+ Services, udev rules, sleep and power settings, the boot image and factory
+ reset tools, and the apt source that the buntOS image for the Lenovo
+ TB375FC and TB373FU adds to buntos-desktop.

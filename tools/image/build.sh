@@ -52,8 +52,10 @@ fi
 # 그 파일을 몰랐다(기기에서 apt로 올릴 수 없었다). 이제 tools/image/stage.sh가 모으고 tools/package/build.sh가
 # buntos-desktop·buntos-agent·buntos-face·buntos-foot으로 나눈다. Debian 꾸러미의 설정 파일과 같은 경로인 것(greetd와
 # foot의 설정)은 두 꾸러미가 한 파일을 가질 수 없어 전처럼 이미지에만 덮는다($out/image-only)
+# 보드에 꾸러미 정보(bsp/<보드>/package)가 있으면 보드 파일도 꾸러미 buntos-<보드 이름>-board로 만든다. mkosi가 mkosi.extra를
+# 그 뒤에 덮지만 같은 파일이라 dpkg가 아는 것과 어긋나지 않는다
 stage_components() {
-	local arch host debarch
+	local arch host debarch board_args=()
 	arch=$(sed -n 's/^Architecture=//p' "$bsp")
 	host=$(uname -m)
 	rm -rf "$out/stage" "$out/stage-shlibs" "$out/debs" "$out/image-only"
@@ -65,9 +67,10 @@ stage_components() {
 		return
 		;;
 	esac
+	[[ ! -d "$repo/bsp/$board/package" ]] || board_args=(--board "$repo/bsp/$board")
 	"$repo/tools/image/stage.sh" "$out/stage" "$out/stage-shlibs"
 	"$repo/tools/package/build.sh" --stage "$out/stage" --shlibs "$out/stage-shlibs" --out "$out/debs" \
-		--image-only "$out/image-only" --arch "$debarch" >&2
+		--image-only "$out/image-only" --arch "$debarch" "${board_args[@]}" >&2
 }
 
 if [[ $# -eq 0 ]]; then

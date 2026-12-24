@@ -223,7 +223,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
 name = "bunt-access"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "serde",
  "toml",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "bunt-agent"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "async-io",
  "bunt-access",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "bunt-comp"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "bunt-i18n",
  "gbm",
@@ -268,14 +268,14 @@ dependencies = [
 
 [[package]]
 name = "bunt-face-glyph"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "gtk4",
 ]
 
 [[package]]
 name = "bunt-greeter"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "async-io",
  "bunt-face-glyph",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "bunt-i18n"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "bunt-keyboard"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "bunt-i18n",
  "gdk4-wayland",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "bunt-packagekit"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "async-channel",
  "gio",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "bunt-packages"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "bunt-i18n",
  "bunt-packagekit",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "bunt-settings"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "bunt-access",
  "bunt-face-glyph",
@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "bunt-shell"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "bunt-access",
  "bunt-face-glyph",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "bunt-sound"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "gio",
  "serde_json",
@@ -374,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "buntos-faced"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "async-channel",
  "async-io",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "buntos-recovery"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "drm",
  "fontdue",
@@ -1557,7 +1557,7 @@ dependencies = [
 
 [[package]]
 name = "pam-buntos-face"
-version = "0.1.0"
+version = "1.0.6"
 dependencies = [
  "libc",
  "zbus",
