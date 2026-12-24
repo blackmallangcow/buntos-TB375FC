@@ -313,6 +313,14 @@ amd=$(mkdeb buntos-agent "$V1" amd64 "agent one")
 build --out "$work/oall" --previous - --now "$now" "$all" "$amd" "${c1[0]}" 2>/dev/null
 check "아키텍처가 여럿이어도 Packages 하나" '[[ $(grep -c "^Package:" "$work/oall/index/Packages") == 3 ]]'
 
+# 보드 꾸러미는 buntos-desktop에 같은 판으로 기댄다. 새 판에서 그것만 빠뜨리면 깐 기기가 새 buntos-desktop을 받지 못한다
+board() { mkdeb buntos-test-board "$1" arm64 "board $2" "buntos-desktop (= $1)"; }
+build --out "$work/obd" --previous - --now "$now" "${c1[@]}" "$(board "$V1" one)" 2>/dev/null
+sign --out "$work/obd" --key "$A" >/dev/null
+mapfile -t cbd < <(comps "$V2" two)
+check "기대는 꾸러미의 새 판이 빠지면 멈춘다" 'fails "빠졌다: buntos-test-board $V1(arm64)" build --out "$work/obd2" --previous "$work/obd/index" "${key[@]}" --now "$((now + 60))" "${cbd[@]}"'
+check "함께 주면 만든다" 'build --out "$work/obd2" --previous "$work/obd/index" "${key[@]}" --now "$((now + 60))" "${cbd[@]}" "$(board "$V2" two)" 2>/dev/null'
+
 echo "2) 서명"
 check "부키로 서명(dash)" 'sign --out "$work/o1" --key "$A" >"$work/sign.out" 2>&1'
 check "서명 전에 새로 넣는 꾸러미를 보인다" 'grep -q "이번에 새로 넣는 꾸러미($t1)" "$work/sign.out" && [[ $(grep -c "^  buntos-" "$work/sign.out") == 4 ]]'
