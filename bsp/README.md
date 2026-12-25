@@ -35,7 +35,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 | `flash-partitions` | PC에서 fastboot로 쓸 수 있는 파티션과 그 크기(MiB), `<파티션>:<크기>`. 여기 없는 파티션은 쓰지 않고, 기기의 크기가 다르면 모르는 배치로 보고 멈춘다 | `buntos-flash` |
 | `root-partition` | 루트(btrfs)를 두는 파티션 | 설치 모드(`recovery/install-action`) |
 | `root-from` | `root-partition`을 새로 만들려고 줄이는 파티션. 적지 않으면 새로 만들지 않고 `root-partition`을 통째로 쓴다 | 설치 모드(`recovery/install-action`) |
-| `root-gib` | `root-from`에서 떼어 낼 크기(GiB) | 설치 모드(`recovery/install-action`) |
+| `root-gib` | `root-from`에서 떼어 낼 크기(GiB) | 설치 모드(`recovery/install-action`), 설치 페이지와 `buntos-flash install`(이미 나눴는지 본다) |
 | `erase-partitions` | `root-from`을 줄일 때 앞을 비워 안드로이드가 새로 만들게 할 파티션. `userdata`, `metadata`, `cache`만 적을 수 있다 | 설치 모드(`recovery/install-action`) |
 | `firmware-sources` | 펌웨어와 보정값을 읽어 올 안드로이드 파티션, `<원천>:<파티션>:<파일 시스템>`. 원천은 `firmware/manifest.tsv`의 경로 앞마디다. GPT에 없는 이름은 `super` 안의 논리 파티션이다 | 설치 모드(`recovery/install-action`) |
 

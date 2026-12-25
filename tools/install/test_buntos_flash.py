@@ -716,6 +716,213 @@ class Cli(Base):
         self.assertEqual(self.cli().returncode, 2)
 
 
+READY = {"state": "ready"}
+GO = {"state": "receiving"}
+
+
+class CliInstall(Base):
+    """install: 부트로더에 굽고, 다시 켜진 태블릿의 설치 모드에 이미지를 보낸다"""
+
+    TABLE = "table" * 100
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.site, self.stock = self.root / "site", self.root / "image"
+        self.site.mkdir()
+        self.stock.mkdir()
+        # 순정 표(STOCK)의 해시는 진짜 파일의 것이라, 시험은 도구와 표를 옮긴 사본으로 돈다
+        self.image = self.root / "root.btrfs.zst"
+        self.image.write_bytes(os.urandom(40 * MiB + 5))
+        boot = boot_image(self.site / "boot.img", size=5 * MiB)
+        text = TOOL.read_text()
+        for name, known in bf.STOCK.items():
+            (self.stock / name).write_bytes(name.encode() * 1000)
+            text = text.replace(known[0].sha256, bf.sha256_file(self.stock / name))
+        text = text.replace('64 * MiB, "', '15000, "').replace("194480, ", "8000, ")
+        self.tool = self.root / "tool" / "buntos-flash"
+        (self.tool.parent / "boards").mkdir(parents=True)
+        self.tool.write_text(text)
+        conf = bf.find_board_file("tb375fc")
+        (self.tool.parent / "boards" / conf.name).write_bytes(conf.read_bytes())
+        release = {
+            "version": "1.0.6",
+            "board": "tb375fc",
+            "boot": {"file": "boot.img", "sha256": bf.sha256_file(boot)},
+            "image": {
+                "name": "20261225-abc",
+                "size": self.image.stat().st_size,
+                "sha256": bf.sha256_file(self.image),
+            },
+        }
+        (self.site / "release.json").write_text(json.dumps(release))
+
+    def tablet(self, *script: dict | None, state: str = "starting", **changes: str) -> FakeDevice:
+        good = {"slot-retry-count:a": "6", "hwboardid": "MT8792_8+128_27", "partition-size:userdata": "1b0d7f8000"}
+        fake = self.device(**{**good, **changes})
+        fake.update(
+            installer={
+                "state": state,
+                "board": "tb375fc",
+                "offset": 0,
+                "table": self.TABLE,
+                "image": str(self.root / "received"),
+                "script": list(script),
+            }
+        )
+        return fake
+
+    def install(self, *more: str, stock: bool = True) -> subprocess.CompletedProcess:
+        env = dict(os.environ, LANG="ko_KR.UTF-8", LC_ALL="", LC_MESSAGES="", PATH="/usr/bin:/bin")
+        args = ["--fastboot", str(self.root / "fastboot"), "install", "--site", str(self.site)]
+        args += ["--image", str(self.image), *(["--stock", str(self.stock)] if stock else []), "--yes", *more]
+        return subprocess.run(
+            [sys.executable, str(self.tool), *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=self.root,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+            check=False,
+        )
+
+    def received(self) -> bool:
+        return (self.root / "received").read_bytes() == self.image.read_bytes()
+
+    def test_from_the_bootloader_to_the_end(self) -> None:
+        fake = self.tablet(None, READY, None, {"state": "preparing"}, GO)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            fake.commands()[:5], ["flash vendor_boot_b", "flash dtbo_b", "flash boot_b", "--set-active=b", "reboot"]
+        )
+        self.assertTrue(self.received())
+        self.assertEqual((self.root / "buntos-tb375fc-table.bin").read_text(), self.TABLE)
+        for text in ("전원 키를 3초", "저장 공간을 나누는 중", "보냈다: 100%", "케이블을 빼도 된다"):
+            self.assertIn(text, result.stdout)
+
+    def test_already_in_install_mode_and_a_dropped_piece(self) -> None:
+        fake = self.tablet(state="receiving")
+        state = fake.read()
+        sha = bf.sha256_file(self.image)
+        state["installer"].update(
+            request={"name": "x", "size": str(self.image.stat().st_size), "sha256": sha}, offset=16 * MiB, drop=True
+        )
+        (self.root / "received").write_bytes(self.image.read_bytes()[: 16 * MiB])
+        fake.write({**state, "installing": True, "devices": ["buntos-install"]})
+        result = self.install(stock=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.received())
+        self.assertEqual(fake.commands().count("flash image@16777216"), 2)
+        self.assertNotIn("reboot", fake.commands())
+
+    def test_another_image_starts_over(self) -> None:
+        fake = self.tablet(state="receiving")
+        state = fake.read()
+        state["installer"].update(request={"name": "x", "size": "9", "sha256": "f" * 64}, offset=5)
+        fake.write({**state, "installing": True, "devices": ["buntos-install"]})
+        self.assertEqual(self.install(stock=False).returncode, 0)
+        self.assertTrue(self.received())
+
+    def test_cancelled_on_the_tablet(self) -> None:
+        self.tablet(READY, {"state": "ready", "detail": "cancelled"})
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(bf.msg("install_cancelled"), result.stdout)
+        self.assertFalse((self.root / "received").exists())
+
+    def test_a_retry_on_the_tablet_continues(self) -> None:
+        self.tablet(
+            READY, {"state": "failed", "detail": "no vendor_a"}, {"state": "starting"}, READY, GO
+        )
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no vendor_a", result.stderr)
+        self.assertTrue(self.received())
+
+    def test_an_older_table_is_not_overwritten(self) -> None:
+        (self.root / "buntos-tb375fc-table.bin").write_text("other tablet")
+        self.tablet(READY, GO)
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual((self.root / "buntos-tb375fc-table.bin").read_text(), "other tablet")
+        self.assertEqual((self.root / "buntos-tb375fc-table-2.bin").read_text(), self.TABLE)
+
+    def test_stops_before_writing(self) -> None:
+        for why, changes in {
+            "install_slot": {"slot-retry-count:a": "0"},
+            "install_already": {"partition-size:userdata": "70d700000"},
+            "install_untried": {"product": "P98300DA1"},
+            "locked": {"unlocked": "no"},
+        }.items():
+            with self.subTest(why):
+                fake = self.tablet(**changes)
+                result = self.install()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(bf.MESSAGES[why][0].split("{")[0] or "안드로이드가 있는 자리가 달라", result.stdout)
+                self.assertEqual(fake.commands(), [])
+        fake = self.tablet()
+        self.assertEqual(self.install(stock=False).returncode, 1)
+        for path in (self.image, self.site / "boot.img", self.stock / "dtbo.img"):
+            with self.subTest(path.name):
+                saved = path.read_bytes()
+                path.write_bytes(saved[:-1] + b"?")
+                self.assertEqual(self.install().returncode, 1)
+                path.write_bytes(saved)
+        (self.site / "release.json").write_text("{}")
+        self.assertIn("release.json", self.install().stdout)
+        self.assertEqual(fake.commands(), [])
+
+    def test_the_wrong_board_is_not_asked(self) -> None:
+        fake = self.tablet(READY)
+        state = fake.read()
+        state["installer"]["board"] = "tb371fc"
+        fake.write(state)
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("tb371fc", result.stderr)
+        self.assertNotIn("oem", fake.commands())
+
+
+class Site(Base):
+    """build-site.py"""
+
+    def build(self, name: str = "20261225-abc", command: int = 1, boot: dict | None = None):
+        boot_image(self.root / "boot.img", **(boot or {}))
+        path = name.encode()
+        stream = b"btrfs-stream\0" + struct.pack("<IIHIHH", 1, 4 + len(path), command, 0, 15, len(path)) + path
+        packed = subprocess.run(["zstd", "-qc"], input=stream + os.urandom(MiB), capture_output=True, check=True)
+        (self.root / "root.zst").write_bytes(packed.stdout)
+        args = ["--version", "1.0.6", "--boot", str(self.root / "boot.img"), "--image", str(self.root / "root.zst")]
+        args += ["--image-url", "https://example.org/root.zst", "--out", str(self.root / "site")]
+        return subprocess.run(
+            [sys.executable, str(HERE / "build-site.py"), *args], capture_output=True, text=True, check=False
+        )
+
+    def test_a_site(self) -> None:
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        site = self.root / "site"
+        data = json.loads((site / "release.json").read_text())
+        self.assertEqual(data["image"]["name"], "20261225-abc")
+        self.assertEqual(data["partitions"], BOARD.partitions)
+        self.assertEqual((data["slot"], data["android_slot"], data["root_gib"]), ("b", "a", 80))
+        self.assertEqual({p: m["tried"] for p, m in data["products"].items()}, {"P98300DA2": True, "P98300DA1": False})
+        self.assertEqual(set(data["stock"]), {"vendor_boot_b", "dtbo_b"})
+        self.assertEqual(bf.sha256_file(site / data["boot"]["file"]), data["boot"]["sha256"])
+        release = bf.read_release(site)
+        self.assertEqual((release.board, release.image_size), ("tb375fc", (self.root / "root.zst").stat().st_size))
+        for name in ("index.html", "page.js", "fonts/BuntInstallSans-Bold.woff2", "LICENSES/OFL-1.1.txt"):
+            self.assertTrue((site / name).is_file(), name)
+        # 이미 있는 폴더는 건드리지 않는다
+        self.assertEqual(self.build().returncode, 1)
+
+    def test_images_the_tablet_would_refuse(self) -> None:
+        for changes in ({"name": "a/b"}, {"name": "x" * 41}, {"command": 2}, {"boot": {"version": 2}}):
+            with self.subTest(changes):
+                self.assertEqual(self.build(**changes).returncode, 1)
+                self.assertFalse((self.root / "site").exists())
+
+
 class redirect:
     """cmd_*의 출력을 삼킨다"""
 

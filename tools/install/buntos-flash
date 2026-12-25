@@ -3,11 +3,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """buntos-flash: TB375FC(와 같은 하드웨어인 TB373FU)에 buntOS를 굽고 고치는 맥·리눅스 명령.
 
-설치기·복구 설계안 6절(L3)의 첫 셋이다.
+설치기·복구 설계안 6절(L3)이다. 설치는 보통 설치 페이지(web/)로 하고, install은 같은 차례를 터미널에서 밟는다.
   check   기기와 파일을 읽기만 해 설치할 수 있는 상태인지 본다(fastboot getvar, 순정 묶음, 백업 폴더)
   switch  다음 부팅의 슬롯을 바꾼다(a: 안드로이드, b: buntOS)
   repair  커널 자리(boot_b)를 사람이 준 부트 이미지로 다시 굽고 b로 켠다
-install·uninstall은 아직 없다. 파티션 표를 고쳐 기기를 다 지우므로 예비 기기가 있어야 시험할 수 있다.
+  install 설치 프로그램이 든 부트 이미지를 굽고, 태블릿의 설치 모드(recovery/src/fastboot.rs)에 이미지를 보낸다. 저장 공간을
+          나누고 지우는 것은 태블릿이 화면에서 확인을 받은 뒤에 한다
+uninstall은 아직 없다.
 
 Python 표준 라이브러리만 쓴다(맥의 기본 python3 3.9부터). fastboot는 사용자가 깐 Android platform-tools의 것을
 부른다(소스 Apache-2.0, 우리가 재배포하지 않는다).
@@ -15,7 +17,7 @@ Python 표준 라이브러리만 쓴다(맥의 기본 python3 3.9부터). fastbo
 파티션의 이름과 크기, buntOS와 안드로이드의 슬롯은 보드 설명(bsp/<보드>/board/<보드 이름>.conf, bsp/README.md)에서 읽는다.
 그래서 이 파일만 받아서는 돌지 않는다. 저장소를 클론해 돌리거나 보드 설명을 이 파일 옆의 boards/에 둔다.
 
-쓰기 안전(설계안 6.4절): 쓰는 길은 Fastboot.flash 하나이고, 그 보드의 flash-partitions 밖의 파티션은 거기서 거부한다. 보드
+쓰기 안전(설계안 6.4절): 부트로더에 쓰는 길은 Fastboot.flash 하나이고, 그 보드의 flash-partitions 밖의 파티션은 거기서 거부한다. 보드
 설명이 잘못 적혀도 부트 이미지가 아닌 파티션(preloader, lk, nvram 따위)과 안드로이드의 슬롯은 읽을 때 거부한다(read_board).
 LK의 fastboot에는 읽어 오는 명령이 없어 쓴 뒤 해시를 맞대지 못한다. 대신 쓰기 전에 이미지의 꼴과 크기를 보고, 켜지지
 못하면 LK가 재시도를 다 쓴 뒤 안드로이드로 돌아가는 것에 기댄다.
@@ -25,12 +27,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,14 +54,16 @@ class Model:
     board: str
     region_ko: str
     region_en: str
+    # 사람에게 보이는 이름
+    title: str
     # 이 모델에 buntOS를 실제로 굽고 켜 보았는가
     tried: bool
 
 
 # LK의 product 값. preloader 파일 이름과 같다(docs/hw/lenovo-tb375fc.md, 하드웨어 대조)
 PRODUCTS: dict[str, Model] = {
-    "P98300DA2": Model("TB375FC", "tb375fc", "중국판", "China", tried=True),
-    "P98300DA1": Model("TB373FU", "tb375fc", "글로벌판", "global", tried=False),
+    "P98300DA2": Model("TB375FC", "tb375fc", "중국판", "China", "Xiaoxin Pad Pro 12.7", tried=True),
+    "P98300DA1": Model("TB373FU", "tb375fc", "글로벌판", "global", "Idea Tab Pro", tried=False),
 }
 
 SLOTS = ("a", "b")
@@ -76,6 +83,8 @@ class Board:
     android_partition: str
     # 쓸 수 있는 파티션과 아는 배치의 크기(바이트). 기기의 크기가 다르면 모르는 배치라 멈춘다
     partitions: dict[str, int]
+    # 안드로이드의 userdata를 줄여 buntOS에 주는 크기. 새로 나누지 않는 보드는 0
+    root_gib: int = 0
 
     @property
     def slot(self) -> str:
@@ -138,7 +147,10 @@ def read_board(name: str) -> Board:
         partitions[partition] = int(mib) * MiB
     if kernel not in partitions:
         raise bad("flash-partitions")
-    return Board(name, kernel, int(values["kernel-header"]), android, partitions)
+    root_gib = values.get("root-gib", "0")
+    if not re.fullmatch(r"[0-9]+", root_gib):
+        raise bad("root-gib")
+    return Board(name, kernel, int(values["kernel-header"]), android, partitions, int(root_gib))
 
 
 @dataclass(frozen=True)
@@ -166,6 +178,14 @@ SUMS_NAMES = ("SHA256SUMS", "sha256sums.txt", "SHA256SUMS.txt")
 # fastboot 명령 하나의 제한 시간(초). 굽기는 LK가 초당 0.3MB쯤 받아 64MiB가 4분 남짓 걸린다(체크리스트 2절)
 GETVAR_TIMEOUT = 30
 FLASH_TIMEOUT = 20 * 60
+# 태블릿의 설치 모드가 USB에 내는 일련 문자열(recovery/src/ffs.rs)
+INSTALLER = "buntos-install"
+# 태블릿이 설치 모드로 켜지기를 기다리는 시간(초)
+INSTALLER_TIMEOUT = 180
+# 이미지를 나눠 보내는 크기. 끊기면 이만큼까지 다시 보낸다. 태블릿은 64MiB까지 받는다
+PIECE = 16 * MiB
+# 저장 장치에서 userdata가 아닌 파티션의 크기(GiB). TB375FC 128GB의 실측: 전체 119.2, 나누기 전 userdata 108.2
+OTHER_GIB = 11
 # 맥에서 Android Studio가 platform-tools를 두는 곳(kernel/tb375fc/test-kernel/flash-b-test.sh와 같다)
 MAC_FASTBOOT = Path.home() / "Library/Android/sdk/platform-tools/fastboot"
 
@@ -346,6 +366,85 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "켜지지 못하면 LK가 재시도를 다 쓴 뒤 _{android}(안드로이드)로 돌아간다",
         "if it does not boot, the bootloader falls back to _{android} (Android) after its retries",
     ),
+    "site_bad": (
+        "{path}에서 release.json을 읽지 못했다: {err}. tools/install/build-site.py가 만든 폴더를 준다",
+        "could not read release.json in {path}: {err}. Pass the folder made by tools/install/build-site.py",
+    ),
+    "file_bad": (
+        "{path}가 release.json에 적힌 파일이 아니다(크기 {size}, sha256 {sha}). 다시 받는다",
+        "{path} is not the file named in release.json (size {size}, sha256 {sha}). Download it again",
+    ),
+    "file_ok": ("{path}: buntOS {version}", "{path}: buntOS {version}"),
+    "file_missing": ("파일이 없다: {path}", "file not found: {path}"),
+    "need_stock": (
+        "--stock으로 순정 묶음의 image 폴더를 준다. vendor_boot.img와 dtbo.img를 굽는다",
+        "pass the stock image folder with --stock; vendor_boot.img and dtbo.img are written from it",
+    ),
+    "install_untried": (
+        "{model}은 안드로이드가 있는 자리가 달라 아직 설치하지 못한다",
+        "{model} keeps Android in a different slot and cannot be installed yet",
+    ),
+    "install_slot": (
+        "안드로이드가 _{slot}로 옮겨져 있지 않다. 지금 설치하면 안드로이드를 덮어쓴다. 판 내리기를 마친 뒤 다시 한다",
+        "Android has not been moved to _{slot}; installing now would overwrite it. Downgrade first, then try again",
+    ),
+    "install_already": (
+        "buntOS 자리가 이미 있다. buntos-flash switch {slot}로 켜면 멈춘 설치를 잇거나 쓰던 buntOS가 켜진다",
+        "the buntOS partition already exists. buntos-flash switch {slot} resumes a stopped install or boots buntOS",
+    ),
+    "install_board": (
+        "설치 모드의 태블릿이 {board}다. 이 이미지는 {want}의 것이다",
+        "the tablet in install mode is {board}, but this image is for {want}",
+    ),
+    "confirm_install": (
+        (
+            "{parts}를 덮어쓰고 태블릿을 buntOS 설치 화면으로 켠다. 안드로이드의 앱, 파일, 계정을 지우는 확인은 "
+            "태블릿에서 따로 받는다. 계속할까? [y/N] "
+        ),
+        (
+            "Overwrite {parts} and boot the tablet into the buntOS installer. The tablet asks separately before it "
+            "erases Android's apps, files and accounts. Continue? [y/N] "
+        ),
+    ),
+    "installer_wait": (
+        "태블릿에 buntOS 설치 화면이 나오기를 기다린다",
+        "waiting for the buntOS installer on the tablet",
+    ),
+    "installer_none": (
+        "태블릿이 설치 화면으로 나타나지 않았다. 화면이 나오면 USB를 다시 꽂고 같은 명령을 다시 돌린다",
+        "the installer did not appear. When the tablet shows it, replug USB and run the same command again",
+    ),
+    "installer_lost": (
+        "태블릿과 끊겼다. 다시 꽂으면 받은 곳부터 잇는다",
+        "lost the tablet. Replug it to continue from where it stopped",
+    ),
+    "table_saved": (
+        "원래 파티션 표: {path}. 안드로이드에 저장 공간을 모두 돌려줄 때 쓰니 지우지 않는다",
+        "original partition table: {path}. Keep it; it is needed to give all storage back to Android",
+    ),
+    "press_power": (
+        "태블릿 화면에서 지울 내용을 확인하고 태블릿의 전원 키를 3초 동안 누른다(그만두려면 Ctrl+C)",
+        "check what will be erased on the tablet, then hold its power key for 3 seconds (Ctrl+C to cancel)",
+    ),
+    "install_cancelled": (
+        "설치를 취소했다. 태블릿의 저장 공간은 바뀌지 않았다",
+        "the install was cancelled. The tablet's storage was not changed",
+    ),
+    "preparing": ("저장 공간을 나누는 중", "partitioning the storage"),
+    "sent": ("보냈다: {percent}%", "sent: {percent}%"),
+    "install_failed": (
+        "설치하지 못했다: {why}. 태블릿 화면의 안내에 따라 다시 시도하면 여기서도 이어진다",
+        "the install failed: {why}. Follow the tablet's screen to retry; this command continues",
+    ),
+    "install_refused": ("태블릿이 거절했다: {out}", "the tablet refused: {out}"),
+    "install_paused": (
+        "멈췄다. 같은 명령을 다시 돌리면 받은 곳부터 잇는다",
+        "stopped. Run the same command again to continue",
+    ),
+    "install_done": (
+        "다 보냈다. 케이블을 빼도 된다. 태블릿이 혼자 마저 설치하고 다시 켜진다",
+        "everything is sent. You can unplug the cable; the tablet finishes by itself and restarts",
+    ),
     "stopping": ("위의 멈춤 때문에 아무것도 쓰지 않았다", "nothing was written because of the problems above"),
 }
 
@@ -522,6 +621,42 @@ class Fastboot:
         result = self.run(["reboot"])
         if result.rc != 0:
             raise FastbootError(msg("reboot_failed", out=result.out.strip()))
+
+
+class Installer:
+    """태블릿의 설치 모드. 부트로더와 같은 fastboot로 말하지만 파티션을 알지 못하고, 확인을 받은 이미지만 받는다"""
+
+    def __init__(self, exe: str):
+        self.fb = Fastboot(exe, INSTALLER)
+
+    def wait(self, timeout: float, sleep: Callable[[float], None] = time.sleep) -> bool:
+        # 기기가 없을 때 다른 명령은 끝없이 기다리므로 있는지를 먼저 본다
+        end = time.monotonic() + timeout
+        while INSTALLER not in self.fb.devices():
+            if time.monotonic() > end:
+                return False
+            sleep(0.5)
+        return True
+
+    def do(self, *args: str, timeout: int = GETVAR_TIMEOUT) -> None:
+        result = self.fb.run(args, timeout=timeout)
+        if result.rc != 0:
+            raise FastbootError(msg("install_refused", out=result.out.strip()))
+
+    def tables(self) -> bytes:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "table"
+            self.do("oem", "tables")
+            self.do("get_staged", str(path))
+            return path.read_bytes()
+
+    def send(self, image: Path, offset: int) -> None:
+        """이미지의 offset부터 한 조각을 보낸다"""
+        with tempfile.NamedTemporaryFile() as piece, image.open("rb") as file:
+            file.seek(offset)
+            piece.write(file.read(PIECE))
+            piece.flush()
+            self.do("flash", f"image@{offset}", piece.name, timeout=FLASH_TIMEOUT)
 
 
 def find_fastboot(given: str | None, env: dict[str, str] | None = None) -> str | None:
@@ -835,6 +970,72 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0
 
 
+@dataclass(frozen=True)
+class Release:
+    """build-site.py가 만든 폴더(release.json과 부트 이미지)에서 설치에 쓰는 것"""
+
+    version: str
+    board: str
+    boot: Path
+    boot_sha256: str
+    image_name: str
+    image_size: int
+    image_sha256: str
+
+
+def read_release(folder: Path) -> Release:
+    try:
+        data = json.loads((folder / "release.json").read_text(encoding="utf-8"))
+        boot, image = data["boot"], data["image"]
+        if Path(boot["file"]).name != boot["file"]:
+            raise ValueError(boot["file"])
+        return Release(
+            version=str(data["version"]),
+            board=str(data["board"]),
+            boot=folder / boot["file"],
+            boot_sha256=str(boot["sha256"]),
+            image_name=str(image["name"]),
+            image_size=int(image["size"]),
+            image_sha256=str(image["sha256"]),
+        )
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        raise ValueError(msg("site_bad", path=folder, err=repr(err))) from err
+
+
+def check_file(path: Path, size: int | None, sha256: str, release: Release, report: Report) -> None:
+    if not path.is_file():
+        report.add("fail", "file_missing", path=path)
+        return
+    have = path.stat().st_size
+    sha = sha256_file(path) if size in (None, have) else "?"
+    if sha != sha256:
+        report.add("fail", "file_bad", path=path, size=human(have), sha=sha)
+    else:
+        report.add("ok", "file_ok", path=path, version=release.version)
+
+
+def check_install(fb: Fastboot, device: Device, report: Report) -> None:
+    """새로 설치해도 되는 태블릿인지. 판정은 web/check.js의 judgeTablet과 같다"""
+    board = device.board
+    if board is None:
+        return
+    model = PRODUCTS[device.product or ""]
+    if not model.tried:
+        report.add("fail", "install_untried", model=model.name)
+    # LK는 새로 만든 파티션의 크기를 답하지 않는다. userdata가 줄어 있는지로 안다. hwboardid의 예: MT8792_8+128_27
+    storage = re.search(r"_\d+\+(\d+)_", fb.getvar("hwboardid") or "")
+    userdata = parse_hex(fb.getvar("partition-size:userdata"))
+    if storage and userdata and board.root_gib:
+        whole = int(storage[1]) * 10**9 / 2**30 - OTHER_GIB
+        if userdata / 2**30 < whole - board.root_gib / 2:
+            report.add("fail", "install_already", slot=board.slot)
+            return
+    state = device.slots[board.android_slot]
+    retry = int(state["retry"]) if (state["retry"] or "").isdigit() else 0
+    if state["unbootable"] == "yes" or not (state["successful"] == "yes" or retry > 0):
+        report.add("fail", "install_slot", slot=board.android_slot)
+
+
 def confirm(
     question: str, assume_yes: bool, ask: Callable[[str], str] = input, interactive: bool | None = None
 ) -> bool:
@@ -926,6 +1127,150 @@ def cmd_repair(args: argparse.Namespace) -> int:
         return 1
 
 
+def save_table(data: bytes, board: str, folder: Path) -> Path:
+    """원래 파티션 표를 남긴다. 다른 내용의 파일이 이미 있으면 덮어쓰지 않고 번호를 붙인다"""
+    n = 1
+    while True:
+        path = folder / (f"buntos-{board}-table.bin" if n == 1 else f"buntos-{board}-table-{n}.bin")
+        if not path.exists():
+            path.write_bytes(data)
+            return path
+        if path.read_bytes() == data:
+            return path
+        n += 1
+
+
+def drive(tablet: Installer, release: Release, image: Path, tables: Path) -> int:
+    """설치 모드의 태블릿이 말하는 상태를 따라간다. 어디까지 됐는지는 태블릿이 알고 있다"""
+    ask = ("oem", "begin", release.image_name, str(release.image_size), release.image_sha256)
+    last, asked, percent = "", False, -1
+    try:
+        while True:
+            if not tablet.wait(0):
+                print(msg("installer_lost"))
+                if not tablet.wait(INSTALLER_TIMEOUT):
+                    print(msg("installer_none"), file=sys.stderr)
+                    return 1
+            state = tablet.fb.getvar("state") or ""
+            if state not in ("", "starting") and last in ("", "starting"):
+                board = tablet.fb.getvar("board")
+                if board != release.board:
+                    print(msg("install_board", board=board, want=release.board), file=sys.stderr)
+                    return 1
+            if state == "ready":
+                if asked:
+                    print(msg("install_cancelled"))
+                    return 1
+                data = tablet.tables()
+                print(msg("table_saved", path=save_table(data, release.board, tables)))
+                tablet.do(*ask, hashlib.sha256(data).hexdigest())
+                asked = True
+            elif state == "confirm" and last != state:
+                asked = True
+                print(msg("press_power"))
+            elif state == "preparing" and last != state:
+                print(msg("preparing"))
+            elif state == "receiving":
+                offset = int(tablet.fb.getvar("image-offset") or 0)
+                if tablet.fb.getvar("image-sha256") != release.image_sha256:
+                    # 다른 이미지를 받다 만 태블릿. 표는 이미 바꿨으므로 태블릿이 표의 해시를 보지 않는다
+                    tablet.do(*ask, "0" * 64)
+                elif offset < release.image_size:
+                    try:
+                        tablet.send(image, offset)
+                    except FastbootError as err:
+                        # 끊겼거나 태블릿이 쓰지 못했다. 다음 상태가 말해 준다
+                        print(str(err), file=sys.stderr)
+                        time.sleep(1)
+                    done = int(tablet.fb.getvar("image-offset") or offset) if tablet.wait(0) else offset
+                    if done * 100 // release.image_size != percent:
+                        percent = done * 100 // release.image_size
+                        print(msg("sent", percent=percent), flush=True)
+            elif state in ("installing", "done"):
+                print(msg("install_done"))
+                return 0
+            elif state == "failed" and last != state:
+                print(msg("install_failed", why=tablet.fb.getvar("detail")), file=sys.stderr)
+                # 태블릿에서 다시 시도하면 다시 청한다
+                asked = False
+            last = state
+            time.sleep(0.3)
+    except KeyboardInterrupt:
+        try:
+            # 이미 확인을 받았으면 태블릿이 거절한다. 그때는 멈춘 것이고, 받은 것은 남아 있다
+            if last in ("ready", "confirm"):
+                tablet.do("oem", "cancel")
+                print(msg("install_cancelled"))
+                return 130
+        except FastbootError:
+            pass
+        print(msg("install_paused"), file=sys.stderr)
+        return 130
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    report = Report()
+    try:
+        release = read_release(Path(args.site))
+        board = read_board(release.board)
+        boot = read_boot_image(release.boot)
+    except ValueError as err:
+        print(f"[{msg('fail')}] {err}")
+        print(msg("stopping"))
+        return 1
+    fb = make_fastboot(args, report)
+    image = Path(args.image)
+    check_file(image, release.image_size, release.image_sha256, release, report)
+    tablet = Installer(fb.exe) if fb is not None else None
+    try:
+        # 이미 설치 모드에 있으면(멈춘 설치를 잇거나, 구운 뒤 명령이 끊겼을 때) 부트로더의 일은 건너뛴다
+        there = tablet is not None and tablet.wait(0)
+    except FastbootError as err:
+        report.findings.append(Finding("fail", str(err)))
+        there = False
+    if fb is not None and not there and not report.failed:
+        device = check_device(fb, report)
+        if device is not None and device.board is not None and not report.failed:
+            check_install(fb, device, report)
+            check_file(release.boot, None, release.boot_sha256, release, report)
+            check_boot_image(boot, board, report, device)
+            if args.stock:
+                check_stock(Path(args.stock), report)
+            else:
+                report.add("fail", "need_stock")
+    report.print()
+    if fb is None or tablet is None or report.failed:
+        print(msg("stopping"))
+        return 1
+    if not there:
+        # 커널을 맨 뒤에 굽는다. 앞에서 끊기면 다음 슬롯도 그대로라 안드로이드가 켜진다
+        plan = [(f"{Path(name).stem}_{board.slot}", Path(args.stock) / name) for name in STOCK]
+        plan.append((board.kernel_partition, boot.path))
+        if not confirm(msg("confirm_install", parts=", ".join(part for part, _ in plan)), args.yes):
+            print(msg("cancelled"))
+            return 1
+        try:
+            for part, path in plan:
+                print(msg("flashing", part=part), flush=True)
+                fb.flash(board, part, path)
+            finish_switch(fb, board, board.slot, True)
+        except KeyboardInterrupt:
+            print(msg("install_paused"), file=sys.stderr)
+            return 130
+        except FastbootError as err:
+            print(str(err), file=sys.stderr)
+            return 1
+        print(msg("installer_wait"), flush=True)
+    try:
+        if not tablet.wait(INSTALLER_TIMEOUT):
+            print(msg("installer_none"), file=sys.stderr)
+            return 1
+        return drive(tablet, release, image, Path.cwd())
+    except FastbootError as err:
+        print(str(err), file=sys.stderr)
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     ko = LANG == "ko"
     parser = argparse.ArgumentParser(
@@ -955,6 +1300,19 @@ def build_parser() -> argparse.ArgumentParser:
     repair.add_argument("--yes", action="store_true", help="묻지 않는다" if ko else "do not ask")
     repair.add_argument("--no-reboot", action="store_true", help="다시 켜지 않는다" if ko else "do not reboot")
     repair.set_defaults(func=cmd_repair)
+
+    install = sub.add_parser("install", help="buntOS를 설치한다" if ko else "install buntOS")
+    install.add_argument(
+        "--site", required=True, metavar="DIR", help="release.json이 든 폴더" if ko else "folder with release.json"
+    )
+    install.add_argument("--image", required=True, help="buntOS 이미지(root-*.btrfs.zst)" if ko else "buntOS image")
+    install.add_argument(
+        "--stock", metavar="DIR", help="순정 묶음의 image 폴더" if ko else "stock firmware image folder"
+    )
+    install.add_argument(
+        "--yes", action="store_true", help="굽기 전에 묻지 않는다" if ko else "do not ask before writing"
+    )
+    install.set_defaults(func=cmd_install)
     return parser
 
 
