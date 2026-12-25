@@ -1,0 +1,106 @@
+/* SPDX-FileCopyrightText: 2026 buntOS contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+@font-face {
+  font-family: "Bunt Install Sans";
+  src: url(fonts/BuntInstallSans-Regular.woff2) format("woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: "Bunt Install Sans";
+  src: url(fonts/BuntInstallSans-SemiBold.woff2) format("woff2");
+  font-weight: 600;
+}
+@font-face {
+  font-family: "Bunt Install Sans";
+  src: url(fonts/BuntInstallSans-Bold.woff2) format("woff2");
+  font-weight: 700;
+}
+
+:root {
+  color-scheme: light;
+  --ink: #1d1d1f;
+  --dim: #6e6e73;
+  --line: #e5e5ea;
+  --blue: #0a64d6;
+  --red: #7a1b17;
+  --green: #1b7a3d;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #f5f5f7;
+  color: var(--ink);
+  font: 16px/1.6 "Bunt Install Sans", Pretendard, -apple-system, "Malgun Gothic", sans-serif;
+  /* 낱말 가운데서 줄이 바뀌지 않게 한다 */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+main { max-width: 760px; margin: 0 auto; padding: 40px 24px 48px; }
+header { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; margin-bottom: 24px; }
+header svg { fill: var(--ink); }
+h1, h2, p { margin: 0; }
+h1 { flex: 1 0 auto; font-size: 28px; font-weight: 700; line-height: 1.3; letter-spacing: -0.4px; }
+header p { font-size: 15px; color: var(--dim); }
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+#page { display: flex; flex-direction: column; gap: 24px; }
+.card { overflow: hidden; border-radius: 16px; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 0 0 1px rgb(0 0 0 / 5%); }
+
+section { padding: 16px 24px; }
+section + section { border-top: 1px solid var(--line); }
+section > h2 { display: flex; align-items: center; gap: 14px; min-height: 26px; font-size: 16px; font-weight: 600; line-height: 1.3; letter-spacing: -0.2px; color: var(--dim); }
+section > h2 > .name { flex: 1; }
+section > h2 > .result { font-size: 14px; font-weight: 400; letter-spacing: 0; color: var(--dim); }
+section.past > h2 > .name { color: var(--ink); }
+section.now { padding: 22px 24px; }
+section.now > h2 { font-size: 20px; font-weight: 700; color: var(--ink); }
+section > h2:focus { outline: none; }
+.body { display: flex; flex-direction: column; gap: 18px; padding: 16px 0 6px 40px; }
+
+.mark { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 1.5px solid #aeaeb2; border-radius: 50%; font-size: 14px; font-weight: 700; letter-spacing: 0; }
+.now .mark { border: 0; background: var(--blue); color: #fff; }
+.past .mark, .big.mark { border: 0; background: var(--green); }
+.big.mark { width: 44px; height: 44px; }
+.tick { fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.mark .tick { stroke: #fff; }
+
+.small { font-size: 15px; color: var(--dim); }
+.detail { font-size: 13px; color: var(--dim); }
+code { display: block; padding: 12px 14px; border-radius: 10px; background: #f5f5f7; font: 13px/1.6 ui-monospace, Menlo, Consolas, monospace; word-break: break-all; user-select: all; }
+.note { padding: 14px 18px; border-radius: 12px; background: #fdeceb; color: var(--red); font-size: 15px; }
+.note strong { display: block; font-size: 16px; font-weight: 600; }
+kbd { padding: 2px 9px; border: 1px solid #8e8e93; border-radius: 6px; font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; }
+
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+button, .button { display: inline-flex; align-items: center; min-height: 44px; padding: 0 20px; border: 1px solid #c7c7cc; border-radius: 10px; background: #fff; color: var(--ink); font: inherit; font-size: 15px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+button:hover, .button:hover { background: #f5f5f7; text-decoration: none; }
+button.main, .button.main { border-color: var(--blue); background: var(--blue); color: #fff; }
+button.main:hover, .button.main:hover { border-color: #0857bb; background: #0857bb; }
+button:disabled { border-color: var(--line); background: var(--line); color: #76767b; cursor: default; }
+:focus-visible { outline: 3px solid rgb(10 100 214 / 45%); outline-offset: 2px; }
+
+.file { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; }
+.file > div:first-child { flex: 1 1 260px; font-size: 14px; line-height: 1.5; color: var(--dim); }
+.file strong { display: block; font-size: 16px; font-weight: 600; color: var(--ink); }
+.file .bad { color: #c5221f; }
+.okay { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 600; color: var(--green); }
+
+.bar { display: flex; flex-direction: column; gap: 10px; }
+.track { height: 8px; overflow: hidden; border-radius: 4px; background: var(--line); }
+.track > div { height: 100%; border-radius: 4px; background: var(--blue); }
+.bar p { display: flex; justify-content: space-between; gap: 16px; font-size: 14px; font-variant-numeric: tabular-nums; color: var(--dim); }
+
+.alone { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 32px; }
+.alone h2 { font-size: 24px; font-weight: 700; line-height: 1.35; letter-spacing: -0.3px; }
+.table { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; padding: 22px 24px; }
+.table > div { flex: 1 1 320px; }
+.table h2 { margin-bottom: 6px; font-size: 17px; font-weight: 600; line-height: 1.4; }
+
+@media (max-width: 520px) {
+  main { padding: 24px 16px 32px; }
+  .body { padding-left: 0; }
+  section, section.now, .table { padding-left: 18px; padding-right: 18px; }
+}
