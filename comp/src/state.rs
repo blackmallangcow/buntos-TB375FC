@@ -1066,7 +1066,7 @@ impl BuntState {
 
     /// 그 화면의 앞 창이 (최대화, 전체 화면)인지. 키보드를 받는 창이 그 화면에 있으면 그 창이고, 아니면
     /// 그 화면에서 맨 위에 쌓인 창이다 (화면마다 막대가 있다)
-    fn front_window_fills_on(&self, output: &Output) -> (bool, bool) {
+    pub(crate) fn front_window_fills_on(&self, output: &Output) -> (bool, bool) {
         let on_output: Vec<&Window> = self
             .space
             .elements()

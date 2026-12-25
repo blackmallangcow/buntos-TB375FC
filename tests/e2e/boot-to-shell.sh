@@ -1138,6 +1138,23 @@ if [[ "$agent_refs" != NONE ]]; then
 	guest cleanup
 	keys sleep:2
 
+	# 가장자리를 밀어 막대를 꺼내는 손가락은 앱이 모른다. 앱에 보냈다 거두면(wl_touch.cancel) 그것을 듣지 않는 웹 페이지에
+	# 손가락이 닿은 채로 남는다(YouTube가 재생 막대와 커서를 숨기지 않았다). 톡 누른 것은 떼는 때에 앱이 받는다. 화면
+	# 키보드가 떠 있으면 Dock은 꺼내지 않으므로 메뉴 막대로 본다
+	guest edge-prepare
+	check "화면을 채운 앱을 띄운다" "$answer" foot
+	keys tdrag:640,2,640,140 sleep:1
+	guest edge
+	check "위 가장자리를 밀면 메뉴 막대가 나오고 앱은 아무것도 받지 않는다" "$answer" "1 none"
+	keys touch:640,300 sleep:2
+	guest edge
+	check "막대 밖을 누르면 앱이 받는다" "$answer" "1 down up"
+	keys touch:640,10 sleep:1
+	guest edge
+	check "막대가 숨은 가장자리를 톡 누르면 앱이 누르기와 떼기를 받는다" "$answer" "1 down up"
+	guest cleanup
+	keys sleep:2
+
 	# 키보드와 태블릿을 다시 붙이면 포인터 모드로 돌아온다
 	keys plug:virtio-keyboard-pci,e2e-keyboard,e2e-keyboard-port plug:virtio-tablet-pci,e2e-tablet,e2e-tablet-port \
 		unplug:e2e-touch
