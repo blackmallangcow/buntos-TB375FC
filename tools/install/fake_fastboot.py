@@ -9,11 +9,77 @@
   flash <파티션> <파일> fail_flash가 참이면 실패, 아니면 Sending·Writing ... OKAY
   --set-active=<s>   다음 부팅의 슬롯을 적어 둔다. LK처럼 같은 세션의 current-slot은 바뀌지 않는다
   reboot             적어 둔 슬롯을 current-slot으로 하고 그 슬롯의 재시도를 6으로 한다(실측, 2026-11-03)
+
+상태에 installer가 있으면, 다시 켠 뒤에는 태블릿의 설치 모드(recovery/src/fastboot.rs, link.rs)로 답한다. installer.script는
+getvar state를 물을 때마다 하나씩 넘어가는 태블릿의 일이고, 값이 없으면 지금 상태에 머문다.
 """
 
+import hashlib
 import json
 import os
 import sys
+
+
+def installer(t: dict, args: list[str]) -> int:
+    """설치 모드의 답. t는 state["installer"]"""
+
+    def fail(why: str) -> int:
+        print(f"FAILED (remote: '{why}')", file=sys.stderr)
+        return 1
+
+    command = args[0]
+    if command == "getvar":
+        if args[1] == "state" and t["script"]:
+            step = t["script"].pop(0)
+            if step:
+                t.update(step)
+        request = t.get("request")
+        values = {
+            "product": "buntos-install",
+            "state": t["state"],
+            "board": "" if t["state"] == "starting" else t["board"],
+            "detail": t.get("detail", ""),
+            "image-offset": str(t["offset"]),
+            "image-sha256": request and request["sha256"],
+        }
+        if values.get(args[1]) is None:
+            return fail("unknown variable")
+        print(f"{args[1]}: {values[args[1]]}", file=sys.stderr)
+    elif args == ["oem", "tables"]:
+        t["staged"] = True
+    elif command == "get_staged":
+        if not t.pop("staged", None):
+            return fail("nothing to upload")
+        with open(args[1], "wb") as file:
+            file.write(t["table"].encode())
+    elif args[:2] == ["oem", "begin"]:
+        if t["state"] == "ready":
+            if args[5] != hashlib.sha256(t["table"].encode()).hexdigest():
+                return fail("save the partition tables first")
+            t["state"] = "confirm"
+        elif t["state"] == "receiving":
+            t["offset"] = 0
+        else:
+            return fail(f"not now: {t['state']}")
+        t["request"] = dict(zip(("name", "size", "sha256"), args[2:5]))
+    elif args == ["oem", "cancel"]:
+        if t["state"] != "confirm":
+            return fail("nothing to cancel")
+        t.update(state="ready", detail="cancelled")
+    elif command == "flash" and args[1].startswith("image@"):
+        if t["state"] != "receiving" or int(args[1][6:]) != t["offset"]:
+            return fail(f"expected offset {t['offset']}")
+        if t.pop("drop", None):
+            return fail("Status read failed (No such device)")
+        with open(args[2], "rb") as file, open(t["image"], "r+b" if t["offset"] else "wb") as image:
+            image.seek(t["offset"])
+            t["offset"] += image.write(file.read())
+        if t["offset"] == int(t["request"]["size"]):
+            t["state"] = "installing"
+        print(f"Writing '{args[1]}'    OKAY [  0.500s]", file=sys.stderr)
+    else:
+        return fail("unknown command")
+    return 0
 
 
 def main() -> int:
@@ -31,7 +97,10 @@ def main() -> int:
             rc = 1
             args = []
     command = args[:1]
-    if command == ["devices"]:
+    there = state.get("installer") if state.get("installing") else None
+    if rc == 0 and there and command != ["devices"]:
+        rc = installer(there, args)
+    elif command == ["devices"]:
         for serial in state["devices"]:
             print(f"{serial}\tfastboot")
     elif command == ["getvar"]:
@@ -64,6 +133,8 @@ def main() -> int:
             state["vars"][f"slot-retry-count:{slot}"] = "6"
             state["vars"][f"slot-unbootable:{slot}"] = "no"
         state["rebooted"] = state.get("rebooted", 0) + 1
+        if state.get("installer") and slot == "b":
+            state.update(installing=True, devices=["buntos-install"])
         print("Rebooting    OKAY [  0.001s]", file=sys.stderr)
     elif rc == 0:
         print(f"fastboot: usage: unknown command {' '.join(args)}", file=sys.stderr)

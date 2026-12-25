@@ -136,9 +136,9 @@ Details are in [kernel/tb375fc/README.md](kernel/tb375fc/README.md) and [bsp/len
 
 ## Installing
 
-The installer, [`tools/install/buntos-flash`](tools/install/README.md), can so far only check the device (`check`), switch slots (`switch`) and rewrite `boot_b` (`repair`). Installing itself is still manual. The steps the project followed, in order, are in [docs/tb375fc/bringup-checklist.md](docs/tb375fc/bringup-checklist.md), in Korean:
+An installer web page and a command that does the same ([`tools/install`](tools/install/README.md)) are in the repository, but they have only been tested on a virtual tablet, and neither the page nor an image is published yet. Until then, installing is manual. The steps the project followed, in order, are in [docs/tb375fc/bringup-checklist.md](docs/tb375fc/bringup-checklist.md), in Korean:
 
-1. Back up every partition and keep a way back. Use SP Flash Tool with the authorized DA from the stock firmware package.
+1. Back up every partition and keep a way back. Use SP Flash Tool with the authorized DA from the stock firmware package. With the same tool, downgrade to the Chinese 16.0.20.091 firmware, which puts Android on slot `_a` ([Windows guide](docs/tb375fc/windows-steps.md), in Korean).
 2. Unlock the bootloader. The known route uses a development LK image of unknown origin that was reported on XDA. This project does not distribute it and cannot vouch for it.
 3. Make a root partition (`buntos`) out of `userdata` and write the root file system to it.
 4. Flash the boot images to the spare slot `_b`. Android stays on slot `_a` as the way back.

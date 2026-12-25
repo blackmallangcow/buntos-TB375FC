@@ -12,6 +12,7 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `initramfs/bootimg-test.sh` | 루트에서 부트 이미지를 굽는 `buntos-bootimg`의 단위 시험(2026-12-11). boot_b를 보통 파일로 두고 root 없이 dash와 busybox sh로 돈다. 다시 읽기가 틀리는 장치와 자리 모자람은 대역(`dd`, `df`)으로 흉내 낸다. 프로필, 꾸러미가 부르는 `kernel-installed`·`kernel-removable`, `apt-guard rollback`이 부르는 `fit-root`도 본다 |
 | `initramfs/home-test.sh` | 홈을 서브볼륨 `@home`으로 옮기는 `buntos-home`(아래 "/home 분리" 절)의 시험(2026-12-12). 루프 장치의 진짜 btrfs에서 root로, 기기의 `/bin/sh`인 dash로 돈다. 거절할 때(로그인한 사용자, /home 아래를 연 프로세스·마운트·서브볼륨, 여유, 꺼진 서비스, `@home`을 모르는 initramfs, 함께 도는 `buntos-home`), 복사 중 바뀜과 실패, 옮긴 내용(도구와 따로 만든 목록: 내용 해시, 확장 속성, 하드 링크, 나노초 시각), `undo`·`finish`·`mount`를 본다 |
 | `initramfs/factory-test.sh` | 공장 초기화를 마련하는 `buntos-factory`(아래 "공장 초기화" 절)의 시험(2026-12-12). 루프 장치의 진짜 btrfs에서 root로, dash로 돈다. 진짜 `btrfs send` 흐름을 받고(해시·크기 틀림, 잘린 흐름, 서브볼륨 둘, 쓸 수 없는 이미지, 옛 판 갈기, 멈춘 receive의 찌꺼기), 꾸러미에 없는 펌웨어만 모으는지, `try`가 한 번만 켜 보게 적는지 본다. `buntos-recovery`가 빌드돼 있으면 끝에 그 맨 위에서 `recovery-action factory`까지 돌린다 |
+| `initramfs/install-test/` | 설치 모드(아래 "설치 모드" 절)를 QEMU에서 처음부터 끝까지 시험한다(2026-12-25). `run.py`가 이 기기 꼴의 디스크(`disk.py`)로 가상 태블릿을 띄우고, 그 안의 "컴퓨터"(`pc.sh`)가 진짜 `fastboot` 명령으로 설치한다. 끝난 디스크를 밖에서 확인하고 새 루트로 켜 본다. 취소, 끊긴 뒤 이어 받기, 틀린 이미지와 다른 기기의 이미지, 깨진 파티션 표, 아무 쓰기에서나 전원이 나간 디스크도 본다 |
 | `board/tb375fc.conf` | 공통 프로그램이 알아야 하는 이 보드의 사실: 복구 메뉴의 키, 커널과 안드로이드의 자리, PC에서 구울 수 있는 파티션, 루트의 자리, 펌웨어의 출처. 꾸러미 `buntos-desktop`에 들어 업데이트로 가고, initramfs에는 `/usr/lib/buntos/board.conf`로 들어간다([보드 폴더](../README.md)) |
 | `mkosi.extra/` | 진짜 루트에 넣는 것: 개발용 USB 길(가젯 스크립트, 서비스 셋), 프리셋, apt 보호와 buntOS apt 저장소의 공개 키·원천·고정(아래 절), 파일 시스템 늘리기 설정, UFS를 데스크톱에서 가리는 udev 규칙(`usr/lib/udev/rules.d/90-buntos-tb375fc-hide-ufs.rules`), UFS 부트 LU(프리로더)를 떼어 내는 udev 규칙(`usr/lib/udev/rules.d/60-buntos-tb375fc-ufs-boot-lu.rules`), 부팅 때 드라이버를 올리는 서비스(`buntos-display`, `buntos-gpu`, `buntos-wifi`, `buntos-charge`) |
 | `video/test.sh` | `video-up`을 가짜 sysfs·modprobe·systemctl과 가짜 시계로 시험한다. 덮개를 닫고 켠 깜빡임, 3초 경계, 올리는 도중 꺼짐, 바깥 화면만 켜짐, `--late`에서 화면이 켜진 뒤 올리는지, 모듈이 실패할 때를 본다. 기기와 루트 권한이 필요 없다 |
@@ -253,6 +254,20 @@ buntos-home undo     # finish 전에만. 그 뒤로 @home이 바뀌지 않았으
 ```bash
 sudo bsp/lenovo-tb375fc/initramfs/recovery-action-test.sh
 limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initramfs/test.sh --only recovery'
+```
+
+### 설치 모드
+
+2026-12-25부터 루트 파티션 `buntos`가 없거나 설치하다 만 디스크면 initramfs가 루트를 기다리지 않고 설치 모드([README](../../recovery/README.md#설치-모드install))를 띄운다. 언락한 순정 태블릿의 `boot_b`에 이 부트 이미지를 굽고 켜면 바로 이 화면이다. 이미 buntOS가 있는 태블릿에서는 달라지는 것이 없다.
+
+- `userdata`를 줄여 80GiB짜리 `buntos`를 만들고 `userdata`와 `metadata`의 앞을 비운다. 안드로이드의 앱과 파일은 지워지고, 안드로이드는 다음에 켤 때 줄어든 `userdata`를 새로 만든다(기기 확인 전이다).
+- 펌웨어는 `firmware/manifest.tsv`에서 목적지가 있는 파일을 `vendor_a`(`super` 안의 erofs)와 `nvdata`에서 꺼낸다. 하나라도 없으면 디스크를 바꾸기 전에 멈춘다.
+- initramfs에 `mkfs.btrfs`, `btrfs`, `zstd`를 라이브러리와 함께 넣는다. 빌드 VM의 btrfs-progs와 zstd 꾸러미에서 가져온다.
+- 커널에는 USB FunctionFS, device-mapper, erofs가 있어야 한다(`kernel/tb375fc/config/tb375fc.config`).
+- 띄우지 않으려면 명령줄에 `buntos.recovery=0`을 준다(복구 메뉴도 뜨지 않는다).
+
+```bash
+limactl shell --workdir "$PWD" buntos-dev -- bash -lc 'bsp/lenovo-tb375fc/initramfs/install-test/run.py'
 ```
 
 ### 공장 초기화(`images/`, `buntos-factory`)

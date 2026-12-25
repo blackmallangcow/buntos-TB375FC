@@ -136,9 +136,9 @@ Debian 13 arm64에서 빌드합니다. 이 프로젝트는 맥에서 Lima VM을 
 
 ## 설치
 
-설치기 [`tools/install/buntos-flash`](tools/install/README.md)는 아직 상태 확인(`check`), 슬롯 바꾸기(`switch`), `boot_b` 다시 굽기(`repair`)만 합니다. 설치 자체는 아직 손으로 하고, 이 프로젝트가 밟은 차례는 [docs/tb375fc/bringup-checklist.md](docs/tb375fc/bringup-checklist.md)에 있습니다.
+설치 페이지와 같은 일을 하는 명령([`tools/install`](tools/install/README.md))이 저장소에 있지만 가상 태블릿에서만 시험했고, 페이지와 이미지는 아직 공개하지 않았습니다. 그때까지는 손으로 설치합니다. 이 프로젝트가 밟은 차례는 [docs/tb375fc/bringup-checklist.md](docs/tb375fc/bringup-checklist.md)에 있습니다.
 
-1. 모든 파티션을 백업하고 되돌아갈 길을 남깁니다. 백업은 순정 펌웨어 묶음에 든 인증 DA로 SP Flash Tool을 써서 합니다.
+1. 모든 파티션을 백업하고 되돌아갈 길을 남깁니다. 백업은 순정 펌웨어 묶음에 든 인증 DA로 SP Flash Tool을 써서 합니다. 같은 도구로 중국판 16.0.20.091로 판을 내려 안드로이드를 슬롯 `_a`에 둡니다([Windows 작업 안내](docs/tb375fc/windows-steps.md)).
 2. 부트로더를 언락합니다. 알려진 방법은 XDA에 보고된 출처 불명의 개발용 LK 이미지를 씁니다. 이 프로젝트는 그 파일을 배포하지 않으며 안전을 보장하지 못합니다.
 3. `userdata`를 줄여 루트 파티션(`buntos`)을 만들고 루트 파일 시스템을 씁니다.
 4. 부트 이미지를 남는 슬롯 `_b`에 굽습니다. 안드로이드는 돌아갈 길로 슬롯 `_a`에 남깁니다.

@@ -8,6 +8,8 @@
 //!   1로 끝나고, init은 예전 셸 복구로 넘어간다.
 //! - `keys-held`, `snapshot`, `slot`, `slot-keep`, `clear-recovery`, `share`: recovery-action이 부르는 도구.
 //!   initramfs에는 btrfs-progs도, HTTP 서버도 없다.
+//! - `install`: 설치 모드의 화면과 USB(fastboot 규약). 디스크 일은 install-action(셸)에 맡긴다. 끝나는 약속은 `menu`와 같다
+//! - `gpt`, `feed`: install-action이 부르는 도구. 파티션 표를 고치고, 파일을 진행을 적어 가며 흘린다
 //! - `preview`: 화면을 PNG로 그린다(문서, 시안 맞대기, QEMU 화면과 맞대기). `--facts`는 probe와 같은 꼴의 사실 파일이다
 
 mod app;
@@ -15,8 +17,14 @@ mod canvas;
 mod disk;
 mod display;
 mod facts;
+mod fastboot;
+mod ffs;
 mod font;
+mod gpt;
 mod input;
+mod install;
+mod link;
+mod lp;
 mod png;
 mod runner;
 mod share;
@@ -43,15 +51,26 @@ usage: buntos-recovery menu --entry auto|manual|bootloader|factory [--action PAT
        buntos-recovery slot-keep MISC a|b
        buntos-recovery clear-recovery MISC
        buntos-recovery share DIR [--listen ADDR] [--model NAME]
+       buntos-recovery install [--action PATH]
+       buntos-recovery gpt status|apply DISK --from NAME --new NAME --gib N
+       buntos-recovery volume DEVICE
+       buntos-recovery logical map SUPER PARTITION NAME
+       buntos-recovery logical unmap NAME
+       buntos-recovery feed FILE PROGRESS [--sha256 HEX]
        buntos-recovery preview SCREEN OUT.png [WxH] [--facts FILE]";
 
 const DEFAULT_ACTION: &str = "/usr/libexec/buntos/recovery-action";
+const DEFAULT_INSTALL_ACTION: &str = "/usr/libexec/buntos/install-action";
+/// install-action이 오래 걸리는 일의 진행을 "<한 만큼> <전체>"로 적는 곳
+const INSTALL_PROGRESS: &str = "/run/buntos/install/progress";
 /// 사실 읽기가 이보다 오래 걸리면 아는 것 없이(다시 시도하기만) 띄운다
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// 움직이는 그림의 가장 짧은 틈(20fps). 한 장 그리는 데 오래 걸리면 그 두 배로 늘린다
 const FRAME: Duration = Duration::from_millis(50);
 /// 파일 꺼내기·터미널에서 USB 연결을 다시 보는 틈
 const LINK_POLL: Duration = Duration::from_millis(500);
+/// 설치 모드에서 움직이는 것이 없을 때 컴퓨터의 말을 살피는 틈
+const NAP: Duration = Duration::from_millis(100);
 /// 도는 고리가 한 바퀴 도는 시간
 const SPIN_PERIOD: f32 = 1.2;
 
@@ -93,6 +112,16 @@ fn main() -> ExitCode {
             }
         }),
         ["share", dir, rest @ ..] => share(dir, rest),
+        ["install", rest @ ..] => install(rest),
+        ["gpt", what, disk, rest @ ..] => gpt_tool(what, disk, rest),
+        ["volume", dev] => disk::volume(Path::new(dev))
+            .map(|v| println!("kind={}\nlabel={}", v.kind, v.label))
+            .map_err(|e| format!("{dev}: {e}")),
+        ["logical", "map", disk, part, name] => {
+            lp::map(Path::new(disk), part, name).map(|p| println!("{}", p.display()))
+        }
+        ["logical", "unmap", name] => lp::unmap(name),
+        ["feed", file, progress, rest @ ..] => feed(file, progress, rest),
         ["preview", screen, out, rest @ ..] => {
             let (size, opts) = match rest {
                 [s, o @ ..] if !s.starts_with("--") => (Some(*s), o),
@@ -264,7 +293,7 @@ fn menu(rest: &[&str]) -> Result<(), String> {
                 hold: app.hold_progress(start.elapsed()),
                 link_up,
             };
-            ui.show(&mut disp, &mut fonts, &app, anim);
+            ui.show(&mut disp, |c| ui::draw(c, &mut fonts, &app, anim));
             dirty = false;
         }
 
@@ -367,15 +396,9 @@ struct Frames {
 }
 
 impl Frames {
-    fn show(
-        &mut self,
-        disp: &mut display::Display,
-        fonts: &mut font::Fonts,
-        app: &App,
-        anim: ui::Anim,
-    ) {
+    fn show(&mut self, disp: &mut display::Display, draw: impl FnOnce(&mut canvas::Canvas)) {
         let t = Instant::now();
-        ui::draw(&mut self.canvas, fonts, app, anim);
+        draw(&mut self.canvas);
         let damage = display::damage(&self.prev, &self.canvas);
         if let Err(e) = disp.present(&self.canvas, damage) {
             eprintln!("buntos-recovery: present: {e}");
@@ -389,6 +412,216 @@ impl Frames {
     }
 }
 
+// --- 설치 모드 ------------------------------------------------------------------------------------------------------
+
+/// 컴퓨터 쪽 스레드: 가젯을 띄우고 말마다 답한다
+fn serve_usb(mut link: link::Link) {
+    let slow = link.clone();
+    let mut usb = match ffs::Usb::start("buntOS installer", |why| slow.usb_failed(why)) {
+        Ok(u) => u,
+        Err(e) => return link.usb_failed(&e),
+    };
+    let mut session = fastboot::Session::new();
+    loop {
+        if let Err(e) = session.step(&mut usb, &mut link) {
+            eprintln!("buntos-recovery: usb: {e}");
+        }
+    }
+}
+
+fn install(rest: &[&str]) -> Result<(), String> {
+    use install::{Act, Effect, Installer};
+
+    let action = opt(rest, "--action")?.unwrap_or(DEFAULT_INSTALL_ACTION);
+    let mut fonts = font::Fonts::load()?;
+    let mut disp = display::Display::open().map_err(|e| format!("display: {e}"))?;
+    let mut keys = input::Keys::open().map_err(|e| format!("keys: {e}"))?;
+    let mut ui = Frames {
+        canvas: canvas::Canvas::new(disp.width, disp.height),
+        prev: Vec::new(),
+        draw_cost: FRAME,
+    };
+    let link = link::Link::new();
+    let to_computer = link.clone();
+    std::thread::spawn(move || serve_usb(to_computer));
+
+    let start = Instant::now();
+    let (mut app, mut todo) = Installer::new(Duration::ZERO);
+    let mut job: Option<runner::Job> = None;
+    let mut drawn = None;
+    let exit = 'run: loop {
+        let mut queue: std::collections::VecDeque<Effect> = todo.drain(..).collect();
+        while let Some(e) = queue.pop_front() {
+            match e {
+                Effect::Run(act) => {
+                    eprintln!("buntos-recovery: running {action} {}", act.word());
+                    let _ = std::fs::remove_file(INSTALL_PROGRESS);
+                    let size = app.request.as_ref().map(|r| r.size.to_string());
+                    let mut env = vec![("INSTALL_PROGRESS", INSTALL_PROGRESS)];
+                    if let (Act::Prepare, Some(r), Some(size)) = (act, &app.request, &size) {
+                        env.extend([
+                            ("INSTALL_VERSION", r.version.as_str()),
+                            ("INSTALL_SIZE", size.as_str()),
+                            ("INSTALL_SHA256", r.sha256.as_str()),
+                        ]);
+                    }
+                    job = Some(runner::Job::start(action, &[act.word()], &env));
+                }
+                Effect::Tell(state, detail) => link.set(state, &detail),
+                Effect::Open => {
+                    let f = &app.facts;
+                    if let (Some(path), Some(r)) = (&f.image, &f.request)
+                        && let Err(e) = link.receive(path, r.clone(), f.offset)
+                    {
+                        queue.extend(app.open_failed(format!("{}: {e}", path.display())));
+                    }
+                }
+                Effect::Exit(x) => break 'run x,
+            }
+        }
+
+        let now = start.elapsed();
+        if let Some(done) = job.as_ref().and_then(runner::Job::poll) {
+            eprintln!(
+                "buntos-recovery: install step finished ({:?}); {} / {}",
+                done.status,
+                done.stdout.trim().replace('\n', " "),
+                done.stderr.trim()
+            );
+            job = None;
+            let e = app.finished(runner::outcome(&done), &done.stdout, now);
+            link.set_board(&app.facts.board, app.facts.disk.as_deref());
+            todo.extend(e);
+            continue;
+        }
+        if job.is_some() {
+            app.part = read_progress(INSTALL_PROGRESS);
+        }
+        todo.extend(app.tick(&link.look(), now));
+        if !todo.is_empty() {
+            continue;
+        }
+
+        let anim = ui::Anim {
+            spin: (now.as_secs_f32() / SPIN_PERIOD).fract() * std::f32::consts::TAU,
+            hold: app.hold_progress(now),
+            link_up: usb_link_up(),
+        };
+        let shown = (app.screen.clone(), anim.link_up, app.facts.clone());
+        if app.animating() || drawn.as_ref() != Some(&shown) {
+            ui.show(&mut disp, |c| ui::draw_install(c, &mut fonts, &app, anim));
+            drawn = Some(shown);
+        }
+        // 컴퓨터의 말은 키처럼 깨워 주지 않으므로 짧게 자며 살핀다
+        let nap = if app.animating() { ui.frame() } else { NAP };
+        match keys.wait(Some(nap)) {
+            Ok(inputs) => {
+                let now = start.elapsed();
+                for i in inputs {
+                    todo.extend(app.key(i, now));
+                }
+            }
+            Err(e) => {
+                eprintln!("buntos-recovery: keys: {e}");
+                std::thread::sleep(FRAME);
+            }
+        }
+    };
+    println!("{}", exit.word());
+    Ok(())
+}
+
+fn read_progress(path: &str) -> f32 {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let mut n = text.split_whitespace().map(str::parse::<f64>);
+    match (n.next(), n.next()) {
+        (Some(Ok(done)), Some(Ok(all))) if all > 0.0 => (done / all) as f32,
+        _ => 0.0,
+    }
+}
+
+fn gpt_tool(what: &str, disk: &str, opts: &[&str]) -> Result<(), String> {
+    let write = match what {
+        "status" => false,
+        "apply" => true,
+        _ => return Err(USAGE.into()),
+    };
+    let gib = opt(opts, "--gib")?.ok_or("--gib is missing")?;
+    let gib: u64 = gib
+        .parse()
+        .map_err(|_| format!("--gib {gib}: not a number"))?;
+    let d = gpt::FileDisk::open(Path::new(disk), 512, write).map_err(|e| format!("{disk}: {e}"))?;
+    let want = gpt::Want {
+        from: opt(opts, "--from")?.ok_or("--from is missing")?,
+        new: opt(opts, "--new")?.ok_or("--new is missing")?,
+        bytes: gib.checked_mul(1 << 30).ok_or("--gib is too large")?,
+    };
+    let guid = gpt::random_guid().map_err(|e| format!("urandom: {e}"))?;
+    let state = gpt::assess(&d, want, guid)?;
+    if write {
+        gpt::apply(&d, &state)?;
+        d.reread()
+            .map_err(|e| format!("{disk}: reread partitions: {e}"))?;
+    }
+    let s = gpt::Disk::sector(&d);
+    let new = state.new_range();
+    println!("state={}", state.word());
+    println!(
+        "new_first={}\nnew_bytes={}",
+        new.first * s,
+        new.sectors() * s
+    );
+    if let Some(c) = state.change() {
+        println!("from_bytes={}", c.before.sectors() * s);
+        println!("from_bytes_after={}", c.after.sectors() * s);
+    }
+    Ok(())
+}
+
+/// 파일을 표준 출력으로 흘리며 진행을 적는다. --sha256이면 흘리면서 해시도 맞춰 본다. 읽는 쪽이 먼저 끝나도 해시는 끝까지
+/// 세어, 받은 파일이 틀린 것인지 푸는 쪽이 멈춘 것인지 가른다
+fn feed(file: &str, progress: &str, rest: &[&str]) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+
+    let want = opt(rest, "--sha256")?;
+    let mut f = std::fs::File::open(file).map_err(|e| format!("{file}: {e}"))?;
+    let total = f.metadata().map_err(|e| format!("{file}: {e}"))?.len();
+    let mut out = std::io::stdout().lock();
+    let mut hash = Sha256::new();
+    let mut stopped = None;
+    let mut buf = vec![0; 1 << 20];
+    let mut done = 0u64;
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("{file}: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if stopped.is_none() {
+            stopped = out.write_all(&buf[..n]).err();
+        }
+        match want {
+            Some(_) => hash.update(&buf[..n]),
+            None if stopped.is_some() => break,
+            None => {}
+        }
+        done += n as u64;
+        if done.is_multiple_of(16 << 20) || done == total {
+            // 읽는 쪽이 반쯤 쓴 것을 보지 않게 이름을 바꿔 올린다
+            let tmp = format!("{progress}.new");
+            std::fs::write(&tmp, format!("{done} {total}\n"))
+                .and_then(|()| std::fs::rename(&tmp, progress))
+                .map_err(|e| format!("{progress}: {e}"))?;
+        }
+    }
+    match want {
+        Some(w) if link::hex(&hash.finalize()) != w => Err("image checksum mismatch".into()),
+        _ => stopped
+            .map_or_else(|| out.flush(), Err)
+            .map_err(|e| format!("feed: {e}")),
+    }
+}
+
 /// 컴퓨터가 USB 장치(가젯)를 잡았나
 fn usb_link_up() -> bool {
     std::fs::read_dir("/sys/class/udc").is_ok_and(|d| {
@@ -399,6 +632,52 @@ fn usb_link_up() -> bool {
 }
 
 // --- 미리 보기 ------------------------------------------------------------------------------------------------------
+
+/// 설치 화면의 견본. 사실을 주지 않으면 시안의 값이다
+fn preview_install(
+    screen: &str,
+    facts: Option<install::Facts>,
+) -> Option<(install::Installer, ui::Anim)> {
+    use install::{Screen as S, Step};
+    const GIB: u64 = 1 << 30;
+    let (mut i, _) = install::Installer::new(Duration::ZERO);
+    let held = if facts.is_some() { 0.0 } else { 0.4 };
+    i.facts = facts.unwrap_or_else(|| install::Facts {
+        model: "TB375FC".into(),
+        android: true,
+        android_now: 116_190_576_640,
+        android_after: 116_190_576_640 - 80 * GIB,
+        root: 80 * GIB,
+        request: link::Request::parse("1.0.6", "1070000000", &"0".repeat(64)).ok(),
+        offset: 640_000_000,
+        ..install::Facts::default()
+    });
+    i.request.clone_from(&i.facts.request);
+    i.received = i.facts.offset;
+    let mut anim = ui::Anim::default();
+    i.screen = match screen {
+        "wait" => S::Wait,
+        "linked" => {
+            anim.link_up = true;
+            S::Wait
+        }
+        "confirm" => {
+            anim.hold = held;
+            S::Confirm { held_since: None }
+        }
+        "progress" => S::Working {
+            step: Step::Receive,
+        },
+        "paused" => S::Paused,
+        "error" => S::Error {
+            step: Some(Step::Unpack),
+            detail: "btrfs receive: No space left on device".into(),
+            changed: true,
+        },
+        _ => return None,
+    };
+    Some((i, anim))
+}
 
 /// 시안과 같은 견본 사실로 화면 하나를 그린다
 fn preview(screen: &str, out: &str, size: Option<&str>, facts: Option<&str>) -> Result<(), String> {
@@ -414,6 +693,18 @@ fn preview(screen: &str, out: &str, size: Option<&str>, facts: Option<&str>) -> 
         }
         None => (ui::DESIGN_W as usize, ui::DESIGN_H as usize),
     };
+    if let Some(name) = screen.strip_prefix("install-") {
+        let facts = facts
+            .map(|p| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}")))
+            .transpose()?
+            .map(|text| install::Facts::parse(&text))
+            .transpose()?;
+        let (i, anim) =
+            preview_install(name, facts).ok_or_else(|| format!("unknown screen {screen:?}"))?;
+        let mut c = canvas::Canvas::new(w, h);
+        ui::draw_install(&mut c, &mut font::Fonts::load()?, &i, anim);
+        return std::fs::write(out, png::encode(&c)).map_err(|e| format!("{out}: {e}"));
+    }
     // 바뀐 곳(2026-12-09): 사실 파일을 주면 그것으로(QEMU 시험이 기기 화면과 맞댄다), 아니면 시안의 견본
     let facts = match facts {
         Some(path) => {
@@ -461,7 +752,7 @@ fn preview(screen: &str, out: &str, size: Option<&str>, facts: Option<&str>) -> 
         }
         _ => {
             return Err(format!(
-                "unknown screen {screen:?}: menu menu-manual menu-bootloader confirm working export export-waiting terminal error"
+                "unknown screen {screen:?}: menu menu-manual menu-bootloader confirm working export export-waiting terminal error install-wait install-linked install-confirm install-progress install-paused install-error"
             ));
         }
     }
@@ -501,12 +792,18 @@ mod tests {
             "export-waiting",
             "terminal",
             "error",
+            "install-wait",
+            "install-confirm",
+            "install-progress",
+            "install-paused",
+            "install-error",
         ] {
             let out = dir.join(format!("{s}.png"));
             preview(s, out.to_str().unwrap(), Some("368x230"), None).unwrap();
             assert!(std::fs::read(&out).unwrap().starts_with(b"\x89PNG"));
         }
         assert!(preview("nope", "/dev/null", None, None).is_err());
+        assert!(preview("install-nope", "/dev/null", None, None).is_err());
         assert!(preview("menu", "/dev/null", Some("10x10"), None).is_err());
         assert!(preview("menu", "/dev/null", None, Some("/nonexistent")).is_err());
         // 사실 파일: 항목이 줄면 그림이 다르다

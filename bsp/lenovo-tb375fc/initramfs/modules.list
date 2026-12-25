@@ -21,10 +21,15 @@ libcomposite
 usb_f_acm
 usb_f_ncm
 usb_f_ecm
+# 설치 모드가 컴퓨터와 말하는 길(FunctionFS)
+usb_f_fs
 # UFS (nvdata·nvcfg·persist)
 phy_mtk_ufs
 ufs_mediatek
 # nvdata·nvcfg·persist의 파일 시스템 (init의 mount_ro가 -t ext4로 붙인다. Debian 설정에서는 모듈이다)
 ext4
+# 안드로이드의 vendor. 설치 모드가 super의 논리 파티션을 dm으로 내어 읽는다
+dm_mod
+erofs
 # 진짜 루트의 파일 시스템 (init의 try_root가 붙인다. Debian 설정에서는 모듈이다)
 btrfs

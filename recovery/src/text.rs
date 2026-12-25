@@ -90,6 +90,44 @@ pub const FAILED: &str = "하지 못했습니다";
 pub const NOTHING_CHANGED: &str = "아무것도 바꾸지 않았습니다.";
 pub const TO_MENU: &str = "메뉴로";
 
+// 설치 모드 (시안 Install-Wait·Confirm·Progress·Paused·Error, 사용자 승인 2026-12-25). 시안의 PC 명령 자리는 최종
+// 설계안에서 설치 페이지로 바뀌었다
+pub const INSTALL_TITLE: &str = "buntOS 설치";
+pub const INSTALL_START: &str = "컴퓨터에서 시작하기";
+pub const INSTALL_START_BODY: &str =
+    "USB 케이블로 맥이나 PC에 연결하고 설치 페이지에서 태블릿을 연결합니다.";
+pub fn install_version(v: &str) -> String {
+    format!("buntOS {v} 설치")
+}
+pub const INSTALL_WARNING: &str = "지운 앱과 파일은 되살릴 수 없습니다.";
+pub const INSTALL_ERASES: &[&str] = &["안드로이드의 앱과 파일", "안드로이드의 계정과 설정"];
+pub const INSTALL_KEEPS: &[&str] = &["안드로이드 시스템(슬롯 a)", "펌웨어와 보정값"];
+pub const SPACE_NOW: &str = "지금";
+pub const SPACE_AFTER: &str = "설치 뒤";
+pub fn android_space(gb: u64) -> String {
+    format!("안드로이드 {gb} GB")
+}
+pub fn buntos_space(gb: u64) -> String {
+    format!("buntOS {gb} GB")
+}
+pub const INSTALL_HOLD_CAPTION: [&str; 2] = ["전원 키를 3초 동안", "누르고 있으면 설치합니다"];
+pub const HOLD_TO_INSTALL: &str = "3초 누름: 설치";
+pub const INSTALLING: &str = "설치하는 중";
+pub const STEP_SPLIT: &str = "저장 공간 나누기";
+pub const STEP_RECEIVE: &str = "시스템 받기";
+pub const STEP_UNPACK: &str = "시스템 풀기";
+pub const STEP_FIRMWARE: &str = "펌웨어 가져오기";
+pub const STEP_FINISH: &str = "마무리";
+pub fn received(done: u64, total: u64) -> String {
+    format!("{:.2} / {:.2} GB", done as f64 / 1e9, total as f64 / 1e9)
+}
+pub const LINK_LOST: &str = "컴퓨터와 연결이 끊겼습니다";
+pub const LINK_LOST_BODY: &str =
+    "케이블을 꽂고 설치 페이지에서 태블릿을 다시 연결하면 이어서 받습니다.";
+pub const INSTALL_FAILED: &str = "설치하지 못했습니다";
+pub const RETRY_SKIPS_DONE: &str = "다시 시도하면 끝난 단계는 건너뜁니다.";
+pub const TRY_AGAIN: &str = "다시 시도";
+
 /// 글꼴에 넣는 글자 말고도 그리는 기호. 화살표, 갈매기표, 전원 기호는 글자가 아니라 선으로 그린다.
 /// 코드에서는 쓰지 않는다. mkfont.py가 이 파일의 문자열을 모아 부분 글꼴을 만들 때 이 글자들도 넣게 한다
 #[allow(dead_code)]
