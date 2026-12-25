@@ -7,11 +7,13 @@
 # 컴포지터의 길을 거치고, 결과는 앱의 글(에이전트)과 터미널의 cat이 받은 바이트로 읽는다. 직렬 콘솔의 root로 실행하며 마지막
 # 줄이 답이다(답이 없으면 호스트가 기다리므로 늘 한 줄을 낸다).
 # 사용법: touch-keyboard.sh prepare | mode pointer|touch | value | window-height | select-all | password-prepare |
-#         password-cleanup | sources pinyin|default | source | lock | locked | foot-prepare | foot | cleanup | copy-prepare
+#         password-cleanup | sources pinyin|default | source | lock | locked | foot-prepare | foot | edge-prepare | edge | cleanup |
+#         copy-prepare
 set -u
 
 user=buntos
 foot_file=/tmp/e2e-touch-foot
+edge_file=/tmp/e2e-touch-edge
 session=(XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus)
 # 사람이 방금 입력했으면(QMP 키·누르기) 컴포지터가 에이전트의 입력을 미루고 "try again in N ms"로 알린다(사람 우선,
 # ARCHITECTURE 6.3절). AI가 하듯 그만큼 기다렸다 다시 한다(다섯 번까지). 표준 출력과 오류는 그대로 낸다
@@ -159,9 +161,27 @@ copy-prepare)
 	doc=$(editor_doc)
 	A fill "$doc" secretclip >/dev/null && A focus "$doc" >/dev/null && echo ready
 	;;
+edge-prepare)
+	# 화면을 채운 앱이 받는 wl_touch 이벤트를 파일에 쓰게 한다. 화면을 채우므로 메뉴 막대가 숨는다
+	rm -f "$edge_file"
+	spawn env WAYLAND_DEBUG=1 sh -c "exec foot --fullscreen --working-directory=/tmp sleep 600 2>>$edge_file"
+	for _ in $(seq 50); do
+		[[ "$(focus_app)" == foot ]] && break
+		sleep 0.2
+	done
+	sleep 1
+	focus_app
+	;;
+edge)
+	# 지금까지 가장자리 밀기로 막대를 꺼낸 수와, 앞서 물은 뒤로 앱이 받은 누르기·떼기·거두기의 차례
+	swipes=$(journalctl -b -q --no-pager | grep -c 'an edge swipe reveals the hidden MenuBar')
+	touches=$(grep -a -o -E 'wl_touch[@#][0-9]+\.(down|up|cancel)' "$edge_file" | sed 's/.*\.//' | tr '\n' ' ')
+	: >"$edge_file"
+	echo "$swipes ${touches:-none }" | sed 's/ $//'
+	;;
 cleanup)
 	pkill -x foot
-	rm -f "$foot_file"
+	rm -f "$foot_file" "$edge_file"
 	echo done
 	;;
 *)

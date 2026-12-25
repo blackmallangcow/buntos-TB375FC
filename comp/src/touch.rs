@@ -12,8 +12,10 @@
 //! - 앱이 손가락으로 누른 serial로 창 옮기기·크기 조절을 청하면 그 손가락의 터치 그랩이 받는다(grabs.rs).
 //! - ⇧⌘4·⇧⌘5의 영역 고르기와 창 고르기는 손가락 하나를 왼쪽 단추처럼 받는다(screenshot.rs).
 //! - 숨은 메뉴 막대는 위 가장자리에서 아래로, 숨은 Dock은 아래 가장자리에서 위로 밀어 꺼낸다(EdgeSwipe, iPadOS 26과
-//!   같다). 제스처로 잡은 손가락은 받던 앱에서 거둔다(wl_touch.cancel). 꺼낸 막대는 그 막대 밖을 누르거나, 막대를 누른
-//!   손가락을 떼거나, 포인터를 움직일 때까지 둔다(iPadOS의 Dock처럼 손을 떼도 남는다).
+//!   같다). 화면을 채운 창에서 띠를 누른 손가락은 막대를 꺼내는지 알 때까지 앱에 보내지 않고 기다리게 한다
+//!   (Finger::waiting). 앱이 먼저인 자리(창의 제목 막대)에서는 앱에 바로 보내고, 제스처로 잡으면 거둔다(wl_touch.cancel).
+//!   꺼낸 막대는 그 막대 밖을 누르거나, 막대를 누른 손가락을 떼거나, 포인터를 움직일 때까지 둔다(iPadOS의 Dock처럼 손을
+//!   떼도 남는다).
 
 use std::time::Duration;
 
@@ -118,9 +120,9 @@ pub struct EdgeSwipe {
 /// 가장자리 스와이프를 알아본 결과
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Swipe {
-    /// 아직 모른다. 그동안 손가락은 앱이 받는다
+    /// 아직 모른다. 그동안 손가락은 기다리거나(Finger::waiting) 앱이 받는다
     Undecided,
-    /// 막대를 꺼낸다. 손가락을 앱에서 거둔다
+    /// 막대를 꺼낸다. 앱이 받던 손가락이면 거둔다
     Recognized,
     /// 스와이프가 아니다. 그 손가락은 끝까지 앱의 것이다
     Failed,
@@ -215,6 +217,11 @@ struct Finger {
     focus: Option<(WlSurface, Point<f64, Logical>)>,
     /// smithay에 누르기를 보냈다. 떼기도 보낸다 (거둔 손가락은 smithay가 표면을 비워 아무에게도 가지 않는다)
     forwarded: bool,
+    /// 가장자리 스와이프인지 알 때까지 앱에 보내지 않은 누르기의 장치 시각 (ms). 스와이프가 아니면 그때 누르기부터
+    /// 보낸다(send_waiting). 전에는 앱에 바로 보내고 스와이프면 거뒀는데(wl_touch.cancel), 웹 페이지가 거둔 것을 듣지
+    /// 않으면 손가락이 닿은 채로 남는다: YouTube는 전체 화면에서 Dock을 꺼낸 뒤로 재생 막대와 커서를 숨기지 않았다
+    /// (Firefox는 손가락마다 새 번호를 주어, 다시 눌러도 풀리지 않는다)
+    waiting: Option<u32>,
     /// 손가락으로 꺼내 둔 막대를 눌렀다. 떼면 그 막대를 놓는다
     held_bar: Option<Bar>,
 }
@@ -240,6 +247,8 @@ pub struct Touch {
     dragged_out: bool,
     /// 빼내기를 잰 차례. 손가락이 다시 닿으면 늘어 앞서 잰 빼내기를 버린다
     leave_turn: u64,
+    /// 가장자리를 누른 손가락의 기다림을 잰 차례. 늘어나면 앞서 잰 것을 버린다 (wait_for_swipe)
+    wait_turn: u64,
 }
 
 impl Touch {
@@ -841,9 +850,10 @@ impl BuntState {
         if self.touch.position(slot).is_some() {
             self.touch_up(slot, time);
         }
-        self.touch.pointer_idle = true;
         // 다른 손가락이 닿으면 가장자리 스와이프가 아니다. 여러 손가락의 제스처는 앱의 것이다
+        self.send_waiting(time);
         self.touch.swipe = None;
+        self.touch.pointer_idle = true;
         self.queue_redraw_all();
         let focus_before = self.keyboard_focus();
         let serial = SERIAL_COUNTER.next_serial();
@@ -855,6 +865,7 @@ impl BuntState {
             position: pos,
             focus: self.surface_under(pos),
             forwarded: false,
+            waiting: None,
             held_bar: None,
         };
         if self.session_lock.is_locked() {
@@ -872,25 +883,16 @@ impl BuntState {
             }
         }
         if finger.route == Route::Client {
-            // 터치와 마우스 동기화: 첫 손가락이 닿은 자리로 포인터를 옮긴다 (pointer_follows_touch). 앞서 잰
-            // 빼내기는 버린다
-            self.touch.leave_turn += 1;
-            if self.touch.fingers.is_empty() {
-                self.touch.follow = Some(pos);
-                self.touch.dragged_out = false;
-                self.pointer_follows_touch(pos, finger.focus.clone(), time);
+            if self
+                .touch
+                .swipe
+                .is_some_and(|swipe| self.swipe_first(swipe.bar))
+            {
+                finger.waiting = Some(time);
+                self.wait_for_swipe(time);
+            } else {
+                self.send_down(&mut finger, time);
             }
-            touch.down(
-                self,
-                finger.focus.clone(),
-                &DownEvent {
-                    slot,
-                    location: pos,
-                    serial,
-                    time,
-                },
-            );
-            finger.forwarded = true;
         }
         // 화면 키보드는 사람이 글 칸을 눌렀는지 본다(osk.rs). 여러 손가락의 제스처는 글 칸을 누른 것이 아니다
         if finger.route == Route::Client && self.touch.fingers.is_empty() {
@@ -900,6 +902,98 @@ impl BuntState {
             self.note_press_cancelled();
         }
         self.touch.fingers.push(finger);
+    }
+
+    /// 손가락의 누르기를 그 아래의 표면에 보낸다. `finger`는 아직(또는 잠시) 목록에 없어, 목록이 비었으면 첫 손가락이다
+    fn send_down(&mut self, finger: &mut Finger, time: u32) {
+        let Some(touch) = self.seat.get_touch() else {
+            return;
+        };
+        // 터치와 마우스 동기화: 첫 손가락이 닿은 자리로 포인터를 옮긴다 (pointer_follows_touch). 앞서 잰
+        // 빼내기는 버린다
+        self.touch.leave_turn += 1;
+        if self.touch.fingers.is_empty() {
+            self.touch.follow = Some(finger.start);
+            self.touch.dragged_out = false;
+            self.pointer_follows_touch(finger.start, finger.focus.clone(), time);
+        }
+        touch.down(
+            self,
+            finger.focus.clone(),
+            &DownEvent {
+                slot: finger.slot,
+                location: finger.start,
+                serial: finger.serial,
+                time,
+            },
+        );
+        finger.forwarded = true;
+    }
+
+    /// 그 막대를 꺼내는 스와이프가 앱보다 먼저인지. 앞의 창이 화면을 채워 그 가장자리에 앱이 손가락으로 끌 창틀이 없을
+    /// 때다. 최대화한 창의 위 끝은 제목 막대라, 앱이 창 끌기를 청하면 그것이 먼저다(touch_move_request)
+    fn swipe_first(&self, bar: Bar) -> bool {
+        self.space.outputs().next().is_some_and(|output| {
+            let (maximized, fullscreen) = self.front_window_fills_on(output);
+            fullscreen || (maximized && bar == Bar::Dock)
+        })
+    }
+
+    /// 가장자리를 누른 손가락이 문턱만큼 움직이지 않고 REST_LIMIT_MS 동안 있으면 기다림을 끝내고 앱에 보낸다. 가만히 있는
+    /// 손가락은 움직임을 알리지 않아 EdgeSwipe::update가 불리지 않는다
+    fn wait_for_swipe(&mut self, time: u32) {
+        self.touch.wait_turn += 1;
+        let turn = self.touch.wait_turn;
+        let source = self.loop_handle.insert_source(
+            Timer::from_duration(Duration::from_millis(u64::from(REST_LIMIT_MS))),
+            move |_, _, state| {
+                if state.touch.wait_turn == turn && state.touch.swipe.is_some_and(|s| !s.moved) {
+                    state.send_waiting(time.wrapping_add(REST_LIMIT_MS));
+                }
+                TimeoutAction::Drop
+            },
+        );
+        if let Err(err) = source {
+            tracing::warn!("failed to time a finger resting on the screen edge: {err}");
+        }
+    }
+
+    /// 가장자리 스와이프가 아니었다: 기다리던 손가락의 누르기를 앱에 보내고, 그사이 움직였으면 지금 자리(장치 시각 `time`)도
+    /// 보낸다. 기다리는 손가락이 없으면 아무 일도 하지 않는다. 기다리는 것은 하나뿐인 손가락이다: 다른 손가락이 닿으면
+    /// 먼저 이것을 부른다 (touch_down)
+    fn send_waiting(&mut self, time: u32) {
+        let Some(index) = self
+            .touch
+            .fingers
+            .iter()
+            .position(|finger| finger.waiting.is_some())
+        else {
+            return;
+        };
+        self.touch.swipe = None;
+        let mut finger = self.touch.fingers.remove(index);
+        // 누른 때의 시각을 그대로 알려 앱이 빠르기와 누른 길이를 바로 잰다. serial은 그사이 다른 것이 나갔을 수 있어 새로
+        // 매긴다
+        let pressed_at = finger.waiting.take().unwrap_or(time);
+        finger.serial = SERIAL_COUNTER.next_serial();
+        // 기다리는 동안 앱이 창을 닫았을 수 있다
+        finger.focus = finger
+            .focus
+            .take()
+            .filter(|(surface, _)| surface.is_alive());
+        self.send_down(&mut finger, pressed_at);
+        let (start, position) = (finger.start, finger.position);
+        self.touch.fingers.insert(index, finger);
+        // 누르기와 그 뒤의 움직임·떼기는 다른 때의 일이므로 프레임을 나눈다
+        if let Some(touch) = self.seat.get_touch() {
+            touch.frame(self);
+        }
+        if position != start {
+            self.send_motion(index, time);
+            if let Some(touch) = self.seat.get_touch() {
+                touch.frame(self);
+            }
+        }
     }
 
     /// 앱이 받을 손가락이 닿았다. 꺼내 둔 막대를 정리하고, 포인터로 누를 때처럼 키보드 포커스를 주고, 첫 손가락이면
@@ -952,15 +1046,31 @@ impl BuntState {
             .as_mut()
             .filter(|swipe| swipe.slot == slot)
             .map(|swipe| (swipe.bar, swipe.update(pos, time)));
+        let waiting = self.touch.fingers[index].waiting.is_some();
         match verdict {
             Some((bar, Swipe::Recognized)) => {
                 self.touch.swipe = None;
-                self.claim_swipe(index, bar);
+                self.claim_swipe(index, bar, time);
                 return;
             }
             Some((_, Swipe::Failed)) => self.touch.swipe = None,
+            Some((_, Swipe::Undecided)) if waiting => return,
             Some((_, Swipe::Undecided)) | None => {}
         }
+        if waiting {
+            // 누르기부터 지금 자리까지 보낸다
+            self.send_waiting(time);
+        } else {
+            self.send_motion(index, time);
+        }
+    }
+
+    /// 손가락이 지금 자리(Finger::position)로 움직인 것을 앱이나 그 손가락의 그랩에 보낸다
+    fn send_motion(&mut self, index: usize, time: u32) {
+        let (slot, pos) = {
+            let finger = &self.touch.fingers[index];
+            (finger.slot, finger.position)
+        };
         self.pointer_leaves_on_drag(index, pos, time);
         let Some(touch) = self.seat.get_touch() else {
             return;
@@ -989,6 +1099,10 @@ impl BuntState {
         let Some(index) = self.touch.position(slot) else {
             return;
         };
+        // 막대를 꺼내지 않고 뗐다(가장자리를 톡 눌렀다). 앱은 누르기부터 받는다
+        if self.touch.fingers[index].waiting.is_some() {
+            self.send_waiting(time);
+        }
         let finger = self.touch.fingers.remove(index);
         self.forget_swipe(slot);
         // 포인터는 마지막 손가락을 뗀 자리에 둔다 (pointer_leaves_after_touch)
@@ -1052,13 +1166,17 @@ impl BuntState {
         self.queue_redraw_all();
     }
 
-    /// 가장자리 스와이프로 잡았다: 그 손가락을 받던 앱의 터치를 거두고 막대를 꺼내 붙든다
-    fn claim_swipe(&mut self, index: usize, bar: Bar) {
-        let focus = self.touch.fingers[index]
-            .focus
-            .as_ref()
-            .map(|(surface, _)| surface.clone());
-        if let Some(surface) = focus {
+    /// 가장자리 스와이프로 잡았다: 막대를 꺼내 붙든다. 기다리던 손가락은 앱에 보낸 것이 없다. 포인터만 다른 손가락처럼 만진
+    /// 자리로 옮기되 앱에 들여보내지 않는다 (pointer_follows_touch). 앱이 받던 손가락이면 거둔다
+    fn claim_swipe(&mut self, index: usize, bar: Bar, time: u32) {
+        let finger = &mut self.touch.fingers[index];
+        if finger.waiting.take().is_some() {
+            let pos = finger.position;
+            self.note_press_cancelled();
+            self.touch.leave_turn += 1;
+            self.touch.follow = Some(pos);
+            self.pointer_follows_touch(pos, None, time);
+        } else if let Some((surface, _)) = finger.focus.clone() {
             self.cancel_fingers(|other| other.id().same_client_as(&surface.id()));
         }
         // 거둔 손가락 가운데 이 손가락은 막대를 꺼낸 손가락이다
@@ -1086,6 +1204,7 @@ impl BuntState {
                 continue;
             }
             finger.route = Route::Cancelled;
+            finger.waiting = None;
             if finger.forwarded {
                 cancelled.push((finger.slot, finger.position, surface.clone()));
             }
@@ -1122,6 +1241,7 @@ impl BuntState {
             if finger.route != Route::Cancelled {
                 finger.route = Route::Ignored;
             }
+            finger.waiting = None;
             finger.held_bar = None;
         }
         self.touch.swipe = None;
@@ -1336,7 +1456,7 @@ impl BuntState {
             .fingers
             .iter()
             .find(|finger| finger.serial == serial)?;
-        if finger.route != Route::Client {
+        if finger.route != Route::Client || !finger.forwarded {
             return None;
         }
         let (focus, _) = finger.focus.as_ref()?;
